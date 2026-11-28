@@ -25,7 +25,7 @@ pub const MAX_UPLOAD: usize = 256 * 1024 * 1024;
 /// 按接口的请求体上限（审计 §P1，与 server.js 的 BODY_LIMITS 一致）
 fn body_limit(path: &str) -> usize {
     if path == "/api/codex/call" { return crate::integration::MAX_CODEX_BODY; }
-    if crate::integration::is_route(path) { return 512 * 1024; }
+    if crate::integration::is_route(path) { return crate::integration::body_limit(path); }
     match path {
         "/api/upload" => MAX_UPLOAD,
         "/api/config" => limits::BODY_CONFIG,

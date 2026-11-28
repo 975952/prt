@@ -16,6 +16,8 @@ const SCOPED_TASK_CAPABILITIES = CAPABILITIES.filter(capability => capability !=
 const NOTE_WRITES = new Set(['prt_create_note', 'prt_update_note', 'prt_delete_note', 'prt_create_annotation', 'prt_update_annotation', 'prt_delete_annotation', 'prt_undo_operation', 'undo_operation']);
 const NOTE_READS = new Set(['prt_list_notes', 'prt_list_annotations']);
 const LIBRARY_WRITES = new Set(['prt_apply_library_change', 'enable_migration', 'assign_legacy']);
+// A relayed app-tool result is at most 1 MiB; the envelope adds a few identifiers.
+const APP_RESULT_BODY = 1024 * 1024 + 4096;
 const error = code => Object.assign(new Error(code), { code });
 const stableId = id => typeof id === 'string' && /^paper_[0-9a-f]{32}$/.test(id) && id.length === 38;
 const validPaperList = value => Array.isArray(value) && value.length <= 100 && value.every(stableId);
@@ -264,7 +266,7 @@ async function createAppService({ dataDir, papersDir, publicDir, settingsDir, co
         if (!route.startsWith('/api/integration/') && route !== '/api/codex/call') return false;
         try {
           if (req.method !== 'POST') throw error('METHOD_NOT_ALLOWED');
-          const value = await body(req, route === '/api/codex/call' ? 12 * 1024 * 1024 : 512 * 1024);
+          const value = await body(req, route === '/api/codex/call' ? 12 * 1024 * 1024 : route === '/api/integration/window/app-result' ? APP_RESULT_BODY : 512 * 1024);
           if (route === '/api/codex/call' && !(['start', 'resume'].includes(value.method) && Array.isArray(value.params?.images))
             && Buffer.byteLength(JSON.stringify(value)) > 512 * 1024) throw error('PAYLOAD_TOO_LARGE');
           let result;
@@ -276,6 +278,7 @@ async function createAppService({ dataDir, papersDir, publicDir, settingsDir, co
           else if (route === '/api/integration/conversation') result = await conversation(value);
           else if (route === '/api/integration/window/authorize') result = await broker.windowAuthorize(value);
           else if (route === '/api/integration/window/ack') result = broker.windowAck(value);
+          else if (route === '/api/integration/window/app-result') result = broker.windowAppResult(value);
           else if (route === '/api/integration/connections/pair') result = await connections.pair(value);
           else if (route === '/api/integration/connections/list') result = connections.list();
           else if (route === '/api/integration/connections/revoke') result = await connections.revoke(value);

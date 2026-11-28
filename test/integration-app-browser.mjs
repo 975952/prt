@@ -190,7 +190,8 @@ try {
     input: document.querySelector('#chatInput').value, text: document.querySelector('#aiArea')?.textContent.slice(-1000) })), errors });
   assert(firstAnswer?.codex.runId, 'Codex composer must create a durable run in the configured conversation');
   assert.equal(firstAnswer.text, 'first result'); assert.equal(firstAnswer.status, 'complete');
-  assert.deepEqual((await request('/api/integration/conversation', { action: 'get', conversationId: conversation.id })).paperIds, [paper.paperId]);
+  // Choosing Codex for a new conversation grants the whole library; Codex decides what to read.
+  assert.equal((await request('/api/integration/conversation', { action: 'get', conversationId: conversation.id })).paperIds, '*');
   const nextAnswer = await sendInReader('Continue the same conversation.');
   assert.equal(nextAnswer.codex.conversationId, conversation.id); assert.equal(nextAnswer.text, 'continued');
   await reader.evaluate(() => {

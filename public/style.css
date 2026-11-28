@@ -3559,3 +3559,62 @@ body.reading:not(.agent-full) .main-row .splitter.will-collapse::before { opacit
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation: none !important; transition: none !important; scroll-behavior: auto !important; }
 }
+/* codex timeline */
+/* Codex answer activity (public/js/codex-timeline.js). Colors come only from theme variables, so every theme (light, dark, black, glass…) follows. */
+.msg .codex-timeline { margin: 2px 0 10px; font-size: var(--ui-fs-sm); line-height: 1.5; color: var(--fg-dim); min-width: 0; }
+.codex-timeline ol { list-style: none; margin: 0; padding: 0; }
+.codex-steps { display: grid; gap: 3px; }
+.codex-step { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 8px; min-width: 0; padding: 1px 0; }
+.codex-step-icon { flex: 0 0 14px; width: 14px; text-align: center; font-size: var(--ui-fs-xs); line-height: 1; }
+.codex-step.is-done .codex-step-icon { color: var(--ok-text); }
+.codex-step.is-failed .codex-step-icon, .codex-step.is-failed .codex-step-detail { color: var(--err-text); }
+.codex-step.is-running .codex-step-icon {
+  display: inline-block; align-self: center; width: 10px; height: 10px; flex-basis: 10px; margin: 0 2px;
+  border: 1.5px solid var(--border-strong); border-top-color: var(--accent); border-radius: 50%;
+  animation: codex-timeline-spin .8s linear infinite;
+}
+.codex-step.is-running .codex-step-label {
+  color: var(--fg);
+  background: linear-gradient(90deg, var(--fg-dim) 0%, var(--fg) 45%, var(--fg-dim) 90%) 0 0 / 200% 100%;
+  -webkit-background-clip: text; background-clip: text; -webkit-text-fill-color: transparent;
+  animation: codex-timeline-shimmer 2.2s linear infinite;
+}
+.codex-step-label { min-width: 0; flex: 0 1 auto; overflow-wrap: anywhere; }
+.codex-step-detail { color: var(--fg-faint); font-size: var(--ui-fs-xs); }
+.codex-step-pages, .codex-step-sources { display: flex; flex: 1 0 100%; flex-wrap: wrap; gap: 4px; padding-left: 22px; }
+.codex-step-page, .codex-step-source {
+  padding: 0 6px; border: 1px solid var(--border); border-radius: 999px; background: var(--bg-sunken);
+  color: var(--accent); font: inherit; font-size: var(--ui-fs-xs); line-height: 18px; text-decoration: none; cursor: pointer;
+  max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.codex-step-page:hover, .codex-step-source:hover { border-color: var(--border-strong); background: var(--accent-soft); }
+.codex-step-page:focus-visible, .codex-step-source:focus-visible, .codex-timeline-toggle:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.codex-step.is-reasoning { display: block; padding-left: 22px; }
+.codex-reasoning > summary { display: flex; gap: 8px; align-items: baseline; list-style: none; cursor: pointer; color: var(--fg-faint); min-width: 0; }
+.codex-reasoning > summary::-webkit-details-marker { display: none; }
+.codex-reasoning > summary::before { content: ''; flex: 0 0 auto; width: 5px; height: 5px; margin: 0 2px 2px -14px; border: solid currentColor; border-width: 0 1.5px 1.5px 0; transform: rotate(-45deg); transition: transform .15s; }
+.codex-reasoning[open] > summary::before { transform: rotate(45deg); }
+.codex-reasoning-label { flex: 0 0 auto; font-weight: 600; color: var(--fg-dim); }
+.codex-reasoning-head { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.codex-reasoning-text { margin: 4px 0 2px; padding: 4px 0 4px 10px; border-left: 2px solid var(--border); white-space: pre-wrap; overflow-wrap: anywhere; color: var(--fg-faint); max-height: 220px; overflow: auto; }
+.codex-plan { margin: 0 0 6px; padding: 6px 10px; border: 1px solid var(--border); border-radius: 8px; background: var(--bg-sunken); }
+.codex-plan-title { margin-bottom: 3px; color: var(--fg-dim); font-weight: 600; }
+.codex-plan-steps { display: grid; gap: 2px; }
+.codex-plan-step { display: flex; gap: 8px; align-items: baseline; min-width: 0; overflow-wrap: anywhere; }
+.codex-plan-box { flex: 0 0 12px; width: 12px; height: 12px; align-self: center; border: 1.5px solid var(--border-strong); border-radius: 3px; font-size: 9px; line-height: 9px; text-align: center; color: var(--accent-fg); }
+.codex-plan-step.is-completed .codex-plan-box { border-color: var(--accent); background: var(--accent); }
+.codex-plan-step.is-completed .codex-plan-text { color: var(--fg-faint); text-decoration: line-through; }
+.codex-plan-step.is-active .codex-plan-box { border-color: var(--accent); }
+.codex-plan-step.is-active .codex-plan-text { color: var(--fg); font-weight: 600; }
+.codex-timeline-toggle {
+  display: inline-flex; align-items: center; gap: 6px; max-width: 100%; padding: 2px 8px 2px 4px; border: 0; border-radius: 6px;
+  background: transparent; color: var(--fg-faint); font: inherit; cursor: pointer;
+}
+.codex-timeline-toggle:hover { background: var(--bg-sunken); color: var(--fg-dim); }
+.codex-timeline-chevron { width: 5px; height: 5px; margin: 0 3px 2px; border: solid currentColor; border-width: 0 1.5px 1.5px 0; transform: rotate(-45deg); transition: transform .15s; }
+.codex-timeline[data-expanded="true"] .codex-timeline-chevron { transform: rotate(45deg); margin-bottom: 4px; }
+.codex-timeline-failed { color: var(--err-text); }
+.codex-timeline[data-running="false"] .codex-timeline-body { display: none; }
+.codex-timeline[data-running="false"][data-expanded="true"] .codex-timeline-body { display: block; margin: 4px 0 0 4px; padding-left: 8px; border-left: 1px solid var(--border); }
+@keyframes codex-timeline-spin { to { transform: rotate(360deg); } }
+@keyframes codex-timeline-shimmer { from { background-position: 100% 0; } to { background-position: -100% 0; } }

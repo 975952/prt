@@ -228,3 +228,96 @@ export async function validateCitations(answer, {
 export function planFor(plan, raw) {
   return plan instanceof Map ? plan.get(raw) || null : null;
 }
+
+/**
+ * Citations of a named paper: 〔《paperId 或文件名》p.N‖片段〕 / 〔《…》p.N–M〕.
+ * Codex answers cite by prt paperId; the local path may cite by file name. Same
+ * syntax as app.js decorateOtherPaperRefs.
+ */
+export const PAPER_CITATION_RE = /〔\s*《([^》]{1,160})》\s*(?:p\s*[.．]\s*|第\s*)(\d{1,4})(?:\s*[–\-—−－~～至到]\s*(?:p\s*[.．]\s*|第\s*)?(\d{1,4}))?\s*页?(?:\s*(?:\|\||‖|｜)\s*([^〕]{1,8000}))?\s*〕/gi;
+
+/** Plan key shared by the validator (answer source) and the renderer (rendered HTML):
+ * paper name + pages + fragment in visible-text form, so Markdown emphasis or
+ * HTML escaping inside the quote cannot desynchronize the two sides. */
+const visibleFragment = fragment => String(fragment || '').replace(/\*+|`/g, '');
+export function paperCitationKey(paper, page, pageEnd, fragment = '') {
+  const visible = visibleFragment(fragment);
+  return `${String(paper || '').trim()}|${Number(page) || 0}|${Number(pageEnd) || 0}|${normalizeMatchText(visible)}`;
+}
+
+export function parsePaperCitations(text) {
+  const out = [];
+  const re = new RegExp(PAPER_CITATION_RE.source, PAPER_CITATION_RE.flags);
+  let m, guard = 0;
+  while ((m = re.exec(String(text || ''))) && guard++ < 500) {
+    out.push({ raw: m[0], index: m.index, paper: m[1].trim(), page: Number(m[2]),
+      pageEnd: m[3] ? Number(m[3]) : null, fragment: visibleFragment(m[4] || '').trim() });
+  }
+  return out;
+}
+
+/**
+ * Verify paper citations against what the agent actually read.
+ *  - drop:      page number invalid or beyond the paper's page count;
+ *  - page-only: page not read in this conversation, or the quote is not on that page (±1, or continued onto the next pages);
+ *  - ok:        page read and the quote found verbatim (or no quote given).
+ * Unresolvable paper names are left to the renderer (no decision).
+ * @param {object} opts
+ * @param {(name:string)=>string|null} opts.resolvePaper  citation name → paper key (paperId)
+ * @param {Map<string, Set<number>>|null} opts.availablePages  pages read per paper key (null = do not check)
+ * @param {(key:string)=>number|Promise<number>} [opts.totalPagesFor]
+ * @param {(key:string, page:number)=>string|Promise<string>} [opts.pageTextFor]
+ */
+export async function validatePaperCitations(answer, { resolvePaper = () => null, availablePages = null,
+  totalPagesFor = null, pageTextFor = null } = {}) {
+  const citations = parsePaperCitations(answer);
+  const totals = new Map(), texts = new Map();
+  const total = async key => {
+    if (!totalPagesFor) return 0;
+    if (!totals.has(key)) { let n = 0; try { n = Number(await totalPagesFor(key)) || 0; } catch { n = 0; } totals.set(key, n); }
+    return totals.get(key);
+  };
+  const textOf = async (key, page) => {
+    if (!pageTextFor) return '';
+    const id = `${key}\u0000${page}`;
+    if (!texts.has(id)) { let s = ''; try { s = String((await pageTextFor(key, page)) || ''); } catch { s = ''; } texts.set(id, s); }
+    return texts.get(id);
+  };
+  const items = [];
+  for (const citation of citations) {
+    const key = resolvePaper(citation.paper);
+    if (!key) continue;
+    const pageCount = await total(key);
+    const pages = [citation.page];
+    if (citation.pageEnd) for (let p = citation.page + 1; p <= citation.pageEnd && pages.length < 200; p++) pages.push(p);
+    const invalid = citation.page < 1 || (citation.pageEnd != null && citation.pageEnd < citation.page)
+      || (pageCount && pages.some(p => p > pageCount));
+    const item = { ...citation, paperKey: key, key: paperCitationKey(citation.paper, citation.page, citation.pageEnd, citation.fragment) };
+    if (invalid) { items.push({ ...item, level: 'drop', reason: 'out-of-range' }); continue; }
+    const read = availablePages ? availablePages.get(key) : null;
+    if (availablePages && (!read || pages.some(p => !read.has(p)))) { items.push({ ...item, level: 'page-only', reason: 'not-read' }); continue; }
+    if (!citation.fragment) { items.push({ ...item, level: 'ok', match: 'page-only' }); continue; }
+    const own = await textOf(key, citation.page);
+    if (!own) { items.push({ ...item, level: 'page-only', reason: 'no-page-text' }); continue; }
+    let found = fragmentFoundIn(own, citation.fragment);
+    for (const neighbor of [citation.page - 1, citation.page + 1]) {
+      if (found || neighbor < 1 || (pageCount && neighbor > pageCount)) continue;
+      found = fragmentFoundIn(await textOf(key, neighbor), citation.fragment);
+    }
+    if (!found) {
+      let joined = own;
+      for (let next = citation.page + 1; !found && next <= citation.page + 3 && (!pageCount || next <= pageCount); next++) {
+        const text = await textOf(key, next);
+        if (!text) break;
+        joined += `\n${text}`;
+        found = fragmentFoundIn(joined, citation.fragment);
+      }
+    }
+    items.push(found ? { ...item, level: 'ok', match: 'fragment' } : { ...item, level: 'page-only', reason: 'fragment-not-found' });
+  }
+  const plan = new Map();
+  for (const item of items) plan.set(item.key, item);
+  const stats = { total: items.length, ok: items.filter(x => x.level === 'ok').length,
+    degraded: items.filter(x => x.level === 'page-only').length, dropped: items.filter(x => x.level === 'drop').length };
+  return { items, stats, plan };
+}

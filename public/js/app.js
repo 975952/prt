@@ -11,6 +11,8 @@ import { integrationCall, integrationRequest, codexCall, createEntityNotes } fro
 import { createIntegrationWindow } from './integration-window.js';
 import { createCodexSettings } from './codex-settings.js';
 import { getCodexConversation, codexConversationId, codexTurnText, runCodexTurn } from './codex-session.js';
+import { renderCodexTimeline } from './codex-timeline.js';
+import { createAppToolExecutor } from './app-tools.js';
 import { createImportQueue } from './import-queue.js';
 import { createImportPanel } from './import-panel.js';
 import { collectExternalDrop, scanDirectoryEntry, importScannedFolderTree, isImportableFileName } from './folder-import.js';
@@ -29,7 +31,7 @@ import { createTranslationBatch, runTranslationBatch, stopTranslationBatch } fro
 import { createTranslationCard, getTranslationOriginalOpen, setTranslationOriginalOpen, TRANSLATION_ORIGINAL_OPEN_EVENT } from './translation-card.js';
 import { createTranslationAlignment, translationGeometry } from './translation-alignment.js';
 import { createImmersiveReading } from './immersive-reading.js';
-import { PdfViewer, clampZoomSpeed, ZOOM_SPEED_MIN, ZOOM_SPEED_MAX, readPdfPages, renderPdfPageImage, readPdfTitle, paperAccess } from './pdfview.js';
+import { PdfViewer, clampZoomSpeed, ZOOM_SPEED_MIN, ZOOM_SPEED_MAX, readPdfPages, renderPdfPageImage, readPdfTitle, paperAccess, initPdfjs } from './pdfview.js';
 import { disposePdfDocument } from './pdf-lifecycle.js';
 import { resolvePaperTarget, snapshotPaperTarget } from './paper-target.js';
 import { runWithDeadline } from './task-deadline.js';
@@ -57,7 +59,7 @@ import {
 } from './ai.js';
 import { readingIntent, resolveReadingRequest, resolvePageRole, snapshotReadingRequest, snapshotHistory, readingTurn,
   restoreReadingHistory, replaceReadingTurn, citedSources, stripPageLabels } from './reading-context.js';
-import { validateCitations, collectAvailablePages, planFor, pagesFromText, formatPageList, CITATION_RE } from './citation-validator.js';
+import { validateCitations, collectAvailablePages, planFor, pagesFromText, formatPageList, CITATION_RE, validatePaperCitations, paperCitationKey } from './citation-validator.js';
 import { compactCitationDisplay, transformCitationHtml } from './citation-display.js';
 import { runAgentLoop, agentStats, AGENT_TOOL_SPECS, AGENT_SYSTEM_NOTE, toolStepLabel, stripAgentMarkup } from './agent.js';
 import { lastPromptDebug as __promptDebug } from './prompts/index.js';
@@ -862,6 +864,113 @@ let codexSettings = null;
 let integrationStatus = null;
 const conversationConnections = new Map();
 const conversationConnectionReads = new Set();
+/** Codex turns running in this window, by conversationId: relayed app tools publish
+ * discovery cards into that answer and honour its web-search setting. */
+const activeCodexTurns = new Map();
+let appTools = null;
+
+const CODEX_TIMELINE_TYPES = new Set(['progress', 'approval', 'reasoning', 'plan']);
+/** Runtime events re-arrive under new seqs: reasoning is replaced per item, plan as a whole. */
+function mergeCodexEvent(list, event) {
+  const events = Array.isArray(list) ? list : [];
+  if (!event || !CODEX_TIMELINE_TYPES.has(event.type)) return events;
+  let next = events;
+  if (event.type === 'reasoning') next = events.filter(row => !(row.type === 'reasoning' && row.data?.itemId === event.data?.itemId));
+  else if (event.type === 'plan') next = events.filter(row => row.type !== 'plan');
+  else if (Number.isSafeInteger(event.seq) && events.some(row => row.seq === event.seq && row.runId === event.runId)) return events;
+  next = [...next, event];
+  return next.length > 64 ? next.slice(-64) : next;
+}
+const mergeCodexEvents = (events = []) => (Array.isArray(events) ? events : []).reduce(mergeCodexEvent, []);
+
+/** Pages Codex actually read (progress summaries), per paperId, across the given answers. */
+function codexReadPages(records) {
+  const read = new Map();
+  const add = (paperId, page) => {
+    if (typeof paperId !== 'string' || !paperId || !Number.isSafeInteger(page) || page < 1) return;
+    if (!read.has(paperId)) read.set(paperId, new Set());
+    read.get(paperId).add(page);
+  };
+  for (const record of records) {
+    for (const event of record?.codex?.events || []) {
+      if (event?.type !== 'progress' || event.data?.status !== 'completed') continue;
+      for (const row of Array.isArray(event.data.summary?.pages) ? event.data.summary.pages : []) add(row?.paperId, row?.pdfPage);
+      const receipt = event.data.receipt;
+      if (receipt?.evidenceId) add(receipt.paperId, receipt.pdfPage);
+    }
+  }
+  return read;
+}
+
+/** Web sources of a Codex answer: its markdown links, titled from the web-search results. */
+function codexSources(text, events = []) {
+  const searched = [];
+  for (const event of events) {
+    if (event?.type !== 'progress' || !Array.isArray(event.data?.summary?.sources)) continue;
+    for (const row of event.data.summary.sources) if (typeof row?.url === 'string') searched.push(row);
+  }
+  const linked = [...String(text || '').matchAll(/\[([^\]\n]{1,300})\]\((https?:\/\/[^\s)]+)\)/g)].map(m => ({ title: m[1], url: m[2] }));
+  const out = [], seen = new Set();
+  for (const row of linked.length ? linked : searched) {
+    if (!/^https?:\/\//i.test(row.url) || seen.has(row.url)) continue;
+    seen.add(row.url);
+    const known = searched.find(item => item.url === row.url);
+    out.push({ title: String(known?.title || row.title || row.url).slice(0, 300), url: row.url, snippet: '' });
+    if (out.length >= 8) break;
+  }
+  return out;
+}
+
+const citationPaperByKey = key => (state.papers || []).find(paper => (paper.paperId || paper.docId) === key) || null;
+/**
+ * Citation audit for a Codex answer. Paper citations 〔《paperId》p.N‖quote〕 are
+ * checked against the pages Codex read in this conversation; short 〔p.N〕 refs
+ * against the reader's own paper. Quotes are matched in the real PDF text.
+ */
+async function auditCodexAnswer(text, { readPages = new Map(), paperId = '', reader = null, signal } = {}) {
+  const pageText = async (paper, n) => (await paperAccess.readPage(paper.url, n, { signal, timeoutMs: 10000 })).text;
+  const papers = await validatePaperCitations(text, {
+    resolvePaper: name => { const matches = matchingCitationPapers(name); return matches.length === 1 ? matches[0].paperId || matches[0].docId : null; },
+    availablePages: readPages,
+    totalPagesFor: async key => { const paper = citationPaperByKey(key); return paper?.url ? (await paperAccess.info(paper.url, { signal, timeoutMs: 10000 })).numPages : 0; },
+    pageTextFor: async (key, n) => { const paper = citationPaperByKey(key); return paper?.url ? pageText(paper, n) : ''; },
+  });
+  const own = paperId ? citationPaperByKey(paperId) : null;
+  const plain = await validateCitations(text, {
+    totalPages: Number(reader?.numPages) || 0,
+    // Short refs belong to the open paper; with no recorded reads only the quote text is checked.
+    availablePages: paperId && readPages.get(paperId)?.size ? [...readPages.get(paperId)] : null,
+    pageTextFor: own?.url ? n => pageText(own, n) : null,
+  });
+  return { papers, plain };
+}
+const compactPlan = plan => [...(plan instanceof Map ? plan : new Map())].slice(0, 200).map(([key, item]) => [String(key).slice(0, 600), item.level]);
+const expandPlan = rows => new Map((Array.isArray(rows) ? rows : []).filter(row => Array.isArray(row) && typeof row[0] === 'string')
+  .map(([key, level]) => [key, { level }]));
+/** Restored Codex answers render with the verification decisions saved at completion. */
+function codexRenderJob(record) {
+  const audit = record?.codex?.audit;
+  return audit ? { citationPlan: expandPlan(audit.refs), paperCitationPlan: expandPlan(audit.papers), reader: null } : null;
+}
+function renderCodexBody(entry, record) {
+  const previous = renderingChatJob;
+  renderingChatJob = entry.root.__chatJob?.paperCitationPlan ? entry.root.__chatJob : codexRenderJob(record);
+  try { updateRenderedContent(entry.body, renderAnswerHTML(record.text || '')); } finally { renderingChatJob = previous; }
+}
+/** Short profile/teaching preferences for the Codex turn text (empty when none exist). */
+function codexPreferences(job, pending) {
+  const profile = askProfileBlock('', pending.question, { docId: pending.docId || '', paperMemory: '', summary: '', memoryWrite: job.memoryWrite || '' });
+  return [profile, job.teaching].filter(Boolean).join('\n').replace(/\n{2,}/g, '\n').trim();
+}
+/** In-app Codex turns respect the conversation's 联网 switch; external agents decide for themselves. */
+function codexWebAllowed(access) {
+  if (access?.internal !== true || !access.conversationId) return true;
+  const turn = activeCodexTurns.get(access.conversationId);
+  if (turn) return turn.web !== false;
+  const records = [...state.sessionEntries, ...[...chatViews.values()].flatMap(view => view.entries || [])];
+  const last = records.filter(row => row?.codex?.conversationId === access.conversationId && row.codex.web).at(-1);
+  return last ? last.codex.web !== 'off' : true;
+}
 
 function rememberConversationConnection(scope, sid, value) {
   const key = chatOwnerKey(scope, sid);
@@ -899,7 +1008,9 @@ async function prepareConversationConnection(scope, sid, paperId, legacy) {
 
 function renderCodexReceipts(entry, events = []) {
   entry.root.querySelector('.codex-receipts')?.remove();
-  const receipts = events.map(event => event.data?.result || event.data?.receipt || event.data?.evidence).filter(Boolean);
+  // Page reads appear in the timeline with their own page buttons; keep write/window receipts here.
+  const receipts = events.map(event => event.data?.result || event.data?.receipt || event.data?.evidence)
+    .filter(receipt => receipt && !(receipt.evidenceId && !receipt.operationId));
   if (!receipts.length) return;
   const box = el('div', { class: 'codex-receipts' });
   const seen = new Set();
@@ -929,6 +1040,10 @@ function renderCodexReceipts(entry, events = []) {
 function restoreCodexTask(entry, record) {
   const codex = record.codex;
   if (!codex?.conversationId || (!codex.runId && !codex.requestId)) return;
+  codex.events = mergeCodexEvents(codex.events);
+  const wasActive = ['queued', 'starting', 'running', 'cancelling'].includes(codex.status);
+  renderCodexTimeline(entry.root, codex.events, { running: wasActive });
+  if (record.text) renderCodexBody(entry, record);
   renderCodexReceipts(entry, codex.events);
   const status = el('div', { class: 'codex-task-status', role: 'status' });
   const label = el('span'); status.append(label); entry.root.append(status);
@@ -957,11 +1072,26 @@ function restoreCodexTask(entry, record) {
       label.textContent = active ? tr('Codex 任务仍在进行') : run.status === 'interrupted' ? tr('任务已中断，可在输入框继续追问')
         : run.status === 'completed' ? tr('Codex 任务已完成') : tr('任务未完成：{0}', run.error || run.status);
       const output = typeof run.output === 'string' ? run.output : record.text;
-      if (record.text !== output || codex.status !== run.status) {
-        record.text = output || ''; codex.status = run.status;
-        codex.events = latest.events.filter(event => event.type === 'progress').slice(-32);
+      const events = mergeCodexEvents([...codex.events, ...(latest.events || [])]);
+      const eventsChanged = JSON.stringify(events.map(row => [row.seq, row.type])) !== JSON.stringify(codex.events.map(row => [row.seq, row.type]));
+      if (record.text !== output || codex.status !== run.status || eventsChanged) {
+        const finishing = !active && (codex.status !== run.status || !codex.audit) && run.status === 'completed';
+        record.text = output || ''; codex.status = run.status; codex.events = events;
         record.status = active ? 'pending' : run.status === 'completed' ? 'complete' : 'stopped';
-        entry.body.innerHTML = renderAnswerHTML(record.text);
+        if (finishing) {
+          // A turn that finished while this window was closed gets the same audit as a live one.
+          const records = [...(state.sessionEntries.includes(record) ? state.sessionEntries : chatViews.get(key)?.entries || [])]
+            .filter(row => row.codex?.conversationId === codex.conversationId);
+          const audit = await auditCodexAnswer(record.text, { readPages: codexReadPages(records), paperId: record.docId && citationPaperByKey(record.docId)?.paperId || '' }).catch(() => null);
+          if (!current()) return;
+          codex.audit = { refs: compactPlan(audit?.plain.plan), papers: compactPlan(audit?.papers.plan) };
+        }
+        renderCodexTimeline(entry.root, codex.events, { running: active });
+        renderCodexBody(entry, record);
+        if (!active && record.text) finishEntry(entry, record.text, { status: record.status === 'complete' ? 'complete' : 'stopped',
+          sources: codexSources(record.text, codex.events), basis: record.basis || tr('本次由 Codex 回答'), restore: true,
+          retryLabel: tr('继续会话'), onRetry: () => { $('#chatInput').focus(); } });
+        if (!active) record.sources = codexSources(record.text, codex.events);
         renderCodexReceipts(entry, codex.events);
         if (currentChatKey() === key && state.sessionEntries.includes(record)) persistSession();
         else {
@@ -1030,7 +1160,52 @@ async function initIntegration() {
     return { tabId: visible ? doc.paperId || doc.docId : null, paperId: visible ? doc.paperId : null,
       documentRevision: visible ? doc.documentRevision : null, pdfPage: visible ? viewer.current : 0, navigationEpoch: documentViewSeq, selection };
   };
+  appTools = createAppToolExecutor({
+    getPapers: () => state.papers,
+    getFolders: () => state.folders,
+    refreshPapers: async () => { await refreshPaperList(); if (!document.body.classList.contains('reading')) renderHome({ navigation: false }); },
+    webSearch: (query, signal) => webSearch(query, signal),
+    discoverPapers: (query, keywords, options) => discoverPapersForQuery(query, keywords, {
+      ...options, timeBudgetMs: Number(window.__agentTestLimits?.discoveryBudgetMs) || 25000 }),
+    publishDiscovery: (result, { conversationId, internal }) => {
+      // Only the in-app turn that made the call gets the cards; external agents have no answer entry here.
+      const turn = internal && conversationId ? activeCodexTurns.get(conversationId) : null;
+      if (turn && !turn.job.discarded && !turn.entry.root.__deleted) publishPaperDiscovery(turn.entry, result);
+    },
+    searchLibraryPages: (query, scope, options) => searchLibraryPages(query, scope, options),
+    searchInPaper: (paper, query, { signal, maxHits }) => paperAccess.search(paper.url, query, { signal, timeBudgetMs: 30000, maxHits,
+      matchPage: row => pageHitsInPaper(paper, { pages: [row] }, query, maxHits) }),
+    readPages: async (paper, pages, { signal }) => {
+      const info = await paperAccess.info(paper.url, { signal, timeoutMs: 30000 });
+      const wanted = pages.filter(n => n <= info.numPages);
+      if (!wanted.length) return { numPages: info.numPages, pages: [] };
+      return paperAccess.readPages(paper.url, { pages: wanted, signal, timeoutMs: 60000 });
+    },
+    readOutline: async (paper, { signal }) => {
+      // Outline needs the PDF.js document itself; it is opened read-only and released at once.
+      const lib = await runWithDeadline(() => initPdfjs(), { signal, timeoutMs: 10000 });
+      const task = lib.getDocument({ url: paper.url, cMapUrl: '/vendor/cmaps/', cMapPacked: true, standardFontDataUrl: '/vendor/standard_fonts/',
+        wasmUrl: '/vendor/wasm/', useSystemFonts: true, isEvalSupported: false, disableAutoFetch: true, disableStream: true });
+      try {
+        return await runWithDeadline(async () => {
+          const pdf = await task.promise;
+          const outline = await PdfViewer.prototype.getOutline.call({ pdf });
+          return { pageCount: pdf.numPages, outline: outline.map(row => ({ title: row.title, pdfPage: row.page, level: row.level })) };
+        }, { signal, timeoutMs: 30000 });
+      } finally { await disposePdfDocument(task); }
+    },
+    getSelection: () => {
+      const view = displayed(), selection = view.selection;
+      if (!selection?.text || !view.paperId) return null;
+      return { paperId: view.paperId, title: state.doc?.name || '', pdfPage: selection.pdfPage, text: selection.text };
+    },
+    readMemory: async topic => createAgentRuntime({ docId: '', question: topic, chatJob: null, reading: null }).readMemory(topic),
+    createFolder: (name, parent) => createLibraryFolder(name, parent),
+    movePaper: async (from, to) => { await organizePaperMove({ from, to }); },
+    webAllowed: access => codexWebAllowed(access),
+  });
   integrationWindow = createIntegrationWindow({ windowId, getContext: displayed, call: integrationRequest,
+    executeAppTool: appCall => appTools.execute(appCall),
     getPaper: (paperId, documentRevision) => integrationCall('prt_get_paper', { paperId, documentRevision }),
     openPaper: async (paper, { isCurrent }) => {
       await refreshPaperList();
@@ -1066,7 +1241,8 @@ async function initIntegration() {
     },
   });
   integrationWindow.start();
-  if (window.__ctx) window.__ctx.integration = { context: integrationWindow.context, notes: entityNotes, getConversation: currentCodexConversation };
+  if (window.__ctx) window.__ctx.integration = { context: integrationWindow.context, notes: entityNotes, getConversation: currentCodexConversation,
+    executeAppTool: appCall => appTools.execute(appCall) };
   codexSettings = createCodexSettings({ root: $('#settingsPaneCodex'), getPapers: () => state.papers,
     getConversation: currentCodexConversation, getCurrentPaper: chatReadingPaper, notes: entityNotes,
     onProviderChange: async next => {
@@ -9214,9 +9390,8 @@ async function restoreSession(docId, { only = 'all', skipReplayIfSame = false, c
       // 恢复出来的回答也要能存笔记：标题默认用上一条用户消息（重放时补上 __question）
       if (row.kind !== 'user' && priorUser) entry.root.__question = String(priorUser.text || '').slice(0, 600);
       if (row.codex) {
-        if (row.status === 'complete') finishEntry(entry, text, { status: 'complete', retryLabel: tr('继续会话'), onRetry: () => {
-          $('#chatInput').focus();
-        } });
+        if (row.status === 'complete') finishEntry(entry, text, { status: 'complete', sources: row.sources, basis: row.basis,
+          restore: true, retryLabel: tr('继续会话'), onRetry: () => { $('#chatInput').focus(); } });
         restoreCodexTask(entry, row);
         continue;
       }
@@ -12047,19 +12222,33 @@ function decorateProsePageRefs(html, restoreMarkup = value => value) {
  *  注意：必须在 decoratePageRefs 之后跑 —— 当前论文的 〔p.N〕 已经先被处理掉，两边不会互相抢。 */
 const OTHER_PAPER_REF_RE = /〔\s*《([^》]{1,160})》\s*(?:p\s*[.．]\s*|第\s*)(\d{1,4})(?:\s*[–\-—−－~～至到]\s*(?:p\s*[.．]\s*|第\s*)?(\d{1,4}))?\s*页?(?:\s*(?:\|\||‖|｜)\s*([^〕]{1,8000}))?\s*〕/gi;
 function decorateOtherPaperRefs(html) {
+  // Codex answers carry a verification plan keyed by paper + page + quote. Without a
+  // plan (the original model path) every resolvable reference renders as before.
+  const plan = renderingChatJob?.paperCitationPlan || null;
   return transformCitationHtml(html, (markup, restoreMarkup) => markup.replace(OTHER_PAPER_REF_RE, (raw, name, page, pageEnd, frag) => {
     const p = Number(page);
     const end = pageEnd ? Number(pageEnd) : null;
     const paper = String(name || '').trim();
     if (!paper || !Number.isInteger(p) || p < 1 || (end !== null && end < p)) return raw;
     const parts = frag ? quoteFragmentParts(restoreMarkup(frag)) : null;
-    const fragment = parts?.text || '';
-    const short = escapeHtml(paper.replace(/\.pdf$/i, ''));
-    const title = tr("打开《{0}》并跳到第 {1} 页{2}", paper, p, fragment ? tr("，定位原文：{0}", fragment.slice(0, 80)) : '');
-    return `<button type="button" class="page-ref other-paper-ref" data-paper="${escapeHtml(paper)}" data-page="${p}"${end !== null ? ` data-page-end="${end}"` : ''}`
-      + `${fragment ? ` data-fragment="${escapeHtml(fragment)}"` : ''}`
+    let fragment = parts?.text || '';
+    // The renderer sees escaped HTML; the plan was keyed on the answer's plain text.
+    const plainName = paper.replace(/&(amp|lt|gt|quot|#39);/g, (_, code) => ({ amp: '&', lt: '<', gt: '>', quot: '"', '#39': "'" })[code]);
+    const decision = plan ? plan.get(paperCitationKey(plainName, p, end, fragment)) || { level: 'page-only' } : null;
+    if (decision?.level === 'drop') return raw;
+    const unverified = decision?.level === 'page-only';
+    // prt paperIds are identities, not names: show the paper's title instead.
+    const byId = (state.papers || []).find(row => row.paperId && row.paperId === paper);
+    const display = byId ? paperTitles.label(byId) || byId.name || paper : paper;
+    const short = escapeHtml(String(display).replace(/\.pdf$/i, '').slice(0, 80));
+    const quoted = fragment;
+    if (unverified) fragment = '';
+    const title = unverified ? tr("跳到第 {0} 页（原文片段未核对，不画高亮）", p)
+      : tr("打开《{0}》并跳到第 {1} 页{2}", display, p, fragment ? tr("，定位原文：{0}", fragment.slice(0, 80)) : '');
+    return `<button type="button" class="page-ref other-paper-ref${unverified ? ' page-ref-unverified' : ''}" data-paper="${escapeHtml(paper)}" data-page="${p}"${end !== null ? ` data-page-end="${end}"` : ''}`
+      + `${fragment ? ` data-fragment="${escapeHtml(fragment)}"` : ''}${unverified ? ' data-unverified="1"' : ''}`
       + ` title="${escapeHtml(title)}">《${short}》p.${p}${end !== null ? `–${end}` : ''}</button>`
-      + (fragment ? ` <span class="quote-inline">${parts.html}</span>` : '');
+      + (quoted ? ` <span class="quote-inline${unverified ? ' quote-unverified' : ''}">${parts.html}</span>` : '');
   }));
 }
 
@@ -12154,9 +12343,13 @@ function jumpAndHighlight(page, text) {
 }
 
 function matchingCitationPapers(name) {
-  const q = String(name || '').trim().replace(/^《|》$/g, '').toLowerCase();
+  const raw = String(name || '').trim().replace(/^《|》$/g, '');
+  const q = raw.toLowerCase();
   if (!q) return [];
   const papers = Array.isArray(state.papers) ? state.papers : [];
+  // Codex cites by prt paperId: an exact identity wins over any name match.
+  const byId = papers.filter(p => p.paperId && p.paperId === raw);
+  if (byId.length) return byId;
   const exact = papers.filter(p => String(p.docId || '').toLowerCase() === q || String(p.path || '').toLowerCase() === q);
   const matches = exact.length ? exact : papers.filter(p => String(p.name || '').toLowerCase() === q);
   return matches.length ? matches : papers.filter(p => String(p.name || '').toLowerCase().includes(q) || String(p.path || '').toLowerCase().includes(q));
@@ -12179,7 +12372,7 @@ async function openOtherPaperRef(name, page, fragment) {
   }
   if (state.doc?.docId !== target.docId || state.doc?.path !== (target.path || target.name)) {
     try {
-      await openDoc({ name: target.name, url: target.url, docId: target.docId, path: target.path || target.name });
+      await openDoc({ ...target, name: target.name, url: target.url, docId: target.docId, path: target.path || target.name });
     } catch { /* openDoc 内部已有失败提示 */ }
     if (state.doc?.docId !== target.docId || state.doc?.path !== (target.path || target.name)) return;
     const owner = captureSessionOwner();
@@ -12191,6 +12384,17 @@ async function openOtherPaperRef(name, page, fragment) {
 
 /** 页码按钮：按住委托，流式重绘也不用重绑 */
 function initPageRefs() {
+  // Codex timeline: titles for paperIds and its "open this page" buttons.
+  window.__prtPaperTitle = paperId => {
+    const paper = (state.papers || []).find(row => row.paperId && row.paperId === paperId);
+    return paper ? paperTitles.label(paper) || paper.name || null : null;
+  };
+  document.addEventListener('prt:open-paper-page', event => {
+    const { paperId, pdfPage } = event.detail || {};
+    const page = Number(pdfPage);
+    if (typeof paperId !== 'string' || !paperId || !Number.isInteger(page) || page < 1) return;
+    void openOtherPaperRef(paperId, page, '');
+  });
   document.addEventListener('click', (e) => {
     const cardButton = e.target.closest('[data-card-action]');
     if (cardButton) {
@@ -14429,7 +14633,7 @@ async function sendWithDraft(retryPending = null, retryDraft = null) {
     pending.entry.acts.classList.add('hidden');
     pending.entry.root.classList.remove('err', 'error');
     pending.entry.root.querySelectorAll('.entry-meta, .source-details, .src-list, .agent-steps').forEach((node) => node.remove());
-    pending.entry.root.querySelectorAll('.paper-discovery').forEach(node => node.remove());
+    pending.entry.root.querySelectorAll('.paper-discovery, .codex-timeline, .codex-receipts').forEach(node => node.remove());
     const record = pending.entry.root.__sessionRecord;
     if (record) {
       const previousGeneration = Number.isSafeInteger(record.generation) && record.generation >= 0 ? record.generation : 0;
@@ -14544,13 +14748,20 @@ async function sendWithDraft(retryPending = null, retryDraft = null) {
       pending.codexConversation = conversation;
       pending.codexRequestId ||= crypto.randomUUID();
       const record = pending.entry.root.__sessionRecord;
-      record.codex = { conversationId: conversation.id, requestId: pending.codexRequestId, status: 'queued', events: [] };
+      const web = pending.useWeb === false ? 'off' : 'allowed';
+      record.codex = { conversationId: conversation.id, requestId: pending.codexRequestId, status: 'queued', events: [], web };
       await saveChatJob(job);
       const text = codexTurnText({ question: pending.question, quoteText: pending.quoteText,
-        paperId: pending.paperId, title: pending.docTitle, paperIds: conversation.paperIds, page: pending.firstPage, language: responseLanguage() });
+        paperId: pending.paperId, title: pending.docTitle, paperIds: conversation.paperIds, page: pending.firstPage, language: responseLanguage(),
+        preferences: codexPreferences(job, pending), webSearch: web });
       pending.codexInput ||= { text, context: { libraryId: integrationStatus.libraryId,
         paperIds: conversation.paperIds === '*' ? '*' : [...conversation.paperIds], windowId },
         images: images.filter(image => image.dataUrl).map(image => ({ url: image.dataUrl })) };
+      const timeline = running => { if (!job.discarded && !pending.entry.root.__deleted) renderCodexTimeline(pending.entry.root, record.codex.events, { running }); };
+      const turn = { entry: pending.entry, job, web: web !== 'off' };
+      activeCodexTurns.set(conversation.id, turn);
+      pending.codexTurn = turn;
+      timeline(true);
       const run = await runCodexTurn({ conversation, ...pending.codexInput, requestId: pending.codexRequestId, signal: ctl.signal,
         onRun: value => {
           if (job.discarded) return;
@@ -14560,19 +14771,34 @@ async function sendWithDraft(retryPending = null, retryDraft = null) {
         onUpdate: value => { if (!job.discarded) { received = value; target.push(value); } },
         onProgress: event => {
           if (job.discarded) return;
-          record.codex.events.push(event);
-          if (record.codex.events.length > 32) record.codex.events.shift();
-          if (!received) setJobHint(event.type === 'approval' ? tr('需要确认的操作已拒绝，可在设置中查看') : tr('Codex 正在读取或操作资料…'));
+          record.codex.events = mergeCodexEvent(record.codex.events, event);
+          timeline(true);
+          if (!job.saveTimer) scheduleChatJobSave(job);
         },
       });
       assertTaskActive();
       received = run.output || '';
+      // Pages read in this conversation (earlier answers included) are the citation whitelist.
+      const conversationRecords = [...job.view.entries.filter(row => row.codex?.conversationId === conversation.id && row !== record), record];
+      const audit = await runWithDeadline(signal => auditCodexAnswer(received, { readPages: codexReadPages(conversationRecords),
+        paperId: pending.paperId, reader: pending.paperId && state.doc?.paperId === pending.paperId ? viewer : null, signal }),
+      { signal: ctl.signal, timeoutMs: 15000 }).catch(error => { if (isAbort(error)) throw error; return null; });
+      assertTaskActive();
+      job.citationPlan = audit?.plain.plan || null;
+      job.paperCitationPlan = audit?.papers.plan || new Map();
+      record.codex.audit = { refs: compactPlan(audit?.plain.plan), papers: compactPlan(audit?.papers.plan) };
       target.done(received);
+      timeline(false);
       job.view.history = replaceReadingTurn(job.view.history, pending.reading, received, record, pending.historyInsertAt);
       if (chatJobVisible(job)) state.history = job.view.history;
-      finishEntry(pending.entry, received, { status: 'complete', basis: tr('本次由 Codex 回答'),
+      const read = audit ? audit.papers.stats.total + audit.plain.stats.total : 0;
+      finishEntry(pending.entry, received, { status: 'complete', sources: codexSources(received, record.codex.events),
+        basis: read ? tr('本次由 Codex 回答 · 引用 {0} 处，已核对 {1} 处', read, audit.papers.stats.ok + audit.plain.stats.ok) : tr('本次由 Codex 回答'),
         retryLabel: tr('重新生成'), onRetry: () => retryChatRequest(pending) });
       renderCodexReceipts(pending.entry, record.codex.events);
+      if (job.memoryEditRevision === profileStore.memoryEditRevision) scheduleMemoryExtraction({ question: pending.inputValue, answer: received,
+        history: pending.history, identityHandled: true, topic: pending.reading?.selection || pending.reading?.focus?.text || '',
+        source: { docId: pending.docId || '', paper: pending.docPath || pending.docTitle || '', capability: 'chat' } });
       scheduleChatJobSave(job);
       if (state.doc?.notesReady) void renderNotes();
       return;
@@ -14969,6 +15195,8 @@ async function sendWithDraft(retryPending = null, retryDraft = null) {
       // 保留已经收到的回答；状态放在回答下方，绝不覆盖回答正文。
       const kept = stripAgentMarkup(received);
       target.done(kept);
+      const codexRecord = pending.entry.root.__sessionRecord?.codex;
+      if (codexRecord) renderCodexTimeline(pending.entry.root, codexRecord.events, { running: false });
       finishEntry(pending.entry, kept, {
         page: pending.firstPage, sources: citedSources(kept, sources), meta, status: 'stopped', basis: citationMat?.basis, onRetry: () => retryChatRequest(pending),
       });
@@ -14976,12 +15204,16 @@ async function sendWithDraft(retryPending = null, retryDraft = null) {
       finishModelSetup();
     } else {
       target.fail(errText(e));
+      const codexRecord = pending.entry.root.__sessionRecord?.codex;
+      if (codexRecord) renderCodexTimeline(pending.entry.root, codexRecord.events, { running: false });
       addFailureRetry(pending.entry, errText(e), () => retryChatRequest(pending));
       // 失败时把这次请求的附件放回输入区：截图不丢，改完问题可以直接再发。
       restoreSentAttachments(pending);
     }
   } finally {
     setJobHint('');
+    const codexId = pending.codexConversation?.id;
+    if (codexId && activeCodexTurns.get(codexId) === pending.codexTurn) activeCodexTurns.delete(codexId);
     for (const unfinishedDiscovery of paperDiscoveryGroups(pending.entry?.root.__sessionRecord)) {
       if (unfinishedDiscovery.online.status !== 'loading') continue;
       publishPaperDiscovery(pending.entry, { ...unfinishedDiscovery,

@@ -40,6 +40,7 @@ export function createCodexSettings({ root, getPapers, getConversation, onProvid
   let externalSelected = new Set();
   let externalAll = false;
   let externalCapabilities = new Set(['read']);
+  const CLAUDE_CODE_CAPABILITIES = ['read', 'notes:write', 'annotations:write', 'library:write', 'window:control'];
   let hours = 12;
 
   function node(tag, text, className) {
@@ -346,24 +347,37 @@ export function createCodexSettings({ root, getPapers, getConversation, onProvid
       }, { danger: true, refreshAfter: true })));
       connections.append(li);
     }
-    let configuration;
-    if (newConfig?.config) {
+    function copyable(value, copyTitle, copiedTitle) {
       const text = node('textarea', null, 'codex-settings-config');
       text.readOnly = true;
-      text.value = newConfig.config;
-      configuration = group('MCP 配置', text, actions(button('复制 MCP 配置', async () => {
+      text.value = value;
+      return [text, actions(button(copyTitle, async () => {
         if (!doc.defaultView.navigator.clipboard?.writeText) { text.select(); return; }
-        await doc.defaultView.navigator.clipboard.writeText(newConfig.config);
-        message(t('已复制 MCP 配置'));
-      })));
+        await doc.defaultView.navigator.clipboard.writeText(value);
+        message(t(copiedTitle));
+      }))];
     }
+    let configuration;
+    if (newConfig?.config) {
+      configuration = group('MCP 配置', ...copyable(newConfig.config, '复制 MCP 配置', '已复制 MCP 配置'),
+        ...(newConfig.claudeCommand ? [node('h3', t('Claude Code 命令')),
+          node('p', t('在终端中运行此命令，将 prt 添加到 Claude Code。')),
+          ...copyable(newConfig.claudeCommand, '复制 Claude Code 命令', '已复制 Claude Code 命令')] : []));
+    }
+    const pairClaudeCode = button('为 Claude Code 创建连接', async () => {
+      newConfig = await request('connections/pair', { paperIds: '*', capabilities: CLAUDE_CODE_CAPABILITIES,
+        expiresAt: Date.now() + hours * 60 * 60 * 1000 });
+      connectionList = (await request('connections/list')).connections || [];
+      render();
+    });
+    pairClaudeCode.title = t('整个资料库，可读取论文、编辑笔记和批注、整理书架并控制阅读窗口。');
     return group('配对外部 Codex', checks, picker, field('授权时长', expires), actions(button('创建连接', async () => {
       if (!externalAll && !externalSelected.size) throw new Error(t('请至少选择一篇论文。'));
       newConfig = await request('connections/pair', { paperIds: externalAll ? '*' : [...externalSelected],
         capabilities: [...externalCapabilities], expiresAt: Date.now() + hours * 60 * 60 * 1000 });
       connectionList = (await request('connections/list')).connections || [];
       render();
-    })), configuration, connections.childElementCount ? connections : node('p', t('暂无外部连接')));
+    }), pairClaudeCode), configuration, connections.childElementCount ? connections : node('p', t('暂无外部连接')));
   }
 
   function renderPlans() {

@@ -70,6 +70,7 @@ async function fixture(args) {
       assert.equal(config.mcp_servers.inherited.enabled, false);
       assert.equal(params.sandbox, 'read-only');
       assert.equal(params.approvalPolicy, 'never');
+      assert.equal(params.developerInstructions, runtimeModule.INSTRUCTIONS, 'both runtimes send the same turn instructions');
       continued = method === 'thread/resume';
       threadId = continued ? params.threadId : 'thread_' + process.pid;
       return reply({ thread: { id: threadId } });
@@ -111,6 +112,30 @@ async function fixture(args) {
         if (text === 'compact events') {
           for (let index = 0; index < 280; index++) notification('item/agentMessage/delta', { itemId: 'a', delta: 'x' });
           return complete('completed');
+        }
+        if (text === 'timeline events') {
+          for (let index = 0; index < 40; index++) notification('item/reasoning/summaryTextDelta', { itemId: 'r1', summaryIndex: 0, delta: 'think ' });
+          notification('item/reasoning/summaryTextDelta', { itemId: 'r1', summaryIndex: 1, delta: 'second part' });
+          notification('turn/plan/updated', { plan: [{ step: 'Read pages', status: 'inProgress' }, { step: 'Answer', status: 'pending' }] });
+          notification('turn/plan/updated', { plan: [{ step: 'Read pages', status: 'completed' }, { step: 'Answer', status: 'inProgress' }] });
+          const read = { id: 'call_read', type: 'mcpToolCall', server: service, tool: 'prt_read_pages',
+            arguments: { paperId: 'paper_fixture', fromPage: 3, toPage: 4, nested: { drop: true }, query: 'q'.repeat(400), ids: ['a', 'b'] } };
+          notification('item/started', { item: { ...read, status: 'inProgress' } });
+          notification('item/completed', { item: { ...read, status: 'completed', result: { content: [], structuredContent: {
+            paperId: 'paper_fixture', documentRevision: 'rev_1', pageCount: 9, truncated: false,
+            pages: [{ pdfPage: 3, text: 'never-retain-page-text' }, { pdfPage: 4, text: 'never-retain-page-text' }] } } } });
+          const web = { id: 'call_web', type: 'mcpToolCall', server: service, tool: 'prt_search_web', arguments: { query: 'graphene' } };
+          notification('item/completed', { item: { ...web, status: 'completed', result: { content: [{ type: 'text', text: JSON.stringify({
+            query: 'graphene', results: [{ title: 'Graphene', url: 'https://example.test/g', snippet: 'never-retain-snippet' },
+              { title: 'Bad', url: 'javascript:alert(1)' }] }) }] } } });
+          notification('item/completed', { item: { id: 'call_fail', type: 'mcpToolCall', server: service, tool: 'prt_read_page_text',
+            arguments: { paperId: 'paper_fixture', pdfPage: 2 }, status: 'failed', error: { message: 'page_out_of_range' } } });
+          later(40, () => {
+            notification('item/completed', { item: { id: 'r1', type: 'reasoning', summary: ['final thought'], content: [] } });
+            notification('item/completed', { item: { id: 'a', type: 'agentMessage', text: 'timeline done' } });
+            complete('completed');
+          });
+          return;
         }
         later(text.startsWith('cancel before started') ? 500 : 75, () => {
           if (stopped) return;
@@ -248,6 +273,31 @@ async function suite(root, name, create) {
     assert.equal(archivedImage.run.output, image.run.output);
     assert.deepEqual(archivedImage.events.find(event => event.type === 'progress').data.receipt,
       { operationId: 'operation_1', paperId: 'paper_fixture', documentRevision: 'rev_1', noteId: 'note_1' });
+
+    await start('timeline', 'timeline events', { requestId: 'timeline_1' });
+    const timeline = await hasStatus('timeline', 'completed');
+    const kinds = type => timeline.events.filter(event => event.type === type);
+    assert.equal(kinds('reasoning').length, 1, name + ' reasoning is coalesced into one event per item');
+    assert.deepEqual(kinds('reasoning')[0].data, { itemId: 'r1', text: 'final thought' });
+    assert.equal(kinds('plan').length, 1, name + ' plan keeps only its latest state');
+    assert.deepEqual(kinds('plan')[0].data.steps, [{ step: 'Read pages', status: 'completed' }, { step: 'Answer', status: 'inProgress' }]);
+    const progress = kinds('progress').map(event => event.data);
+    assert.deepEqual(progress.map(item => [item.tool, item.status, item.itemId]), [
+      ['prt_read_pages', 'running', 'call_read'], ['prt_read_pages', 'completed', 'call_read'],
+      ['prt_search_web', 'completed', 'call_web'], ['prt_read_page_text', 'failed', 'call_fail']]);
+    assert.deepEqual(progress[1].args, { paperId: 'paper_fixture', fromPage: 3, toPage: 4, query: 'q'.repeat(300), ids: ['a', 'b'] });
+    assert.deepEqual(progress[1].summary, { count: 2, truncated: false, pages: [{ paperId: 'paper_fixture', pdfPage: 3 }, { paperId: 'paper_fixture', pdfPage: 4 }] });
+    assert.deepEqual(progress[2].summary, { count: 2, sources: [{ title: 'Graphene', url: 'https://example.test/g' }] });
+    assert.equal(progress[3].error, 'page_out_of_range');
+    assert.equal(progress[3].summary, undefined);
+    assert(!JSON.stringify(timeline).includes('never-retain'));
+    await waitClosed();
+    await start('timeline', 'follow up after timeline');
+    await hasStatus('timeline', 'completed');
+    await waitClosed();
+    const archivedTimeline = await runtime.call('events', params('timeline', { requestId: 'timeline_1' }));
+    assert.deepEqual(archivedTimeline.events.map(event => event.type).sort(),
+      ['plan', 'progress', 'progress', 'progress', 'progress', 'reasoning'], name + ' archived run keeps timeline events');
 
     await start('cancel', 'cancel before started');
     await until(async () => (await events('cancel')).run?.turnId);

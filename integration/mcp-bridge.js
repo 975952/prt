@@ -3,6 +3,8 @@
 
 const { callConnection, TOOL_DEFINITIONS, MAX_REQUEST } = require('./connection-service');
 
+const ERROR_HINTS = require('./mcp-error-hints.json');
+
 const PROTOCOLS = ['2024-11-05', '2025-03-26', '2025-06-18', '2025-11-25'];
 const TOOLS = TOOL_DEFINITIONS.map(([name, description, capability, fields]) => {
   const properties = {};
@@ -12,6 +14,7 @@ const TOOLS = TOOL_DEFINITIONS.map(([name, description, capability, fields]) => 
     const type = value.replace('!', '');
     properties[key] = type === 'revision' ? { anyOf: [{ type: 'integer', minimum: 0 }, { type: 'string', minLength: 1 }] } :
       type === 'int' ? { type: 'integer', minimum: 1 } : type === 'object' ? { type: 'object' } : type === 'bool' ? { type: 'boolean' } :
+        type === 'strings' ? { type: 'array', maxItems: 8, items: { type: 'string', minLength: 1, maxLength: 400 } } :
         { type: 'string', minLength: 1, maxLength: type === 'id' ? 128 : 4096 };
   }
   return {
@@ -19,10 +22,18 @@ const TOOLS = TOOL_DEFINITIONS.map(([name, description, capability, fields]) => 
     annotations: {
       readOnlyHint: capability === 'read' && !['prt_undo_operation', 'prt_cancel_job'].includes(name),
       destructiveHint: /apply_library|delete_|undo_/.test(name),
-      openWorldHint: false,
+      openWorldHint: name === 'prt_search_web' || name === 'prt_discover_papers',
     },
   };
 });
+
+/** Tool error with a next step the agent can act on. */
+function errorContent(err) {
+  const code = err?.code || 'operation_failed';
+  const details = err?.details;
+  const message = typeof details?.message === 'string' ? details.message : ERROR_HINTS[code];
+  return resultContent({ code, ...(message ? { message } : {}), ...(details !== undefined ? { details } : {}) }, true);
+}
 
 function resultContent(value, isError = false) {
   if (!isError && value?.image && ['image/png', 'image/jpeg'].includes(value.image.mimeType) && typeof value.image.data === 'string') {
@@ -109,7 +120,7 @@ function runMcp(args, { input = process.stdin, output = process.stdout, diagnost
         const value = await callConnection({ ...ids, method: params.name, params: args, signal: abort.signal });
         if (!abort.signal.aborted) reply(id, resultContent(value));
       } catch (err) {
-        if (!abort.signal.aborted) reply(id, resultContent({ code: err.code || 'operation_failed', ...(err.details !== undefined ? { details: err.details } : {}) }, true));
+        if (!abort.signal.aborted) reply(id, errorContent(err));
       }
     } finally {
       outstanding.delete(id);
@@ -141,4 +152,4 @@ function runMcp(args, { input = process.stdin, output = process.stdout, diagnost
 }
 
 if (require.main === module) process.exitCode = runMcp(process.argv.slice(2));
-module.exports = { runMcp, TOOLS };
+module.exports = { runMcp, TOOLS, errorContent };

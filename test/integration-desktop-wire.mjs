@@ -118,6 +118,28 @@ try {
   const image = rendered.content.find(item => item.type === 'image');
   assert.equal(image.mimeType, 'image/jpeg');
   assert.deepEqual(Buffer.from(image.data, 'base64').subarray(0, 3), Buffer.from([255,216,255]));
+  // App-tool relay: a fake reader window answers the relayed call over the production routes.
+  if (!tools.tools.some(item => item.name === 'prt_list_folders')) console.log('SKIP app-tool relay: executable predates app tools; rebuild prt.exe');
+  else {
+    const windowView = { windowId: 'wire_window', viewRevision: 1 };
+    const folders = mcpRequest('tools/call', { name: 'prt_list_folders', arguments: {} });
+    const appCall = await waitFor('relayed appCall', async () => (await request('/api/integration/window/poll', windowView)).appCall, 15000);
+    assert.equal(appCall.tool, 'prt_list_folders');
+    assert.equal(appCall.access.internal, false);
+    assert.deepEqual(appCall.access.paperIds, [paper.paperId]);
+    const wrong = await request('/api/integration/window/app-result', { windowId: 'wire_window', callId: 'appcall_wrong', ok: true, value: {} }, { Origin: base });
+    assert.equal((await wrong.json()).error.code, 'command_expired');
+    await request('/api/integration/window/app-result', { windowId: 'wire_window', callId: appCall.callId, ok: true, value: { folders: [{ path: 'wire', paperCount: 1 }] } });
+    assert.deepEqual((await folders).structuredContent.folders, [{ path: 'wire', paperCount: 1 }]);
+    const failing = mcpRequest('tools/call', { name: 'prt_search_in_paper', arguments: { paperId: paper.paperId, query: 'x' } });
+    const second = await waitFor('second appCall', async () => (await request('/api/integration/window/poll', windowView)).appCall, 15000);
+    await request('/api/integration/window/app-result', { windowId: 'wire_window', callId: second.callId, ok: false, error: { code: 'no_text', message: 'Scanned' } });
+    const failed = await failing;
+    assert.equal(failed.isError, true);
+    assert.equal(failed.structuredContent.code, 'no_text');
+    const missing = await mcpRequest('tools/call', { name: 'prt_read_page_text', arguments: { pdfPage: 1 } });
+    assert.match(missing.structuredContent.message, /prt_search_papers/);
+  }
   if (process.argv.includes('--native-lifecycle')) {
     async function connect(directory) {
       const candidates = [path.join(dirs.data, directory), path.join(dirs.data, directory, 'EBWebView')];

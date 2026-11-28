@@ -15,6 +15,7 @@ const CAPABILITIES = new Set(TOOL_CAPABILITIES.values());
 const MAX_LINE = 12 * 1024 * 1024;
 const MAX_REQUEST = 512 * 1024;
 const MAX_GRANTS = 256;
+const CALL_TIMEOUT = 122000;
 const MAX_GRANT_TIME = 30 * 24 * 60 * 60 * 1000;
 const MIN_GRANT_TIME = 60 * 1000;
 const libraryIdValid = value => /^(?:lib_)[0-9a-f]{32}$/.test(value || '') && value.length === 36;
@@ -146,9 +147,15 @@ function boundedLine(socket, limit, onLine) {
   });
 }
 
-function publicGrant({ libraryId, connectionId, expiresAt, paperIds, capabilities, createdAt, revokedAt, internal, windowId, scopeId }) {
+function publicGrant({ libraryId, connectionId, expiresAt, paperIds, capabilities, createdAt, revokedAt, internal, windowId, scopeId, conversationId }) {
   return { libraryId, connectionId, expiresAt, paperIds, capabilities, createdAt, ...(revokedAt ? { revokedAt } : {}),
-    ...(internal ? { internal: true, windowId: windowId ?? null, scopeId } : {}) };
+    ...(internal ? { internal: true, windowId: windowId ?? null, scopeId, conversationId: conversationId ?? null } : {}) };
+}
+
+/** A ready-to-run `claude mcp add` line; arguments are quoted for both POSIX shells and PowerShell. */
+function claudeCommand(command, args) {
+  const quote = value => /^[A-Za-z0-9_./:=@-]+$/.test(value) ? value : (process.platform === 'win32' ? '"' + value.replace(/"/g, '\\"') + '"' : "'" + value.replace(/'/g, "'\\''") + "'");
+  return ['claude', 'mcp', 'add', 'prt', '-s', 'user', '--', command, ...args].map(quote).join(' ');
 }
 
 function grantArgs(libraryId, connectionId) {
@@ -177,7 +184,7 @@ async function startConnectionService({ libraryId, dispatch, command, argsPrefix
     if (++clients > 24) { --clients; socket.destroy(); return; }
     socket.on('close', () => { --clients; });
     socket.on('error', () => {});
-    socket.setTimeout(65000, () => socket.destroy());
+    socket.setTimeout(CALL_TIMEOUT + 3000, () => socket.destroy());
     boundedLine(socket, MAX_REQUEST, async request => {
       let response;
       try {
@@ -268,7 +275,7 @@ async function startConnectionService({ libraryId, dispatch, command, argsPrefix
         const normalizedPapers = paperIds === '*' ? '*' : [...new Set(paperIds)].sort();
         const scopePapers = priorScope ? [...new Set(priorScope)].sort() : normalizedPapers;
         const scopeId = internal ? 'task_' + crypto.createHash('sha256').update(JSON.stringify([libraryId, body.conversationId, scopePapers])).digest('hex') : null;
-        const record = { libraryId, connectionId, expiresAt, createdAt, ...(internal ? { internal: true, windowId, scopeId } : {}),
+        const record = { libraryId, connectionId, expiresAt, createdAt, ...(internal ? { internal: true, windowId, scopeId, conversationId: body.conversationId } : {}),
           paperIds: normalizedPapers, capabilities: [...new Set(['read', ...capabilities])],
           secret: crypto.randomBytes(32).toString('hex') };
         await writeRecord(path.join(credentials, `${connectionId}.json`), record);
@@ -276,7 +283,7 @@ async function startConnectionService({ libraryId, dispatch, command, argsPrefix
         const args = [...argsPrefix, ...grantArgs(libraryId, connectionId)];
         const name = 'prt_' + libraryId.slice(4);
         const config = `[mcp_servers.${name}]\ncommand = ${JSON.stringify(command)}\nargs = ${JSON.stringify(args)}\n`;
-        return { ...publicGrant(record), command, args, config, serverName: name };
+        return { ...publicGrant(record), command, args, config, serverName: name, claudeCommand: claudeCommand(command, args) };
       });
       pendingPairs = pair.catch(() => {});
       return pair;
@@ -328,7 +335,7 @@ async function callConnection({ libraryId, connectionId, root = settingsRoot(), 
     let connected = false;
     const abort = () => { reject(new TransportError('request_cancelled')); socket.destroy(); };
     signal?.addEventListener('abort', abort, { once: true });
-    socket.setTimeout(62000, () => { reject(new TransportError(connected ? 'outcome_unknown' : 'app_not_running')); socket.destroy(); });
+    socket.setTimeout(CALL_TIMEOUT, () => { reject(new TransportError(connected ? 'outcome_unknown' : 'app_not_running')); socket.destroy(); });
     socket.on('connect', () => { connected = true; socket.write(request); });
     socket.on('error', () => reject(new TransportError(connected ? 'outcome_unknown' : 'app_not_running')));
     socket.on('close', () => {

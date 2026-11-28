@@ -6,8 +6,19 @@ const path = require('node:path');
 
 const WINDOW_METHODS = { prt_open_paper: 'paper.open', prt_navigate: 'paper.navigate', prt_locate_quote: 'paper.locate' };
 const JOB_METHODS = { prt_read_page_text: 'paper.text', prt_render_page_image: 'paper.image' };
-const BROKER_METHODS = new Set([...Object.keys(WINDOW_METHODS), ...Object.keys(JOB_METHODS),
+const TOOL_DEFINITIONS = require('./mcp-tools.json');
+// App tools are executed by a live prt window with its existing frontend code.
+const APP_TOOLS = new Set(['prt_search_web', 'prt_discover_papers', 'prt_search_library_text', 'prt_search_in_paper', 'prt_read_pages',
+  'prt_get_outline', 'prt_get_selection', 'prt_read_memory', 'prt_list_folders', 'prt_create_folder', 'prt_move_paper']);
+const APP_TOOL_SPECS = new Map(TOOL_DEFINITIONS.filter(([name]) => APP_TOOLS.has(name)).map(([name, , capability, fields]) => [name, { capability, fields }]));
+const SLOW_APP_TOOLS = new Set(['prt_search_web', 'prt_discover_papers', 'prt_search_library_text']);
+const APP_ENUMS = { mode: ['auto', 'known', 'topic'], scope: ['all', 'folder'] };
+const BROKER_METHODS = new Set([...Object.keys(WINDOW_METHODS), ...Object.keys(JOB_METHODS), ...APP_TOOLS,
   'prt_get_context', 'prt_get_job', 'prt_cancel_job', 'prt_resolve_evidence']);
+const APP_QUEUE = 8;
+const APP_TIMEOUT_SLOW = 90000;
+const APP_TIMEOUT = 45000;
+const MAX_APP_RESULT = 1024 * 1024;
 const WINDOW_TTL = 7000;
 const COMMAND_TTL = 8000;
 const JOB_TTL = 45000;
@@ -24,6 +35,7 @@ const identifier = (value) => typeof value === 'string' && /^[a-zA-Z0-9_-]{1,128
 const revision = (value) => identifier(value) || Number.isSafeInteger(value) && value >= 0;
 const page = (value) => Number.isSafeInteger(value) && value > 0 && value <= 1000000;
 const elapsed = (deadlineAt) => deadlineAt <= Date.now();
+const live = (view) => !!view && !elapsed(view.updatedAt + WINDOW_TTL);
 
 class BrokerError extends Error {
   constructor(code, details) { super(code); this.code = code; this.details = details; }
@@ -34,6 +46,32 @@ function guard(actor, capability = 'read', paperId) {
   if (actor.localAdmin === true) return;
   if (!actor?.capabilities?.includes('read') || !actor.capabilities.includes(capability) ||
       (paperId && actor.paperIds !== '*' && !actor.paperIds?.includes(paperId))) throw new BrokerError('permission_denied');
+}
+
+/** Validates app-tool arguments against the shared catalog; the field types match mcp-bridge.js. */
+function appArguments(method, params) {
+  const { fields } = APP_TOOL_SPECS.get(method);
+  const bad = field => new BrokerError('invalid_arguments', { field, message: `Invalid or missing argument "${field}" for ${method}.` });
+  for (const key of Object.keys(params)) if (!Object.hasOwn(fields, key)) throw bad(key);
+  const args = {};
+  for (const [key, spec] of Object.entries(fields)) {
+    const value = params[key];
+    if (value === undefined || value === null) { if (spec.endsWith('!')) throw bad(key); continue; }
+    const type = spec.replace('!', '');
+    const ok = type === 'id' ? identifier(value) : type === 'int' ? page(value) :
+      type === 'bool' ? typeof value === 'boolean' :
+        type === 'strings' ? Array.isArray(value) && value.length <= 8 && value.every(item => typeof item === 'string' && item.length >= 1 && item.length <= 400) :
+          typeof value === 'string' && value.trim().length >= 1 && value.length <= 4096 && (!APP_ENUMS[key] || APP_ENUMS[key].includes(value));
+    if (!ok) throw bad(key);
+    args[key] = value;
+  }
+  if (method === 'prt_read_pages' && args.toPage != null && (args.toPage < args.fromPage || args.toPage - args.fromPage >= 12)) {
+    throw new BrokerError('invalid_arguments', { field: 'toPage', message: 'toPage must be >= fromPage and at most 11 pages after it (12 pages per call).' });
+  }
+  if (method === 'prt_read_pages' && args.maxChars > 60000) args.maxChars = 60000;
+  if (method === 'prt_search_web' && args.limit > 20) args.limit = 20;
+  if (method === 'prt_search_library_text' && args.scope === 'folder' && !args.folder) throw bad('folder');
+  return args;
 }
 
 function sameView(one, two) {
@@ -101,6 +139,7 @@ class OperationBroker {
     this.stateDir = stateDir;
     this.windows = new Map();
     this.commands = new Map();
+    this.appCalls = new Map();
     this.jobs = new Map();
     this.runningJob = null;
     if (stateDir) {
@@ -114,18 +153,95 @@ class OperationBroker {
     for (const [windowId, item] of this.windows) if (elapsed(item.updatedAt + WINDOW_TTL)) this.windows.delete(windowId);
     if (this.windows.size >= 64 && !this.windows.has(context.windowId)) throw new BrokerError('too_many_windows');
     this.windows.set(context.windowId, context);
+    const appCall = this.dispatchAppCall(context.windowId);
     const command = this.commands.get(context.windowId);
-    if (!command || command.dispatched || command.outcome || elapsed(command.deadlineAt)) return { command: null };
+    if (!command || command.dispatched || command.outcome || elapsed(command.deadlineAt)) return { command: null, appCall };
     try { guard(command.actor, 'window:control', command.params.paperId); }
-    catch { terminal(command, { status: 'permission_denied' }); return { command: null }; }
-    if (!sameView(context, command.expected)) { terminal(command, { status: 'conflict' }); return { command: null }; }
+    catch { terminal(command, { status: 'permission_denied' }); return { command: null, appCall }; }
+    if (!sameView(context, command.expected)) { terminal(command, { status: 'conflict' }); return { command: null, appCall }; }
     command.dispatched = true;
     const { params } = command;
-    return { command: { commandId: command.commandId, method: command.method, deadlineAt: command.deadlineAt,
+    return { appCall, command: { commandId: command.commandId, method: command.method, deadlineAt: command.deadlineAt,
       windowId: context.windowId, tabId: context.tabId, viewRevision: context.viewRevision,
       expectedPaperId: context.paperId, expectedDocumentRevision: context.documentRevision, expectedPdfPage: context.pdfPage,
       paperId: params.paperId, documentRevision: params.documentRevision, pdfPage: params.pdfPage ?? 1,
       relativePath: command.relativePath, ...(params.quote ? { quote: params.quote } : {}) } };
+  }
+
+  /** An internal actor's bound window (if it has one), else the focused or most recently updated live window. */
+  pickWindow(actor) {
+    if (actor?.internal && actor.windowId) return live(this.windows.get(actor.windowId)) ? this.windows.get(actor.windowId) : null;
+    const views = [...this.windows.values()].filter(live);
+    views.sort((a, b) => (Number(b.focused) - Number(a.focused)) || (b.updatedAt - a.updatedAt));
+    return views[0] || null;
+  }
+
+  dispatchAppCall(windowId) {
+    const queue = this.appCalls.get(windowId);
+    if (!queue) return null;
+    for (const call of [...queue]) {
+      if (!call.outcome && elapsed(call.deadlineAt)) terminal(call, { ok: false, error: { code: 'app_call_expired' } });
+    }
+    const open = queue.filter(call => !call.outcome);
+    if (!open.length || open.some(call => call.dispatched)) return null;
+    for (const next of open) {
+      try { guard(next.actor, next.capability, next.args.paperId); }
+      catch (err) { terminal(next, { ok: false, error: { code: err.code || 'permission_denied' } }); continue; }
+      next.dispatched = true;
+      return { callId: next.callId, tool: next.tool, args: next.args, deadlineAt: next.deadlineAt, access: next.access };
+    }
+    return null;
+  }
+
+  windowAppResult({ windowId, callId, ok, value, error } = {}) {
+    const call = identifier(callId) ? this.appCalls.get(windowId)?.find(item => item.callId === callId) : null;
+    if (!call?.dispatched || call.outcome || elapsed(call.deadlineAt)) throw new BrokerError('command_expired');
+    if (typeof ok !== 'boolean') throw new BrokerError('invalid_command_result');
+    if (ok) {
+      const result = value === undefined ? null : value;
+      if (Buffer.byteLength(JSON.stringify(result)) > MAX_APP_RESULT) throw new BrokerError('result_too_large');
+      terminal(call, { ok: true, value: result });
+    } else {
+      const code = /^[a-zA-Z_]{1,64}$/.test(error?.code || '') ? error.code : 'app_tool_failed';
+      const message = typeof error?.message === 'string' && error.message ? error.message.slice(0, 1000) : undefined;
+      terminal(call, { ok: false, error: { code, ...(message ? { message } : {}) } });
+    }
+    return { accepted: true };
+  }
+
+  async appCall(method, params, actor) {
+    const { capability } = APP_TOOL_SPECS.get(method);
+    guard(actor, capability, params.paperId);
+    const args = appArguments(method, params);
+    const view = this.pickWindow(actor);
+    if (!view) throw new BrokerError('app_window_offline', { message: 'No prt reader window is open. Ask the user to open prt and retry.' });
+    const queue = this.appCalls.get(view.windowId) || [];
+    if (queue.filter(call => !call.outcome).length >= APP_QUEUE) throw new BrokerError('app_queue_full');
+    const call = { callId: id('appcall'), tool: method, args, actor, capability, windowId: view.windowId,
+      deadlineAt: Math.min(Date.now() + (SLOW_APP_TOOLS.has(method) ? APP_TIMEOUT_SLOW : APP_TIMEOUT), actor.expiresAt),
+      access: { paperIds: actor.localAdmin ? '*' : actor.paperIds, capabilities: [...(actor.capabilities || [])],
+        internal: actor.internal === true, conversationId: actor.conversationId ?? null } };
+    queue.push(call);
+    this.appCalls.set(view.windowId, queue);
+    // A window that stops polling cannot answer; fail before the deadline.
+    const watch = setInterval(() => {
+      if (elapsed(call.deadlineAt)) terminal(call, { ok: false, error: { code: 'app_call_expired' } });
+      else if (!live(this.windows.get(call.windowId))) terminal(call, { ok: false, error: { code: 'app_window_offline' } });
+    }, 1000);
+    try { await waitUntil(call); }
+    finally {
+      clearInterval(watch);
+      const rest = this.appCalls.get(call.windowId);
+      if (rest) {
+        const index = rest.indexOf(call);
+        if (index >= 0) rest.splice(index, 1);
+        if (!rest.length) this.appCalls.delete(call.windowId);
+      }
+    }
+    const outcome = call.outcome || { ok: false, error: { code: 'app_call_expired' } };
+    guard(actor, capability, params.paperId);
+    if (!outcome.ok) throw new BrokerError(outcome.error.code, outcome.error.message ? { message: outcome.error.message } : undefined);
+    return outcome.value;
   }
 
   async windowAuthorize({ windowId, commandId, context } = {}) {
@@ -330,9 +446,27 @@ class OperationBroker {
       guard(actor, 'read', job.paperId);
       return this.jobRecord(job);
     }
-    if (!identifier(params.paperId) || !identifier(params.documentRevision)) throw new BrokerError('invalid_paper');
+    if (APP_TOOLS.has(method)) return this.appCall(method, params, actor);
+    if (!identifier(params.paperId)) throw new BrokerError('invalid_paper', { message: 'paperId is required; get it from prt_search_papers, prt_list_papers or prt_get_context.' });
+    if (params.documentRevision == null) {
+      // Default to the current revision; callers may still pin one.
+      guard(actor, Object.hasOwn(WINDOW_METHODS, method) ? 'window:control' : 'read', params.paperId);
+      const current = await this.getPaper({ paperId: params.paperId }, actor);
+      params = { ...params, documentRevision: current?.documentRevision };
+    }
+    if (!identifier(params.documentRevision)) throw new BrokerError('invalid_paper', { message: 'Invalid documentRevision; call prt_get_paper for the current one.' });
     if (Object.hasOwn(WINDOW_METHODS, method)) {
       guard(actor, 'window:control', params.paperId);
+      if (params.windowId == null) {
+        const view = this.pickWindow(actor);
+        if (!view) throw new BrokerError('window_offline', { message: 'No live prt reader window. Ask the user to open prt, then call prt_get_context.' });
+        params = { ...params, windowId: view.windowId };
+      }
+      if (params.viewRevision == null) {
+        const view = this.windows.get(params.windowId);
+        if (!live(view)) throw new BrokerError('window_offline', { message: 'That reader window is not reporting. Call prt_get_context for live windows.' });
+        params = { ...params, viewRevision: view.viewRevision, tabId: params.tabId ?? view.tabId };
+      }
       if (actor.internal && params.windowId !== actor.windowId) throw new BrokerError('permission_denied');
       if (!identifier(params.windowId) || !revision(params.viewRevision) ||
           (method !== 'prt_open_paper' || params.pdfPage != null) && !page(params.pdfPage) ||
@@ -389,4 +523,4 @@ class OperationBroker {
   }
 }
 
-module.exports = { OperationBroker, BrokerError, BROKER_METHODS };
+module.exports = { OperationBroker, BrokerError, BROKER_METHODS, APP_TOOLS };

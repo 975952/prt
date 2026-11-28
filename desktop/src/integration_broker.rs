@@ -1,4 +1,4 @@
-use crate::integration_transport::{atomic_json, now, random_hex, read_json};
+use crate::integration_transport::{atomic_json, now, random_hex, read_json, tool_definitions};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -12,6 +12,13 @@ const RETENTION: u64 = 24 * 60 * 60 * 1000;
 const MAX_JOB_FILES: usize = 256;
 const MAX_JOB_STORE_BYTES: u64 = 128 * 1024 * 1024;
 const JOB_RESERVATION: usize = 7 * 1024 * 1024;
+const APP_QUEUE: usize = 8;
+const APP_TIMEOUT: u64 = 45_000;
+const APP_TIMEOUT_SLOW: u64 = 90_000;
+pub const MAX_APP_RESULT: usize = 1024 * 1024;
+/// Tools executed by a live prt window with its existing frontend code.
+pub const APP_TOOLS: &[&str] = &["prt_search_web", "prt_discover_papers", "prt_search_library_text", "prt_search_in_paper", "prt_read_pages",
+    "prt_get_outline", "prt_get_selection", "prt_read_memory", "prt_list_folders", "prt_create_folder", "prt_move_paper"];
 
 #[derive(Debug)]
 pub struct BrokerError {
@@ -20,6 +27,18 @@ pub struct BrokerError {
 }
 impl BrokerError {
     pub fn new(code: &'static str) -> Self { Self { code, details: None } }
+    fn hint(code: &'static str, message: String) -> Self { Self { code, details: Some(json!({"message":message})) } }
+}
+
+/// Error codes reported by a window are interned so they can be relayed unchanged; the set is bounded.
+fn intern(code: &str) -> &'static str {
+    static CODES: std::sync::OnceLock<Mutex<Vec<&'static str>>> = std::sync::OnceLock::new();
+    let mut codes = CODES.get_or_init(|| Mutex::new(Vec::new())).lock().unwrap();
+    if let Some(found) = codes.iter().find(|known| **known == code) { return found; }
+    if codes.len() >= 256 { return "app_tool_failed"; }
+    let leaked: &'static str = Box::leak(code.to_owned().into_boxed_str());
+    codes.push(leaked);
+    leaked
 }
 
 type Result<T> = std::result::Result<T, BrokerError>;
@@ -28,8 +47,50 @@ type Pin = dyn Fn(&Value, &Value) -> Result<Vec<u8>> + Send + Sync;
 type Check = dyn Fn(&Value) -> Result<()> + Send + Sync;
 
 pub fn supports(method: &str) -> bool {
-    matches!(method, "prt_get_context" | "prt_open_paper" | "prt_navigate" | "prt_locate_quote" |
+    APP_TOOLS.contains(&method) || matches!(method, "prt_get_context" | "prt_open_paper" | "prt_navigate" | "prt_locate_quote" |
         "prt_read_page_text" | "prt_render_page_image" | "prt_resolve_evidence" | "prt_get_job" | "prt_cancel_job")
+}
+
+/// Validates app-tool arguments against the shared catalog (same field types as the MCP schema).
+fn app_arguments(method: &str, params: &Value) -> Result<(&'static str, Value)> {
+    let definition = tool_definitions().iter().find(|tool| tool[0] == method).ok_or_else(|| BrokerError::new("unsupported_tool"))?;
+    let capability = match definition[2].as_str() { Some("library:write") => "library:write", _ => "read" };
+    let fields = definition[3].as_object().ok_or_else(|| BrokerError::new("unsupported_tool"))?;
+    let bad = |field: &str| BrokerError { code: "invalid_arguments", details: Some(json!({"field":field,"message":format!("Invalid or missing argument \"{field}\" for {method}.")})) };
+    let input = params.as_object().ok_or_else(|| bad("arguments"))?;
+    if let Some(key) = input.keys().find(|key| !fields.contains_key(*key)) { return Err(bad(key)); }
+    let mut args = serde_json::Map::new();
+    for (key, spec) in fields {
+        let spec = spec.as_str().unwrap_or_default();
+        let value = &params[key.as_str()];
+        if value.is_null() { if spec.ends_with('!') { return Err(bad(key)); } continue; }
+        let ok = match spec.trim_end_matches('!') {
+            "id" => id(value),
+            "int" => page(value),
+            "bool" => value.is_boolean(),
+            "strings" => value.as_array().is_some_and(|items| items.len() <= 8 && items.iter().all(|item| item.as_str().is_some_and(|s| (1..=400).contains(&s.chars().count())))),
+            _ => value.as_str().is_some_and(|s| !s.trim().is_empty() && s.chars().count() <= 4096 && match key.as_str() {
+                "mode" => matches!(s, "auto" | "known" | "topic"),
+                "scope" => matches!(s, "all" | "folder"),
+                _ => true,
+            }),
+        };
+        if !ok { return Err(bad(key)); }
+        args.insert(key.clone(), value.clone());
+    }
+    let mut args = Value::Object(args);
+    if method == "prt_read_pages" {
+        let from = args["fromPage"].as_u64().unwrap_or(1);
+        if let Some(to) = args["toPage"].as_u64() {
+            if to < from || to - from >= 12 {
+                return Err(BrokerError { code: "invalid_arguments", details: Some(json!({"field":"toPage","message":"toPage must be >= fromPage and at most 11 pages after it (12 pages per call)."})) });
+            }
+        }
+        if args["maxChars"].as_u64().is_some_and(|n| n > 60_000) { args["maxChars"] = json!(60_000); }
+    }
+    if method == "prt_search_web" && args["limit"].as_u64().is_some_and(|n| n > 20) { args["limit"] = json!(20); }
+    if method == "prt_search_library_text" && args["scope"] == "folder" && args["folder"].is_null() { return Err(bad("folder")); }
+    Ok((capability, args))
 }
 
 fn id(value: &Value) -> bool {
@@ -94,6 +155,23 @@ struct Command {
     deadline: u64,
 }
 
+struct AppCall {
+    id: String,
+    tool: String,
+    args: Value,
+    actor: Value,
+    capability: &'static str,
+    deadline: u64,
+    access: Value,
+    dispatched: bool,
+    outcome: Option<Value>,
+}
+impl AppCall {
+    fn wire(&self) -> Value {
+        json!({"callId":self.id,"tool":self.tool,"args":self.args,"deadlineAt":self.deadline,"access":self.access})
+    }
+}
+
 struct Job {
     id: String,
     method: &'static str,
@@ -124,6 +202,7 @@ impl Job {
 struct State {
     windows: BTreeMap<String, Value>,
     commands: BTreeMap<String, Command>,
+    app_calls: BTreeMap<String, Vec<AppCall>>,
     jobs: BTreeMap<String, Job>,
     running: Option<String>,
 }
@@ -191,16 +270,105 @@ impl IntegrationBroker {
         state.windows.retain(|_, view| fresh(view));
         if state.windows.len() >= 64 && !state.windows.contains_key(window_id) { return Err(BrokerError::new("too_many_windows")); }
         state.windows.insert(window_id.into(), context.clone());
-        let Some(command) = state.commands.get_mut(window_id) else { return Ok(json!({"command":null})); };
-        if command.dispatched || command.result.is_some() || command.deadline <= now() { return Ok(json!({"command":null})); }
+        let app_call = self.dispatch_app_call(&mut state, window_id);
+        let Some(command) = state.commands.get_mut(window_id) else { return Ok(json!({"command":null,"appCall":app_call})); };
+        if command.dispatched || command.result.is_some() || command.deadline <= now() { return Ok(json!({"command":null,"appCall":app_call})); }
         let denial = self.guard(&command.actor, "window:control", &command.wire["paperId"]).err().map(|_| "permission_denied");
         if let Some(status) = denial.or_else(|| (!same_view(&command.expected, &context)).then_some("conflict")) {
             command.result = Some(json!({"status":status}));
             self.changed.notify_all();
-            return Ok(json!({"command":null}));
+            return Ok(json!({"command":null,"appCall":app_call}));
         }
         command.dispatched = true;
-        Ok(json!({"command":command.wire}))
+        Ok(json!({"command":command.wire,"appCall":app_call}))
+    }
+
+    /// An internal actor's bound window (if it has one), else the focused or most recently updated live window.
+    fn pick_window(state: &State, actor: &Value) -> Option<Value> {
+        if actor["internal"] == true && !actor["windowId"].is_null() {
+            return actor["windowId"].as_str().and_then(|id| state.windows.get(id)).filter(|view| fresh(view)).cloned();
+        }
+        state.windows.values().filter(|view| fresh(view))
+            .max_by_key(|view| (view["focused"] == true, view["updatedAt"].as_u64().unwrap_or_default())).cloned()
+    }
+
+    fn dispatch_app_call(&self, state: &mut State, window_id: &str) -> Value {
+        let Some(queue) = state.app_calls.get_mut(window_id) else { return Value::Null; };
+        let current = now();
+        let mut notify = false;
+        for call in queue.iter_mut().filter(|call| call.outcome.is_none() && call.deadline <= current) {
+            call.outcome = Some(json!({"ok":false,"error":{"code":"app_call_expired"}}));
+            notify = true;
+        }
+        let mut wire = Value::Null;
+        if !queue.iter().any(|call| call.outcome.is_none() && call.dispatched) {
+            for call in queue.iter_mut().filter(|call| call.outcome.is_none()) {
+                if let Err(error) = self.guard(&call.actor, call.capability, &call.args["paperId"]) {
+                    call.outcome = Some(json!({"ok":false,"error":{"code":error.code}}));
+                    notify = true;
+                    continue;
+                }
+                call.dispatched = true;
+                wire = call.wire();
+                break;
+            }
+        }
+        if notify { self.changed.notify_all(); }
+        wire
+    }
+
+    pub fn window_app_result(&self, body: &Value) -> Result<Value> {
+        let window_id = body["windowId"].as_str().unwrap_or_default();
+        let mut state = self.state.lock().unwrap();
+        let call = state.app_calls.get_mut(window_id).and_then(|queue| queue.iter_mut().find(|call| id(&body["callId"]) && body["callId"] == call.id.as_str()))
+            .filter(|call| call.dispatched && call.outcome.is_none() && call.deadline > now()).ok_or_else(|| BrokerError::new("command_expired"))?;
+        let ok = body["ok"].as_bool().ok_or_else(|| BrokerError::new("invalid_command_result"))?;
+        call.outcome = Some(if ok {
+            let value = body.get("value").cloned().unwrap_or(Value::Null);
+            if serde_json::to_vec(&value).map_or(true, |bytes| bytes.len() > MAX_APP_RESULT) { return Err(BrokerError::new("result_too_large")); }
+            json!({"ok":true,"value":value})
+        } else {
+            let code = body["error"]["code"].as_str().filter(|code| (1..=64).contains(&code.len()) && code.bytes().all(|b| b.is_ascii_alphabetic() || b == b'_')).unwrap_or("app_tool_failed");
+            let mut error = json!({"code":code});
+            if let Some(message) = body["error"]["message"].as_str().filter(|m| !m.is_empty()) { error["message"] = json!(message.chars().take(1000).collect::<String>()); }
+            json!({"ok":false,"error":error})
+        });
+        self.changed.notify_all();
+        Ok(json!({"accepted":true}))
+    }
+
+    fn app_call(&self, method: &str, params: &Value, actor: &Value) -> Result<Value> {
+        let (capability, args) = app_arguments(method, params)?;
+        self.guard(actor, capability, &params["paperId"])?;
+        let slow = matches!(method, "prt_search_web" | "prt_discover_papers" | "prt_search_library_text");
+        let deadline = (now() + if slow { APP_TIMEOUT_SLOW } else { APP_TIMEOUT }).min(actor["expiresAt"].as_u64().unwrap_or_default());
+        let call_id = new_id("appcall")?;
+        let mut state = self.state.lock().unwrap();
+        let view = Self::pick_window(&state, actor).ok_or_else(|| BrokerError::hint("app_window_offline", "No prt reader window is open. Ask the user to open prt and retry.".into()))?;
+        let window_id = view["windowId"].as_str().unwrap_or_default().to_owned();
+        let queue = state.app_calls.entry(window_id.clone()).or_default();
+        if queue.iter().filter(|call| call.outcome.is_none()).count() >= APP_QUEUE { return Err(BrokerError::new("app_queue_full")); }
+        let access = json!({"paperIds":if actor["localAdmin"] == true { json!("*") } else { actor["paperIds"].clone() },
+            "capabilities":actor["capabilities"],"internal":actor["internal"] == true,"conversationId":actor["conversationId"]});
+        queue.push(AppCall { id: call_id.clone(), tool: method.into(), args, actor: actor.clone(), capability, deadline, access, dispatched: false, outcome: None });
+        let finished = |state: &State| state.app_calls.get(&window_id).and_then(|queue| queue.iter().find(|call| call.id == call_id)).map_or(true, |call| call.outcome.is_some());
+        while !finished(&state) && now() < deadline {
+            // A window that stops polling cannot answer; fail before the deadline.
+            if !state.windows.get(&window_id).is_some_and(fresh) { break; }
+            state = self.changed.wait_timeout(state, Duration::from_millis(deadline.saturating_sub(now()).clamp(1, 1000))).unwrap().0;
+        }
+        let window_live = state.windows.get(&window_id).is_some_and(fresh);
+        let outcome = state.app_calls.get_mut(&window_id).and_then(|queue| {
+            let index = queue.iter().position(|call| call.id == call_id)?;
+            Some(queue.remove(index).outcome)
+        }).flatten();
+        if state.app_calls.get(&window_id).is_some_and(Vec::is_empty) { state.app_calls.remove(&window_id); }
+        drop(state);
+        let outcome = outcome.unwrap_or_else(|| json!({"ok":false,"error":{"code":if window_live { "app_call_expired" } else { "app_window_offline" }}}));
+        self.guard(actor, capability, &params["paperId"])?;
+        if outcome["ok"] == true { return Ok(outcome["value"].clone()); }
+        let code = intern(outcome["error"]["code"].as_str().unwrap_or("app_tool_failed"));
+        Err(BrokerError { code, details: outcome["error"]["message"].as_str().map(|message| json!({"message":message})) })
     }
 
     pub fn window_authorize(&self, body: &Value) -> Result<Value> {
@@ -487,9 +655,39 @@ impl IntegrationBroker {
                 return Ok(json!({"windows":windows,"readerStatus":reader_status,"paperAccess":paper_access}));
             }
             "prt_get_job" | "prt_cancel_job" | "prt_resolve_evidence" => return self.lookup(method, params, actor),
+            _ if APP_TOOLS.contains(&method) => return self.app_call(method, params, actor),
             _ => {}
         }
-        if !id(&params["paperId"]) || !id(&params["documentRevision"]) { return Err(BrokerError::new("invalid_paper")); }
+        if !id(&params["paperId"]) {
+            return Err(BrokerError::hint("invalid_paper", "paperId is required; get it from prt_search_papers, prt_list_papers or prt_get_context.".into()));
+        }
+        let window = matches!(method, "prt_open_paper" | "prt_navigate" | "prt_locate_quote");
+        let mut params = params.clone();
+        if params["documentRevision"].is_null() {
+            // Default to the current revision; callers may still pin one.
+            self.guard(actor, if window { "window:control" } else { "read" }, &params["paperId"])?;
+            let current = (self.get_paper)(&json!({"paperId":params["paperId"]}), actor)?;
+            params["documentRevision"] = current["documentRevision"].clone();
+        }
+        if !id(&params["documentRevision"]) {
+            return Err(BrokerError::hint("invalid_paper", "Invalid documentRevision; call prt_get_paper for the current one.".into()));
+        }
+        if window {
+            self.guard(actor, "window:control", &params["paperId"])?;
+            let state = self.state.lock().unwrap();
+            if params["windowId"].is_null() {
+                let view = Self::pick_window(&state, actor)
+                    .ok_or_else(|| BrokerError::hint("window_offline", "No live prt reader window. Ask the user to open prt, then call prt_get_context.".into()))?;
+                params["windowId"] = view["windowId"].clone();
+            }
+            if params["viewRevision"].is_null() {
+                let view = params["windowId"].as_str().and_then(|id| state.windows.get(id)).filter(|view| fresh(view))
+                    .ok_or_else(|| BrokerError::hint("window_offline", "That reader window is not reporting. Call prt_get_context for live windows.".into()))?;
+                params["viewRevision"] = view["viewRevision"].clone();
+                if params["tabId"].is_null() { params["tabId"] = view["tabId"].clone(); }
+            }
+        }
+        let params = &params;
         match method {
             "prt_open_paper" => self.navigate("paper.open", params, actor),
             "prt_navigate" => self.navigate("paper.navigate", params, actor),
@@ -530,6 +728,100 @@ mod tests {
     use super::*;
     use std::fs::{self, FileTimes, OpenOptions};
     use std::time::SystemTime;
+
+    static REVOKED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+    fn relay_broker(root: &std::path::Path) -> Arc<IntegrationBroker> {
+        Arc::new(IntegrationBroker::new(root.to_path_buf(),
+            |_, _| Ok(json!({"paperId":format!("paper_{}", "a".repeat(32)),"documentRevision":"rev_1","relativePath":"a.pdf"})),
+            |_, _| Ok(Vec::new()), |actor| if actor["revocable"] == true && REVOKED.load(std::sync::atomic::Ordering::SeqCst) { Err(BrokerError::new("connection_revoked")) } else { Ok(()) }).unwrap())
+    }
+
+    fn next_app_call(broker: &IntegrationBroker, window: &str) -> Value {
+        for _ in 0..400 {
+            let polled = broker.window_poll(&json!({"windowId":window,"viewRevision":1})).unwrap();
+            if !polled["appCall"].is_null() { return polled["appCall"].clone(); }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        panic!("no appCall for {window}");
+    }
+
+    #[test]
+    fn app_tool_relay_dispatches_resolves_and_rechecks_grants() {
+        let root = std::env::temp_dir().join(new_id("prt-relay-test").unwrap());
+        let broker = relay_broker(&root);
+        let actor = json!({"scopeId":"s","paperIds":"*","capabilities":["read","library:write"],"expiresAt":now() + 3_600_000});
+        assert_eq!(broker.call("prt_list_folders", &json!({}), &actor).unwrap_err().code, "app_window_offline");
+        broker.window_poll(&json!({"windowId":"w_old","viewRevision":1})).unwrap();
+        std::thread::sleep(Duration::from_millis(5));
+        broker.window_poll(&json!({"windowId":"w_new","viewRevision":1})).unwrap();
+        assert_eq!(broker.call("prt_read_pages", &json!({"paperId":format!("paper_{}", "a".repeat(32)),"fromPage":1,"toPage":20}), &actor).unwrap_err().code, "invalid_arguments");
+        assert_eq!(broker.call("prt_discover_papers", &json!({"query":"x","keywords":vec!["a"; 9]}), &actor).unwrap_err().code, "invalid_arguments");
+        assert_eq!(broker.call("prt_list_folders", &json!({"extra":true}), &actor).unwrap_err().code, "invalid_arguments");
+
+        let (b, a) = (Arc::clone(&broker), actor.clone());
+        let task = std::thread::spawn(move || b.call("prt_search_web", &json!({"query":"attention","limit":99}), &a));
+        let call = next_app_call(&broker, "w_new");
+        assert_eq!(call["tool"], "prt_search_web");
+        assert_eq!(call["args"], json!({"query":"attention","limit":20}));
+        assert_eq!(call["access"], json!({"paperIds":"*","capabilities":["read","library:write"],"internal":false,"conversationId":null}));
+        assert!(broker.window_poll(&json!({"windowId":"w_new","viewRevision":1})).unwrap()["appCall"].is_null());
+        assert_eq!(broker.window_app_result(&json!({"windowId":"w_old","callId":call["callId"],"ok":true})).unwrap_err().code, "command_expired");
+        assert_eq!(broker.window_app_result(&json!({"windowId":"w_new","callId":"appcall_x","ok":true})).unwrap_err().code, "command_expired");
+        broker.window_app_result(&json!({"windowId":"w_new","callId":call["callId"],"ok":true,"value":{"results":[]}})).unwrap();
+        assert_eq!(task.join().unwrap().unwrap(), json!({"results":[]}));
+
+        let (b, a) = (Arc::clone(&broker), actor.clone());
+        let task = std::thread::spawn(move || b.call("prt_create_folder", &json!({"path":"A"}), &a));
+        let call = next_app_call(&broker, "w_new");
+        broker.window_app_result(&json!({"windowId":"w_new","callId":call["callId"],"ok":false,"error":{"code":"PATH_CONFLICT","message":"exists"}})).unwrap();
+        let failure = task.join().unwrap().unwrap_err();
+        assert_eq!((failure.code, failure.details), ("PATH_CONFLICT", Some(json!({"message":"exists"}))));
+
+        let reader = json!({"scopeId":"s","paperIds":[],"capabilities":["read"],"expiresAt":now() + 3_600_000});
+        assert_eq!(broker.call("prt_create_folder", &json!({"path":"A"}), &reader).unwrap_err().code, "permission_denied");
+        let internal = json!({"scopeId":"s","paperIds":"*","capabilities":["read"],"internal":true,"windowId":"w_old","conversationId":"c1","expiresAt":now() + 3_600_000});
+        let (b, a) = (Arc::clone(&broker), internal.clone());
+        let task = std::thread::spawn(move || b.call("prt_get_selection", &json!({}), &a));
+        let call = next_app_call(&broker, "w_old");
+        assert_eq!(call["access"]["conversationId"], "c1");
+        assert_eq!(call["access"]["internal"], true);
+        broker.window_app_result(&json!({"windowId":"w_old","callId":call["callId"],"ok":true,"value":{"text":null}})).unwrap();
+        assert_eq!(task.join().unwrap().unwrap(), json!({"text":null}));
+        // A grant revoked while the window works is re-checked when the result arrives.
+        let mut revocable = internal.clone();
+        revocable["revocable"] = json!(true);
+        let (b, a) = (Arc::clone(&broker), revocable);
+        let task = std::thread::spawn(move || b.call("prt_get_selection", &json!({}), &a));
+        let call = next_app_call(&broker, "w_old");
+        REVOKED.store(true, std::sync::atomic::Ordering::SeqCst);
+        broker.window_app_result(&json!({"windowId":"w_old","callId":call["callId"],"ok":true,"value":{"text":"secret"}})).unwrap();
+        assert_eq!(task.join().unwrap().unwrap_err().code, "connection_revoked");
+        std::thread::sleep(Duration::from_millis(5));
+        broker.window_poll(&json!({"windowId":"w_new","viewRevision":1})).unwrap();
+        let mut handles = Vec::new();
+        for index in 0..APP_QUEUE {
+            let (b, a) = (Arc::clone(&broker), actor.clone());
+            handles.push(std::thread::spawn(move || b.call("prt_read_memory", &json!({"topic":format!("t{index}")}), &a)));
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(broker.call("prt_read_memory", &json!({"topic":"overflow"}), &actor).unwrap_err().code, "app_queue_full");
+        for index in 0..APP_QUEUE {
+            let call = next_app_call(&broker, "w_new");
+            assert_eq!(call["args"]["topic"], format!("t{index}"));
+            broker.window_app_result(&json!({"windowId":"w_new","callId":call["callId"],"ok":true,"value":index})).unwrap();
+        }
+        for (index, handle) in handles.into_iter().enumerate() { assert_eq!(handle.join().unwrap().unwrap(), json!(index)); }
+
+        let (b, a) = (Arc::clone(&broker), actor.clone());
+        let task = std::thread::spawn(move || b.call("prt_get_outline", &json!({"paperId":format!("paper_{}", "a".repeat(32))}), &a));
+        let call = next_app_call(&broker, "w_new");
+        broker.state.lock().unwrap().app_calls.get_mut("w_new").unwrap()[0].deadline = now();
+        broker.window_poll(&json!({"windowId":"w_new","viewRevision":1})).unwrap();
+        assert_eq!(task.join().unwrap().unwrap_err().code, "app_call_expired");
+        assert_eq!(broker.window_app_result(&json!({"windowId":"w_new","callId":call["callId"],"ok":true})).unwrap_err().code, "command_expired");
+        std::fs::remove_dir_all(root).unwrap();
+    }
 
     #[test]
     fn job_retention_preserves_pending_work_and_unrelated_receipts() {

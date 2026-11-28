@@ -10,6 +10,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 const MAX_REQUEST: usize = 512 * 1024;
 const MAX_RESPONSE: usize = 12 * 1024 * 1024;
 const MAX_GRANT_TIME: u64 = 30 * 24 * 60 * 60 * 1000;
+/// App tools may wait up to 90 s for a reader window, so a call may take longer than that.
+const CALL_TIMEOUT_SECS: u64 = 122;
 
 #[derive(Debug)]
 pub struct TransportError {
@@ -96,7 +98,7 @@ fn settings_root() -> Result<PathBuf> {
     Ok(base.ok_or_else(|| TransportError::new("settings_unavailable"))?.join("prt/integration-v1"))
 }
 
-fn tool_definitions() -> &'static Vec<Value> {
+pub fn tool_definitions() -> &'static Vec<Value> {
     static CATALOG: OnceLock<Vec<Value>> = OnceLock::new();
     CATALOG.get_or_init(|| serde_json::from_str(include_str!("../../integration/mcp-tools.json")).expect("valid MCP tool catalog"))
 }
@@ -246,6 +248,7 @@ impl IntegrationTransport {
             value["internal"] = json!(true);
             value["windowId"] = json!(window_id);
             value["scopeId"] = json!(format!("task_{:x}", Sha256::digest(identity.as_bytes())));
+            value["conversationId"] = json!(conversation_id);
         }
         atomic_json(&self.folder.join("credentials").join(format!("{connection_id}.json")), &value)
             .map_err(|_| TransportError::new("settings_unavailable"))?;
@@ -255,6 +258,7 @@ impl IntegrationTransport {
         public["config"] = json!(format!("[mcp_servers.{name}]\ncommand = {}\nargs = {args}\n", json!(self.command)));
         public["serverName"] = json!(name);
         public["command"] = json!(self.command);
+        public["claudeCommand"] = json!(claude_command(&self.command, &args));
         public["args"] = args;
         grants.insert(connection_id, Grant { value, in_flight: 0, revoking: false });
         Ok(public)
@@ -578,7 +582,7 @@ mod platform {
         if unsafe { windows_sys::Win32::System::Pipes::SetNamedPipeHandleState(file.as_raw_handle(), &mode, null(), null()) } == 0 {
             return Err(TransportError::new("connection_unavailable"));
         }
-        let deadline = Instant::now() + Duration::from_secs(62);
+        let deadline = Instant::now() + Duration::from_secs(CALL_TIMEOUT_SECS);
         write_line(&mut file, request, deadline).and_then(|()| read_line(&mut file, MAX_RESPONSE, deadline))
             .map_err(|_| TransportError::new("outcome_unknown"))
     }
@@ -627,7 +631,7 @@ mod platform {
 
     pub(super) fn call(address: &Path, request: &[u8]) -> Result<Vec<u8>> {
         let mut stream = UnixStream::connect(address).map_err(|_| TransportError::new("app_not_running"))?;
-        stream.set_read_timeout(Some(Duration::from_secs(62))).and_then(|()| stream.set_write_timeout(Some(Duration::from_secs(5))))
+        stream.set_read_timeout(Some(Duration::from_secs(CALL_TIMEOUT_SECS))).and_then(|()| stream.set_write_timeout(Some(Duration::from_secs(5))))
             .and_then(|()| stream.write_all(request)).map_err(|_| TransportError::new("outcome_unknown"))?;
         bounded_line(&mut BufReader::new(stream), MAX_RESPONSE).ok().flatten().ok_or_else(|| TransportError::new("outcome_unknown"))
     }
@@ -644,17 +648,39 @@ fn tool_schema(definition: &Value) -> Value {
             "int" => json!({"type":"integer","minimum":1}),
             "bool" => json!({"type":"boolean"}),
             "object" => json!({"type":"object"}),
+            "strings" => json!({"type":"array","maxItems":8,"items":{"type":"string","minLength":1,"maxLength":400}}),
             kind => json!({"type":"string","minLength":1,"maxLength":if kind == "id" {128} else {4096}}),
         });
     }
     let name = definition[0].as_str().unwrap();
     json!({"name":name,"description":definition[1],"inputSchema":{"type":"object","properties":properties,"required":required,"additionalProperties":false},
         "annotations":{"readOnlyHint":definition[2]=="read" && !["prt_undo_operation","prt_cancel_job"].contains(&name),
-            "destructiveHint":name.contains("apply_library") || name.contains("delete_") || name.contains("undo_"),"openWorldHint":false}})
+            "destructiveHint":name.contains("apply_library") || name.contains("delete_") || name.contains("undo_"),
+            "openWorldHint":matches!(name, "prt_search_web" | "prt_discover_papers")}})
+}
+
+/// A `claude mcp add` line; arguments are quoted for both POSIX shells and PowerShell.
+fn claude_command(command: &str, args: &Value) -> String {
+    let quote = |value: &str| if !value.is_empty() && value.bytes().all(|b| b.is_ascii_alphanumeric() || b"_./:=@-".contains(&b)) { value.to_owned() }
+        else if cfg!(windows) { format!("\"{}\"", value.replace('"', "\\\"")) } else { format!("'{}'", value.replace('\'', "'\\''")) };
+    let mut parts = ["claude", "mcp", "add", "prt", "-s", "user", "--", command].iter().map(|part| quote(part)).collect::<Vec<_>>();
+    parts.extend(args.as_array().into_iter().flatten().filter_map(Value::as_str).map(quote));
+    parts.join(" ")
+}
+
+fn error_hints() -> &'static Value {
+    static HINTS: OnceLock<Value> = OnceLock::new();
+    HINTS.get_or_init(|| serde_json::from_str(include_str!("../../integration/mcp-error-hints.json")).expect("valid MCP error hints"))
 }
 
 fn tool_result(mut value: Value, error: bool) -> Value {
     if !value.is_object() { value = json!({"value":value}); }
+    if error && value["message"].is_null() {
+        // Tool errors say what to call next, matching the Node bridge.
+        let message = value["details"]["message"].as_str().map(str::to_owned)
+            .or_else(|| value["code"].as_str().and_then(|code| error_hints()[code].as_str()).map(str::to_owned));
+        if let Some(message) = message { value["message"] = json!(message); }
+    }
     let image = value.as_object_mut().and_then(|object| object.remove("image"));
     let mut content = vec![json!({"type":"text","text":value.to_string()})];
     if let Some(image) = image.filter(|image| !error && image["data"].is_string() && ["image/png", "image/jpeg"].iter().any(|mime| image["mimeType"] == *mime)) {

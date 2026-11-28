@@ -25,18 +25,20 @@ const CAPABILITIES: &[&str] = &["read", "notes:write", "annotations:write", "lib
 const TASK_CAPABILITIES: &[&str] = &["read", "notes:write", "annotations:write", "window:control"];
 const MAX_BODY: usize = 512 * 1024;
 pub const MAX_CODEX_BODY: usize = 12 * 1024 * 1024;
+const APP_RESULT_ROUTE: &str = "/api/integration/window/app-result";
+const MAX_APP_RESULT_BODY: usize = broker::MAX_APP_RESULT + 4096;
 const WORKER_CSP: &str = "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self' blob:; connect-src 'self' blob:; img-src 'self' blob: data:; style-src 'unsafe-inline'; font-src 'self' blob: data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
 static HUB: OnceLock<Arc<Hub>> = OnceLock::new();
 
 #[derive(Debug)]
-pub struct HubError { pub code: &'static str }
+pub struct HubError { pub code: &'static str, details: Option<Value> }
 type Result<T> = std::result::Result<T, HubError>;
-fn error(code: &'static str) -> HubError { HubError { code } }
-impl From<LibraryError> for HubError { fn from(error: LibraryError) -> Self { Self { code: error.code } } }
-impl From<TransportError> for HubError { fn from(error: TransportError) -> Self { Self { code: error.code } } }
-impl From<BrokerError> for HubError { fn from(error: BrokerError) -> Self { Self { code: error.code } } }
+fn error(code: &'static str) -> HubError { HubError { code, details: None } }
+impl From<LibraryError> for HubError { fn from(error: LibraryError) -> Self { Self { code: error.code, details: None } } }
+impl From<TransportError> for HubError { fn from(error: TransportError) -> Self { Self { code: error.code, details: error.details } } }
+impl From<BrokerError> for HubError { fn from(error: BrokerError) -> Self { Self { code: error.code, details: error.details } } }
 impl From<crate::codex_runtime::RuntimeError> for HubError {
-    fn from(error: crate::codex_runtime::RuntimeError) -> Self { Self { code: error.code } }
+    fn from(error: crate::codex_runtime::RuntimeError) -> Self { Self { code: error.code, details: None } }
 }
 fn local_actor() -> Value {
     json!({"scopeId":"local-ui","localAdmin":true,"paperIds":"*","capabilities":CAPABILITIES,
@@ -144,7 +146,7 @@ pub fn init(data: &Path, papers: &Path) -> Result<()> {
                 && (matches!(method, "prt_list_notes" | "prt_list_annotations") || note_write(method)) {
                 record_migration(&changes, &library);
             }
-            let result = result.map_err(|e| TransportError::new(e.code))?;
+            let result = result.map_err(|e| TransportError { code: e.code, details: e.details })?;
             record_change(&changes, method, &result);
             check()?;
             Ok(result)
@@ -188,6 +190,10 @@ pub fn shutdown() {
     if let Some(hub) = HUB.get() { hub.runtime.close(); }
 }
 pub fn is_route(path: &str) -> bool { path.starts_with("/api/integration/") || path == "/api/codex/call" }
+/// Request body limit for an integration route; app-tool results may carry up to 1 MiB.
+pub fn body_limit(path: &str) -> usize {
+    if path == "/api/codex/call" { MAX_CODEX_BODY } else if path == APP_RESULT_ROUTE { MAX_APP_RESULT_BODY } else { MAX_BODY }
+}
 pub fn matching_origin(request: &Request, host: &str) -> bool {
     let expected = format!("http://{host}");
     request.headers().iter().all(|header| {
@@ -210,7 +216,7 @@ pub fn route(request: Request, path: &str, body: &[u8]) {
     let result = (|| {
         let hub = HUB.get().ok_or(error("INTEGRATION_UNAVAILABLE"))?;
         if request.method() != &Method::Post { return Err(error("METHOD_NOT_ALLOWED")); }
-        if body.len() > MAX_BODY && path != "/api/codex/call" { return Err(error("PAYLOAD_TOO_LARGE")); }
+        if body.len() > body_limit(path) { return Err(error("PAYLOAD_TOO_LARGE")); }
         let len = body.len();
         let body: Value = serde_json::from_slice(body).map_err(|_| error("INVALID_ARGUMENT"))?;
         if !body.is_object() { return Err(error("INVALID_ARGUMENT")); }
@@ -234,6 +240,7 @@ pub fn route(request: Request, path: &str, body: &[u8]) {
             }
             "/api/integration/window/authorize" => Ok(hub.broker.window_authorize(&body)?),
             "/api/integration/window/ack" => Ok(hub.broker.window_ack(&body)?),
+            APP_RESULT_ROUTE => Ok(hub.broker.window_app_result(&body)?),
             "/api/integration/worker/bootstrap" => Ok(hub.worker.bootstrap()),
             "/api/integration/conversation" => hub.conversation(&body),
             "/api/integration/connections/pair" => {

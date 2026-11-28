@@ -1,6 +1,6 @@
 /** Window-bound UI commands; transport only reports success after our ack. */
 export function createIntegrationWindow({ windowId, getContext, getPaper, openPaper, navigate, locateQuote, call,
-  onChanged = () => {}, pollMs = 350 } = {}) {
+  onChanged = () => {}, executeAppTool = null, pollMs = 350 } = {}) {
   let stopped = false, started = false, lastFingerprint = '', viewRevision = 0, executing = false, seenChange = null;
   function context() {
     const raw = getContext() || {};
@@ -54,15 +54,42 @@ export function createIntegrationWindow({ windowId, getContext, getPaper, openPa
     } finally { executing = false; }
     await call('window/ack', { commandId: command.commandId, windowId, status, error, context: context() });
   }
+  /** Relayed prt tool (web search, discovery, page reading, folders…). The executor enforces
+   * the call's own access grant; the result is always posted so the agent never waits on a
+   * silent window. A rejected post (expired/wrong window) is the broker's decision. */
+  const runningApp = new Set();
+  async function runAppCall(appCall) {
+    if (!appCall?.callId || runningApp.has(appCall.callId)) return;
+    runningApp.add(appCall.callId);
+    let result;
+    try {
+      result = typeof executeAppTool === 'function' ? await executeAppTool(appCall)
+        : { ok: false, error: { code: 'app_tool_unavailable', message: 'This reader window cannot run prt app tools.' } };
+    } catch (failure) {
+      result = { ok: false, error: { code: failure?.code || 'app_tool_failed', message: String(failure?.message || 'App tool failed').slice(0, 600) } };
+    }
+    const body = result?.ok ? { windowId, callId: appCall.callId, ok: true, value: result.value ?? null }
+      : { windowId, callId: appCall.callId, ok: false, error: { code: String(result?.error?.code || 'app_tool_failed'),
+        message: String(result?.error?.message || 'App tool failed').slice(0, 600) } };
+    try {
+      if (body.ok && JSON.stringify(body).length > 1000000) {
+        await call('window/app-result', { windowId, callId: appCall.callId, ok: false,
+          error: { code: 'result_too_large', message: 'The tool result exceeded 1 MiB; ask for fewer pages or results.' } });
+      } else await call('window/app-result', body);
+    } catch { /* Expired or reassigned calls are resolved by the broker deadline. */ }
+    finally { runningApp.delete(appCall.callId); }
+  }
   async function loop() {
     while (!stopped) {
       try {
         const response = await call('window/poll', { ...context(), seenChange });
         if (response.changed) { await onChanged(response.changed); seenChange = response.changed; }
+        // App tools may take tens of seconds; never block reader commands or change polling behind them.
+        if (response.appCall) void runAppCall(response.appCall);
         if (response.command) await execute(response.command);
       } catch { /* An unreachable server does not authorize any local command. */ }
       await new Promise(resolve => setTimeout(resolve, pollMs));
     }
   }
-  return { context, execute, start() { if (!stopped && !started) { started = true; void loop(); } }, stop() { stopped = true; } };
+  return { context, execute, runAppCall, start() { if (!stopped && !started) { started = true; void loop(); } }, stop() { stopped = true; } };
 }
