@@ -99,6 +99,10 @@ fn local_admin(actor: &Value, check: Check) -> Result<()> {
     if actor["localAdmin"] != true || actor["paperIds"] != "*" { return Err(err("PERMISSION_DENIED")); }
     Ok(())
 }
+fn full_internal(actor: &Value) -> bool {
+    actor["internal"] == true && actor["paperIds"] == "*"
+        && actor["capabilities"].as_array().is_some_and(|caps| caps.iter().any(|cap| cap == "library:write"))
+}
 fn note_actor(actor: &Value, paper: &Value, write: bool) -> Value {
     let capabilities = if write { vec!["notes:read", "notes:write"] } else { vec!["notes:read"] };
     json!({"scopeId": actor["scopeId"], "paperIds": [paper["paperId"]], "expiresAt": actor["expiresAt"], "capabilities": capabilities})
@@ -193,6 +197,9 @@ impl IntegrationLibrary {
     pub fn call_checked(&self, method: &str, params: &Value, actor: &Value, check: Check) -> Result<Value> {
         authorize(actor, "read", None, check)?;
         self.run(|service| service.call(method, params, actor, check))
+    }
+    pub fn migration_enabled(&self) -> Result<bool> {
+        self.run(|service| Ok(service.value["migration"]["enabled"] == true))
     }
     pub fn pin_pdf(&self, params: &Value, actor: &Value) -> Result<Vec<u8>> {
         self.pin_pdf_checked(params, actor, &unchecked)
@@ -450,7 +457,7 @@ impl Service {
         local_admin(actor, check)?;
         Ok(json!({"operations": operations}))
     }
-    fn note_mutation(&mut self, method: &str, action: &str, params: &Value, actor: &Value, check: Check) -> Result<Value> {
+    fn note_mutation(&mut self, method: &str, action: &str, params: &Value, actor: &Value, check: Check, skipped: Value) -> Result<Value> {
         let admin = method == "undo_operation";
         let mut fields = vec!["paperId", "documentRevision", "operationId", "noteId", "expectedRevision", "item", "targetOperationId"];
         if admin { fields.push("scopeId"); local_admin(actor, check)?; }
@@ -458,8 +465,8 @@ impl Service {
         let paper_id = id(&params["paperId"])?;
         let mut target_actor = actor.clone();
         if admin { target_actor["scopeId"] = json!(id(&params["scopeId"])?); }
-        let target_record = if action == "undo" { &self.value["operations"][task_key(&target_actor, &params["targetOperationId"])?] }
-            else { &Value::Null };
+        let target_record = if action == "undo" { self.value["operations"][task_key(&target_actor, &params["targetOperationId"])?].clone() }
+            else { Value::Null };
         let capability = if method.ends_with("_annotation") || target_record["capability"] == "annotations:write" {
             "annotations:write"
         } else { "notes:write" };
@@ -473,14 +480,15 @@ impl Service {
                 _ => {},
             }
         }
-        let paper = self.raw_paper(paper_id, false)?;
+        let paper = self.raw_paper(paper_id, false)?.clone();
         if params["documentRevision"] != paper["documentRevision"] { return Err(err("DOCUMENT_CHANGED")); }
-        let (notes, scope, snapshot) = self.prepare_notes(paper, actor, capability, check)?;
+        self.ensure_codex_migration(actor, check, skipped)?;
+        let (notes, scope, snapshot) = self.prepare_notes(&paper, actor, capability, check)?;
         let existing = snapshot["items"].as_array().unwrap().iter().find(|item| item["id"] == params["noteId"]).unwrap_or(&Value::Null);
         if action == "undo" && (target_record["paperId"] != paper_id || target_record["kind"] != "note") {
             return Err(err("OPERATION_NOT_FOUND"));
         }
-        let extra = extra_capabilities(method, action, &params["item"], existing, target_record)?;
+        let extra = extra_capabilities(method, action, &params["item"], existing, &target_record)?;
         let assert = || {
             assert()?;
             for capability in &extra { authorize(actor, capability, Some(paper_id), check)?; }
@@ -559,7 +567,31 @@ impl Service {
         summary["migrationEnabled"] = json!(self.value["migration"]["enabled"] == true);
         Ok((summary, imports))
     }
-    fn enable_migration(&mut self, params: &Value, actor: &Value, check: Check, skipped: Value) -> Result<Value> {
+    fn ensure_codex_migration(&mut self, actor: &Value, check: Check, skipped: Value) -> Result<()> {
+        if self.value["migration"]["enabled"] == true || !full_internal(actor) { return Ok(()); }
+        let (preview, _) = self.preview_migration(&skipped)?;
+        let entries = preview["entries"].as_array().unwrap();
+        if entries.iter().any(|entry| entry["status"] == "invalid_source") { return Err(err("INVALID_LEGACY_NOTE_SOURCE")); }
+        if entries.iter().any(|entry| entry["status"] == "unresolved") { return Err(err("UNMAPPED_LEGACY_NOTES")); }
+        if !preview["blockedPaperIds"].as_array().unwrap().is_empty() { return Err(err("AMBIGUOUS_LEGACY_ID")); }
+        if !entries.is_empty() && !skipped.as_array().unwrap().is_empty() { return Err(err("INCOMPLETE_MIGRATION_SCAN")); }
+        self.enable_migration(&json!({"digest": preview["digest"]}), actor, check, skipped, true)?;
+        Ok(())
+    }
+    fn check_migrated_snapshot(notes: &NoteStore, paper: &Value, scope: &Value, items: &Value, required: bool) -> Result<()> {
+        let snapshot = match notes.read(text(&paper["paperId"])?, scope) {
+            Ok(snapshot) => snapshot,
+            Err(error) if error.code == "NOT_INITIALIZED" && !required => return Ok(()),
+            Err(error) => return Err(error.into()),
+        };
+        let mut expected = items.as_array().unwrap().clone();
+        for item in &mut expected { item["revision"] = json!(1); }
+        expected.sort_by(|a, b| a["id"].as_str().cmp(&b["id"].as_str()));
+        if snapshot["documentRevision"] != paper["documentRevision"] || snapshot["revision"] != 0
+            || digest(&snapshot["items"]) != digest(&json!(expected)) { return Err(err("LEGACY_NOTE_SNAPSHOT_CONFLICT")); }
+        Ok(())
+    }
+    fn enable_migration(&mut self, params: &Value, actor: &Value, check: Check, skipped: Value, automatic: bool) -> Result<Value> {
         if self.value["migration"]["enabled"] == true {
             if self.value["migration"]["digest"] != params["digest"] { return Err(err("MIGRATION_ALREADY_ENABLED")); }
             return Ok(self.status(skipped));
@@ -568,7 +600,19 @@ impl Service {
         if preview["digest"] != params["digest"] || !self.value["migration"].is_null() && self.value["migration"]["digest"] != params["digest"] {
             return Err(err("MIGRATION_PREVIEW_CHANGED"));
         }
-        let assert = || local_admin(actor, check);
+        let assert = || {
+            if !automatic { return local_admin(actor, check); }
+            if !full_internal(actor) { return Err(err("PERMISSION_DENIED")); }
+            authorize(actor, "library:write", None, check)
+        };
+        if automatic {
+            for entry in preview["entries"].as_array().unwrap() {
+                let paper = self.raw_paper(text(&entry["candidatePaperIds"][0])?, false)?;
+                let notes = self.note_store(&paper["documentRevision"], true)?;
+                let items = &imports[text(&entry["legacyDocId"])?];
+                Self::check_migrated_snapshot(&notes, paper, &note_actor(actor, paper, false), items, false)?;
+            }
+        }
         let mut migration = json!({"digest": preview["digest"], "blockedPaperIds": preview["blockedPaperIds"], "enabled": false,
             "aliases": self.alias_owners(), "assignments": {}});
         if self.value["migration"].is_null() {
@@ -581,11 +625,17 @@ impl Service {
             let paper = self.raw_paper(text(&entry["candidatePaperIds"][0])?, false)?;
             let notes = self.note_store(&paper["documentRevision"], false)?;
             let items = &imports[text(&entry["legacyDocId"])?];
+            let scope = note_actor(actor, paper, true);
             let result = notes.initialize_checked(&json!({"paperId": paper["paperId"], "documentRevision": paper["documentRevision"], "legacyItems": items}),
-                &note_actor(actor, paper, true), &|| note_check(&assert));
+                &scope, &|| note_check(&assert));
             if let Err(error) = result {
                 if error.code != "ALREADY_INITIALIZED" { return Err(error.into()); }
+                if automatic { Self::check_migrated_snapshot(&notes, paper, &scope, items, true)?; }
             }
+        }
+        if automatic {
+            let current_skipped = self.scan()?;
+            if self.preview_migration(&current_skipped)?.0["digest"] != preview["digest"] { return Err(err("MIGRATION_PREVIEW_CHANGED")); }
         }
         let mut state = self.value.clone();
         migration["enabled"] = json!(true);
@@ -664,7 +714,7 @@ impl Service {
         match method {
             "status" => { keys(params, &[])?; Ok(self.status(skipped)) },
             "preview_migration" => { keys(params, &[])?; Ok(self.preview_migration(&skipped)?.0) },
-            "enable_migration" => { keys(params, &["digest"])?; self.enable_migration(params, actor, check, skipped) },
+            "enable_migration" => { keys(params, &["digest"])?; self.enable_migration(params, actor, check, skipped, false) },
             "approve_library_change" => { keys(params, &["planId", "digest"])?; self.approve(params, actor, check) },
             "assign_legacy" => self.assign_legacy(params, actor, check, skipped),
             "list_library_plans" => {
@@ -680,18 +730,19 @@ impl Service {
                 keys(params, &["paperId", "documentRevision"])?;
                 let paper_id = id(&params["paperId"])?;
                 authorize(actor, "read", Some(paper_id), check)?;
-                let paper = self.raw_paper(paper_id, false)?;
+                let paper = self.raw_paper(paper_id, false)?.clone();
                 if params.get("documentRevision").is_some_and(|requested| requested != &paper["documentRevision"]) { return Err(err("DOCUMENT_CHANGED")); }
-                if matches!(method, "paper.get" | "prt_get_paper") { return Ok(self.public_paper(paper)); }
-                let (_, _, mut snapshot) = self.prepare_notes(paper, actor, "read", check)?;
+                if matches!(method, "paper.get" | "prt_get_paper") { return Ok(self.public_paper(&paper)); }
+                self.ensure_codex_migration(actor, check, skipped)?;
+                let (_, _, mut snapshot) = self.prepare_notes(&paper, actor, "read", check)?;
                 authorize(actor, "read", Some(paper_id), check)?;
                 if method == "prt_list_annotations" { snapshot["items"].as_array_mut().unwrap().retain(is_annotation); }
                 Ok(snapshot)
             },
-            "prt_create_note" | "prt_create_annotation" => self.note_mutation(method, "create", params, actor, check),
-            "prt_update_note" | "prt_update_annotation" => self.note_mutation(method, "update", params, actor, check),
-            "prt_delete_note" | "prt_delete_annotation" => self.note_mutation(method, "delete", params, actor, check),
-            "prt_undo_operation" | "undo_operation" => self.note_mutation(method, "undo", params, actor, check),
+            "prt_create_note" | "prt_create_annotation" => self.note_mutation(method, "create", params, actor, check, skipped),
+            "prt_update_note" | "prt_update_annotation" => self.note_mutation(method, "update", params, actor, check, skipped),
+            "prt_delete_note" | "prt_delete_annotation" => self.note_mutation(method, "delete", params, actor, check, skipped),
+            "prt_undo_operation" | "undo_operation" => self.note_mutation(method, "undo", params, actor, check, skipped),
             "prt_plan_library_change" => self.plan(params, actor, check),
             "prt_apply_library_change" => self.apply_change(params, actor, check),
             _ => Err(err("METHOD_NOT_FOUND")),

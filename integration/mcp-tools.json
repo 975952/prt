@@ -1,6 +1,6 @@
 [
   ["prt_get_status", "Check the connection to the running prt library.", "read", {}],
-  ["prt_get_context", "Get live reader window and tab contexts, including the page and view revision.", "read", {"windowId":"id"}],
+  ["prt_get_context", "Get authorized live reader contexts, page and view revision. Check readerStatus: ready, no_paper, paper_not_authorized (this chat's open paper is outside its frozen grant), window_unavailable (bound window is not reporting), or no_authorized_window. Empty windows alone does not mean no paper is open. Unauthorized paper identity, page and selection are redacted. paperAccess is none, selected or all. For paper_not_authorized, direct the user to Settings > Conversation connection to start a new chat with the current paper; reopening the paper does not grant access. Greetings and general conversation do not require this tool.", "read", {"windowId":"id"}],
   ["prt_list_papers", "List accessible papers in this library.", "read", {"folder":"string","limit":"int","cursor":"string","includeRemoved":"bool"}],
   ["prt_search_papers", "Find accessible papers matching the query.", "read", {"query":"string!","folder":"string","limit":"int","cursor":"string","includeRemoved":"bool"}],
   ["prt_get_paper", "Get a paper's current identity and PDF revision.", "read", {"paperId":"id!","documentRevision":"id"}],

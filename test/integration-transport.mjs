@@ -35,8 +35,9 @@ const blocked = new Promise(resolve => { unblock = resolve; });
 let writes = 0;
 let service;
 let child;
-const opts = { libraryId, command: process.execPath, argsPrefix, settingsDir: base, supportedTools: tools, dispatch: async (method, params, actor) => {
+const opts = { libraryId, command: process.execPath, argsPrefix, settingsDir: base, supportedTools: [...tools, 'prt_plan_library_change'], dispatch: async (method, params, actor) => {
   if (method === 'prt_get_status') return { libraryId, connected: true };
+  if (method === 'prt_plan_library_change') return { paperId: params.paperId, scopeId: actor.scopeId };
   if (method === 'prt_create_note') { inFlight(); await blocked; actor.assertActive(); writes++; return { status: 'applied' }; }
   return broker.call(method, params, actor);
 } };
@@ -56,7 +57,9 @@ try {
   const internal = await service.pairInternal({ conversationId: 'different', paperIds: [paperId], capabilities: ['window:control'] });
   const internalWindow = await service.pairInternal({ conversationId: 'main', paperIds: [paperId, secondPaper], capabilities: ['window:control'], windowId: context.windowId });
   const empty = await service.pairInternal({ conversationId: 'empty', paperIds: [], windowId: context.windowId });
+  const full = await service.pairInternal({ conversationId: 'full', paperIds: '*', capabilities: ['library:write'], windowId: context.windowId });
   await assert.rejects(service.pair({ paperIds: [] }), { code: 'invalid_grant' });
+  await assert.rejects(service.pairInternal({ conversationId: 'full', paperIds: '*', scopePaperIds: 'bad' }), { code: 'invalid_grant' });
   const hidden = await readFile(join(base, libraryId, 'credentials', `${paired.connectionId}.json`), 'utf8');
   const metadata = await readFile(join(base, libraryId, 'instance.json'), 'utf8');
   const secret = JSON.parse(hidden).secret;
@@ -71,6 +74,9 @@ try {
   broker.windowPoll({ ...context, windowId: 'another' });
   assert.deepEqual((await call('prt_get_context', {}, internal)).windows, []);
   assert.deepEqual((await call('prt_get_context', {}, internalWindow)).windows.map(view => view.windowId), ['w']);
+  assert.equal((await call('prt_get_context', {}, full)).paperAccess, 'all');
+  assert.equal((await call('prt_plan_library_change', { paperId: secondPaper }, full)).paperId, secondPaper);
+  await assert.rejects(call('prt_plan_library_change', { paperId }, internalWindow), { code: 'permission_denied' });
   await assert.rejects(call('prt_read_page_text', { paperId }, empty), { code: 'permission_denied' });
   assert.deepEqual((await call('prt_get_context', {}, empty)).windows, []);
   await assert.rejects(call('prt_navigate', { ...context, windowId: 'another', pdfPage: 2 }, internalWindow), { code: 'permission_denied' });
@@ -128,10 +134,13 @@ try {
   assert.equal(broker.jobs.has(internalJob.jobId), false);
   const evidence = grant => call('prt_resolve_evidence', { evidenceId: internalJob.jobId }, grant);
   const rotated = await service.pairInternal({ conversationId: 'main', paperIds: [secondPaper, paperId, secondPaper], windowId: 'another' });
+  const promoted = await service.pairInternal({ conversationId: 'main', paperIds: '*', scopePaperIds: [secondPaper, paperId, secondPaper] });
   const changedScope = await service.pairInternal({ conversationId: 'main', paperIds: [paperId] });
   await service.revoke(internalWindow);
   await assert.rejects(evidence(internalWindow), { code: 'connection_revoked' });
   assert.equal((await evidence(rotated)).text, 'Stable evidence');
+  assert.equal((await evidence(promoted)).text, 'Stable evidence');
+  await assert.rejects(evidence(full), { code: 'job_not_found' });
   await assert.rejects(evidence(changedScope), { code: 'job_not_found' });
   await assert.rejects(evidence(internal), { code: 'job_not_found' });
 
@@ -146,7 +155,9 @@ try {
   assert.equal(writes, 0);
   await assert.rejects(call('prt_get_status'), { code: 'connection_revoked' });
 
-  const external = await service.pair({ paperIds: '*' });
+  const external = await service.pair({ paperIds: '*', internal: true, conversationId: 'main', scopePaperIds: [paperId, secondPaper] });
+  assert.equal(external.internal, undefined);
+  await assert.rejects(evidence(external), { code: 'job_not_found' });
   await service.close();
   service = null;
   await assert.rejects(call('prt_get_status', {}, external), { code: 'app_not_running' });
@@ -157,6 +168,8 @@ try {
   broker = new OperationBroker({ getPaper, pinPdf: async () => ({ bytes: pinned }), stateDir });
   const reconnected = await service.pairInternal({ conversationId: 'main', paperIds: [paperId, secondPaper] });
   assert.equal((await evidence(reconnected)).text, 'Stable evidence');
+  const promotedReconnected = await service.pairInternal({ conversationId: 'main', paperIds: '*', scopePaperIds: [paperId, secondPaper] });
+  assert.equal((await evidence(promotedReconnected)).text, 'Stable evidence');
   await assert.rejects(evidence(rotated), { code: 'connection_not_found' });
 
   const capacityPath = join(base, 'capacity');

@@ -310,10 +310,18 @@ class OperationBroker {
   async call(method, params = {}, actor) {
     guard(actor);
     if (method === 'prt_get_context') {
-      const windows = [...this.windows.values()].filter(item => !elapsed(item.updatedAt + WINDOW_TTL) &&
+      const candidates = [...this.windows.values()].filter(item => !elapsed(item.updatedAt + WINDOW_TTL) &&
         (!actor.internal || item.windowId === actor.windowId) &&
-        (!params.windowId || item.windowId === params.windowId) && (!item.paperId || actor.localAdmin || actor.paperIds === '*' || actor.paperIds.includes(item.paperId)));
-      return { windows };
+        (!params.windowId || item.windowId === params.windowId));
+      const windows = candidates.filter(item => !item.paperId || actor.localAdmin || actor.paperIds === '*' || actor.paperIds.includes(item.paperId));
+      // Only an internal conversation may learn that its own bound reader is
+      // showing an unauthorized paper. Never disclose that paper's identity,
+      // page or selection, or the existence of another restricted window.
+      const readerStatus = windows.some(item => item.paperId) ? 'ready' : windows.length ? 'no_paper'
+        : actor.internal ? (candidates.length ? 'paper_not_authorized' : 'window_unavailable') : 'no_authorized_window';
+      const paperAccess = actor.localAdmin || actor.paperIds === '*' ? 'all' : actor.paperIds.length ? 'selected' : 'none';
+      guard(actor);
+      return { windows, readerStatus, paperAccess };
     }
     if (['prt_get_job', 'prt_cancel_job', 'prt_resolve_evidence'].includes(method)) {
       const job = this.findJob(params.jobId ?? params.evidenceId, actor);

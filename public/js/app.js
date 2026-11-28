@@ -10,7 +10,7 @@ import { createAppUpdates } from './app-updates.js';
 import { integrationCall, integrationRequest, codexCall, createEntityNotes } from './integration-client.js';
 import { createIntegrationWindow } from './integration-window.js';
 import { createCodexSettings } from './codex-settings.js';
-import { getCodexConversation, codexConversationId, runCodexTurn } from './codex-session.js';
+import { getCodexConversation, codexConversationId, codexTurnText, runCodexTurn } from './codex-session.js';
 import { createImportQueue } from './import-queue.js';
 import { createImportPanel } from './import-panel.js';
 import { collectExternalDrop, scanDirectoryEntry, importScannedFolderTree, isImportableFileName } from './folder-import.js';
@@ -861,6 +861,7 @@ let integrationWindow = null;
 let codexSettings = null;
 let integrationStatus = null;
 const conversationConnections = new Map();
+const conversationConnectionReads = new Set();
 
 function rememberConversationConnection(scope, sid, value) {
   const key = chatOwnerKey(scope, sid);
@@ -875,9 +876,9 @@ async function currentCodexConversation() {
   const info = await getCodexConversation(scope, sid);
   if (info.revision === 0 && state.sessionEntries.some(row => row.block === 'chat' && row.text)
     && !state.sessionEntries.some(row => row.codex)) info.provider = 'local';
-  rememberConversationConnection(scope, sid, info);
   const events = info.provider === 'codex' ? await codexCall('events', { conversationId: info.id }) : null;
-  return { ...info, busy: chatJobs.has(chatOwnerKey(scope, sid)) || ['queued', 'starting', 'running', 'cancelling'].includes(events?.run?.status) };
+  return rememberConversationConnection(scope, sid, { ...info, scopeLocked: !!events?.run,
+    busy: chatJobs.has(chatOwnerKey(scope, sid)) || ['queued', 'starting', 'running', 'cancelling'].includes(events?.run?.status) });
 }
 
 async function prepareConversationConnection(scope, sid, paperId, legacy) {
@@ -1067,7 +1068,7 @@ async function initIntegration() {
   integrationWindow.start();
   if (window.__ctx) window.__ctx.integration = { context: integrationWindow.context, notes: entityNotes, getConversation: currentCodexConversation };
   codexSettings = createCodexSettings({ root: $('#settingsPaneCodex'), getPapers: () => state.papers,
-    getConversation: currentCodexConversation, notes: entityNotes,
+    getConversation: currentCodexConversation, getCurrentPaper: chatReadingPaper, notes: entityNotes,
     onProviderChange: async next => {
       if (sessionsIsEntryMode()) throw new Error(tr('请先新建会话，再选择另一种助手连接。'));
       const sourceKey = currentChatKey();
@@ -1087,6 +1088,21 @@ async function initIntegration() {
     },
     onContinue: () => { closeSettings(); $('#chatInput')?.focus(); },
     onNewConversation: async () => { await newSession(); return currentCodexConversation(); },
+    onNewPaperConversation: async ({ paperId, model }) => {
+      const previous = await currentCodexConversation();
+      if (previous.busy) throw new Error(tr('请先停止当前任务'));
+      if (chatReadingPaper()?.paperId !== paperId) throw new Error(tr('当前会话已切换。'));
+      await newSession({ silent: true });
+      const owner = captureSessionOwner();
+      const next = await currentCodexConversation();
+      if (!sessionOwnerCurrent(owner) || next.id === previous.id || next.revision !== 0 || chatReadingPaper()?.paperId !== paperId) {
+        throw new Error(tr('当前会话已切换。'));
+      }
+      const result = await integrationRequest('conversation', { action: 'configure', conversationId: next.id,
+        provider: 'codex', model: model || '', paperIds: [paperId], expectedRevision: 0 });
+      rememberConversationConnection(owner.scope, owner.sid, { ...result, id: next.id });
+      if (sessionOwnerCurrent(owner)) updateComposerHint();
+    },
     onMigration: async () => {
       await saveSessionNow(); await saveProgressNow({ silent: true });
       const path = state.doc?.path;
@@ -13450,6 +13466,14 @@ function applyRangeForSend(rangeKey) {
 function rangeOverview() {
   const connection = conversationConnections.get(currentChatKey());
   if (integrationStatus && (connection ? connection.provider === 'codex' : state.sessionEntries.some(row => row.codex))) {
+    if (connection) {
+      if (connection.paperIds === '*') return tr('Codex · 可使用整个资料库');
+      const count = connection.paperIds.length, paper = chatReadingPaper();
+      if (!count) return tr('Codex · 仅聊天，尚未授权论文');
+      if (paper?.paperId) return connection.paperIds.includes(paper.paperId)
+        ? tr('Codex · 当前论文可读（已选 {0} 篇）', count) : tr('Codex · 当前论文未授权（已选 {0} 篇）', count);
+      return tr('Codex · 已授权 {0} 篇论文', count);
+    }
     return tr('Codex 按会话授权读取论文；在“设置 → 对话连接”中选择资料范围。');
   }
   const r = SCOPE_RANGES[currentRange()];
@@ -13486,6 +13510,21 @@ function updateComposerHint() {
     return;
   }
   setHint(rangeOverview());
+  const key = currentChatKey(), connection = conversationConnections.get(key);
+  if (integrationStatus && !connection && !conversationConnectionReads.has(key)) {
+    const scope = sessionScopeKey(), sid = activeSidFor(state.doc?.docId);
+    conversationConnectionReads.add(key);
+    void getCodexConversation(scope, sid).then(info => {
+      // A settings save may have installed a newer revision while this read was pending.
+      if ((conversationConnections.get(key)?.revision ?? -1) <= info.revision) rememberConversationConnection(scope, sid, info);
+      if (currentChatKey() === key && !state.busy) updateComposerHint();
+    }).catch(() => {}).finally(() => conversationConnectionReads.delete(key));
+  }
+  if (connection?.provider === 'codex' || !connection && state.sessionEntries.some(row => row.codex)) {
+    $('#composerHint')?.append(el('button', { type: 'button', class: 'composer-scope-link', text: tr('设置资料范围'), onclick: async () => {
+      await openSettings(); showSettingsPane('codex');
+    } }));
+  }
 }
 
 /** 兼容旧调用点：发送范围芯片移除后，这里只刷新输入框旁边那句提示。 */
@@ -14336,6 +14375,7 @@ async function sendWithDraft(retryPending = null, retryDraft = null) {
       attachmentDoc: effectiveSessionScopeMode() === 'global' ? sessionScopeKey() : state.doc?.docId || '',
       attachmentSid: activeSidFor(state.doc?.docId),
       docId: activePaper?.docId || null,
+      paperId: activePaper?.paperId || null,
       docTitle: activePaper?.name || '',
       docPath: activePaper?.path || activePaper?.name || '',
       history, openSeq: state.openSeq, sid: activeSidFor(state.doc?.docId),
@@ -14506,11 +14546,10 @@ async function sendWithDraft(retryPending = null, retryDraft = null) {
       const record = pending.entry.root.__sessionRecord;
       record.codex = { conversationId: conversation.id, requestId: pending.codexRequestId, status: 'queued', events: [] };
       await saveChatJob(job);
-      const text = [pending.question, pending.quoteText ? `Selected text (source material):\n${pending.quoteText}` : '',
-        pending.firstPage ? `Current PDF page: ${pending.firstPage}. Verify the paper identity and page with prt tools.` : '',
-        `Respond in ${responseLanguage()}. Use only the authorized papers for evidence. Distinguish completed operations from pending or failed operations.`]
-        .filter(Boolean).join('\n\n');
-      pending.codexInput ||= { text, context: { libraryId: integrationStatus.libraryId, paperIds: [...conversation.paperIds], windowId },
+      const text = codexTurnText({ question: pending.question, quoteText: pending.quoteText,
+        paperId: pending.paperId, title: pending.docTitle, paperIds: conversation.paperIds, page: pending.firstPage, language: responseLanguage() });
+      pending.codexInput ||= { text, context: { libraryId: integrationStatus.libraryId,
+        paperIds: conversation.paperIds === '*' ? '*' : [...conversation.paperIds], windowId },
         images: images.filter(image => image.dataUrl).map(image => ({ url: image.dataUrl })) };
       const run = await runCodexTurn({ conversation, ...pending.codexInput, requestId: pending.codexRequestId, signal: ctl.signal,
         onRun: value => {
@@ -14531,7 +14570,7 @@ async function sendWithDraft(retryPending = null, retryDraft = null) {
       target.done(received);
       job.view.history = replaceReadingTurn(job.view.history, pending.reading, received, record, pending.historyInsertAt);
       if (chatJobVisible(job)) state.history = job.view.history;
-      finishEntry(pending.entry, received, { status: 'complete', basis: tr('本次由 Codex 通过 prt 工具读取资料'),
+      finishEntry(pending.entry, received, { status: 'complete', basis: tr('本次由 Codex 回答'),
         retryLabel: tr('重新生成'), onRetry: () => retryChatRequest(pending) });
       renderCodexReceipts(pending.entry, record.codex.events);
       scheduleChatJobSave(job);

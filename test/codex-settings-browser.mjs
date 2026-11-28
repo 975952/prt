@@ -32,7 +32,7 @@ try {
     const saved = { id: 'fixture', provider: 'local', revision: 3, paperIds: [] };
     const mutations = [];
     let enabled = false;
-    let paired = false;
+    let paired = null;
     let approved = false;
     let current = 'running';
     let saveGate;
@@ -67,10 +67,13 @@ try {
         }
       },
       request: async (route, params) => {
-        const grant = { connectionId: 'conn_fixture', paperIds: '*', capabilities: ['read'], expiresAt: Date.now() + 72000 };
-        if (route === 'connections/list') return { connections: paired ? [grant] : [] };
-        if (route === 'connections/pair') { paired = true; mutations.push(['pair', params.paperIds]); return { ...grant, config: '[mcp_servers.fixture]' }; }
-        if (route === 'connections/revoke') { paired = false; mutations.push(['revoke', params.connectionId]); }
+        if (route === 'connections/list') return { connections: paired ? [paired] : [] };
+        if (route === 'connections/pair') {
+          paired = { connectionId: 'conn_fixture', ...params };
+          mutations.push(['pair', params.paperIds]);
+          return { ...paired, config: '[mcp_servers.fixture]' };
+        }
+        if (route === 'connections/revoke') { paired = null; mutations.push(['revoke', params.connectionId]); }
       },
       runtime: async (method, params) => {
         if (method === 'status' || method === 'detect') return { status: 'ready', runtimeVersion: 'codex-cli fixture',
@@ -86,42 +89,40 @@ try {
       throw new Error('UI action did not settle');
     };
     const click = name => wait(() => find('button', name)).then(button => button.click());
+    const selectByOption = value => [...root.querySelectorAll('select')].find(input => [...input.options].some(option => option.value === value));
+    const choose = (input, value) => { input.value = value; input.dispatchEvent(new Event('change')); };
     await settings.refresh();
     if (!root.textContent.includes('Codex desktop runtime fixture')) throw new Error('Desktop runtime source is not visible');
     if (![...root.querySelectorAll('option')].some(option => option.value === '' && option.textContent === 'Default model (configured-model)')) {
       throw new Error('Configured default model is not visible');
     }
-    const provider = [...root.querySelectorAll('select')].find(input => [...input.options].some(option => option.value === 'codex'));
-    provider.value = 'codex';
-    provider.dispatchEvent(new Event('change'));
-    find('label', paper.name).querySelector('input').click();
-    const model = [...root.querySelectorAll('select')].find(input => [...input.options].some(option => option.value === 'fixture-model'));
-    model.value = 'fixture-model';
-    model.dispatchEvent(new Event('change'));
+    const provider = selectByOption('codex');
+    if (provider.value !== 'local' || settings.hasDraft()) throw new Error('The original connection is not selected by default');
+    choose(provider, 'codex');
+    const convo = provider.closest('section');
+    if (convo.querySelector('input[type=checkbox]') || !convo.textContent.includes('Codex can use the entire library.')) {
+      throw new Error('A Codex conversation should offer full library access without a paper picker');
+    }
+    choose(selectByOption('fixture-model'), 'fixture-model');
     saved.revision = 4;
     await settings.refresh();
     if (!root.textContent.includes('Your selections are kept') || !find('button', 'Save conversation settings').disabled) throw new Error('Stale draft was not preserved');
     await click('Load current conversation settings');
     await wait(() => !find('button', 'Save conversation settings').disabled);
-    const refreshedProvider = [...root.querySelectorAll('select')].find(input => [...input.options].some(option => option.value === 'codex'));
-    refreshedProvider.value = 'codex';
-    refreshedProvider.dispatchEvent(new Event('change'));
-    find('label', paper.name).querySelector('input').click();
-    const refreshedModel = [...root.querySelectorAll('select')].find(input => [...input.options].some(option => option.value === 'fixture-model'));
-    refreshedModel.value = 'fixture-model';
-    refreshedModel.dispatchEvent(new Event('change'));
-    const draftScope = find('label', paper.name).querySelector('input');
+    const refreshedProvider = selectByOption('codex');
+    choose(refreshedProvider, 'codex');
+    const refreshedModel = selectByOption('fixture-model');
+    choose(refreshedModel, 'fixture-model');
     let rejectSave;
     saveGate = new Promise((_, reject) => { rejectSave = reject; });
     const firstSave = settings.saveDraft().catch(error => error.message);
     await wait(() => saveAttempts === 1);
-    if (!refreshedProvider.disabled || !refreshedModel.disabled || !draftScope.disabled || !find('button', 'Save conversation settings').disabled) {
+    if (!refreshedProvider.disabled || !refreshedModel.disabled || !find('button', 'Save conversation settings').disabled) {
       throw new Error('The connection draft can be edited while the settings footer is saving');
     }
-    draftScope.click();
-    if (!draftScope.checked) throw new Error('Pending save did not block scope changes');
     rejectSave(new Error('Save failed'));
-    if (await firstSave !== 'Save failed' || !settings.hasDraft() || draftScope.disabled || !draftScope.checked) {
+    if (await firstSave !== 'Save failed' || !settings.hasDraft() || refreshedProvider.disabled || refreshedModel.disabled ||
+      refreshedProvider.value !== 'codex' || refreshedModel.value !== 'fixture-model') {
       throw new Error('Failed save did not restore the editable draft');
     }
     saveGate = null;
@@ -130,9 +131,29 @@ try {
     if (settings.hasDraft()) throw new Error('Successful save did not clear the committed draft');
     await click('Stop task');
     await wait(() => root.textContent.includes('Task status: Stopping'));
+    current = 'completed';
+    for (const [id, paperIds, status] of [
+      ['legacy_chat_only', [], 'This conversation has no paper access yet.'],
+      ['legacy_scoped', [paper.paperId], 'This conversation can access only its previously authorized papers.'],
+    ]) {
+      Object.assign(saved, { id, revision: 7, model: 'legacy-model', paperIds, scopeLocked: true });
+      await settings.refresh();
+      const priorProvider = selectByOption('codex');
+      if (!priorProvider.disabled || selectByOption('legacy-model').disabled || !root.textContent.includes(status)) {
+        throw new Error('The legacy Codex scope and locked connection were not shown');
+      }
+      await click('Allow Codex to use the entire library');
+      await wait(() => saved.paperIds === '*' && !find('button', 'Allow Codex to use the entire library'));
+      if (saved.id !== id || saved.model !== 'legacy-model' || settings.hasDraft()) throw new Error('Legacy scope upgrade changed the existing conversation');
+    }
     await click('Preview migration');
     await click('Enable reviewed migration');
     await wait(() => root.textContent.includes('Versioned notes are enabled.'));
+    find('label', paper.name).querySelector('input').click();
+    await click('Create connection');
+    await wait(() => root.querySelector('textarea')?.value.includes('fixture'));
+    await click('Revoke connection');
+    await wait(() => !root.querySelector('textarea'));
     find('label', 'Entire library').querySelector('input').click();
     await click('Create connection');
     await wait(() => root.querySelector('textarea')?.value.includes('fixture'));
@@ -150,8 +171,11 @@ try {
     return { mutations, injected, overflow: root.scrollWidth > root.clientWidth };
   });
   assert.deepEqual(result.mutations, [
-    ['provider', { conversationId: 'fixture', provider: 'codex', model: 'fixture-model', paperIds: ['paper_fixture'], expectedRevision: 4 }],
-    ['cancel', 'run_1'], ['migrate', 'frozen-migration'], ['migration-refreshed'], ['pair', '*'], ['revoke', 'conn_fixture'],
+    ['provider', { conversationId: 'fixture', provider: 'codex', model: 'fixture-model', paperIds: '*', expectedRevision: 4 }],
+    ['cancel', 'run_1'],
+    ['provider', { conversationId: 'legacy_chat_only', provider: 'codex', model: 'legacy-model', paperIds: '*', expectedRevision: 7 }],
+    ['provider', { conversationId: 'legacy_scoped', provider: 'codex', model: 'legacy-model', paperIds: '*', expectedRevision: 7 }],
+    ['migrate', 'frozen-migration'], ['migration-refreshed'], ['pair', ['paper_fixture']], ['revoke', 'conn_fixture'], ['pair', '*'], ['revoke', 'conn_fixture'],
     ['approve', { planId: 'plan_1', digest: 'frozen-plan' }],
     ['undo', { scopeId: 'conn_fixture', paperId: 'paper_fixture', documentRevision: 'rev_1', noteId: 'changed-note',
       expectedRevision: 7, targetOperationId: 'applied-note', hasOperationId: true }], ['retry', 'op_original'],
@@ -164,7 +188,7 @@ try {
     await page.setViewport({ width: 1050, height: 800 });
     await page.screenshot({ ...opts, path: path.resolve(process.env.PRT_CODEX_SETTINGS_SCREENSHOT, 'settings-desktop.png') });
   }
-  console.log('Codex settings scoped configuration, cancellation, migration, pairing, approval, and frozen draft retry passed.');
+  console.log('Codex settings full-library configuration, legacy upgrades, cancellation, migration, pairing, approval, and frozen draft retry passed.');
 } finally {
   await browser?.close();
   await new Promise(resolve => server.close(resolve));

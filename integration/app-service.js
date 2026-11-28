@@ -12,10 +12,15 @@ const { writeJson, readJson, ensureSubdirectory, rootPath } = require('./library
 
 const LOCAL_METHODS = new Set(['status', 'preview_migration', 'enable_migration', 'resolve_legacy', 'assign_legacy', 'approve_library_change', 'list_library_plans', 'list_operations', 'get_operation', 'undo_operation']);
 const CAPABILITIES = ['read', 'notes:write', 'annotations:write', 'library:write', 'window:control'];
+const SCOPED_TASK_CAPABILITIES = CAPABILITIES.filter(capability => capability !== 'library:write');
 const NOTE_WRITES = new Set(['prt_create_note', 'prt_update_note', 'prt_delete_note', 'prt_create_annotation', 'prt_update_annotation', 'prt_delete_annotation', 'prt_undo_operation', 'undo_operation']);
+const NOTE_READS = new Set(['prt_list_notes', 'prt_list_annotations']);
 const LIBRARY_WRITES = new Set(['prt_apply_library_change', 'enable_migration', 'assign_legacy']);
 const error = code => Object.assign(new Error(code), { code });
 const stableId = id => typeof id === 'string' && /^paper_[0-9a-f]{32}$/.test(id) && id.length === 38;
+const validPaperList = value => Array.isArray(value) && value.length <= 100 && value.every(stableId);
+const normalizedScope = value => value === '*' ? '*' : [...new Set(value)].sort();
+const sameScope = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 function localActor() {
   return { scopeId: 'local-ui', localAdmin: true, paperIds: '*', capabilities: CAPABILITIES, expiresAt: Date.now() + 5 * 60 * 1000 };
 }
@@ -58,6 +63,7 @@ async function createAppService({ dataDir, papersDir, publicDir, settingsDir, co
   try {
     const library = new IntegrationLibrary({ dataDir, papersDir });
     let status = await library.call('status', {}, localActor());
+    let migrationEnabled = status.migrationEnabled;
     const changeEpoch = crypto.randomBytes(12).toString('hex');
     let changeRevision = 0, libraryRevision = 0, notesRevision = 0;
     function markChanged(kind = 'library') {
@@ -77,12 +83,23 @@ async function createAppService({ dataDir, papersDir, publicDir, settingsDir, co
     });
     const dispatch = async (method, params, actor) => {
       if (method === 'prt_get_status') return { libraryId: status.libraryId, connected: true,
-        migrationEnabled: status.migrationEnabled, reader: 'browser', backgroundWithoutWindows: false };
+        migrationEnabled: await library.migrationEnabled(), reader: 'browser', backgroundWithoutWindows: false };
       if (BROKER_METHODS.has(method)) return broker.call(method, params, actor);
-      const result = await library.call(method, params, actor);
-      if (NOTE_WRITES.has(method)) markChanged('notes');
-      if (LIBRARY_WRITES.has(method)) markChanged('library');
-      return result;
+      try {
+        const result = await library.call(method, params, actor);
+        if (NOTE_WRITES.has(method)) markChanged('notes');
+        if (LIBRARY_WRITES.has(method)) markChanged('library');
+        if (method === 'enable_migration' && result.migrationEnabled) migrationEnabled = true;
+        return result;
+      } finally {
+        if (!migrationEnabled && actor.internal === true && actor.paperIds === '*' && (NOTE_READS.has(method) || NOTE_WRITES.has(method))) {
+          const enabled = await library.migrationEnabled().catch(() => false);
+          if (enabled && !migrationEnabled) {
+            migrationEnabled = true;
+            markChanged('library');
+          }
+        }
+      }
     };
     connections = await startConnectionService({ libraryId: status.libraryId, dispatch,
       command: process.execPath, argsPrefix: [path.join(__dirname, 'mcp-bridge.js')], settingsDir,
@@ -109,7 +126,9 @@ async function createAppService({ dataDir, papersDir, publicDir, settingsDir, co
       const file = path.join(metadataDir, crypto.createHash('sha256').update(conversationId).digest('hex') + '.json');
       try {
         const { value } = await readJson(file);
-        if (value.conversationId !== conversationId || !['local', 'codex'].includes(value.provider) || !Array.isArray(value.paperIds)
+        if (value.conversationId !== conversationId || !['local', 'codex'].includes(value.provider)
+          || !(value.paperIds === '*' || validPaperList(value.paperIds))
+          || (value.scopePaperIds !== undefined && (value.paperIds !== '*' || !validPaperList(value.scopePaperIds)))
           || !Number.isSafeInteger(value.revision)) throw error('STORE_CORRUPT');
         return { file, value };
       } catch (failure) {
@@ -124,15 +143,21 @@ async function createAppService({ dataDir, papersDir, publicDir, settingsDir, co
         if (value.action === 'get') return saved.value;
         if (value.action !== 'configure' || saved.value.deleted) throw error('CONVERSATION_DELETED');
         if (!['local', 'codex'].includes(value.provider) || typeof value.model !== 'string' || value.model.length > 200
-          || value.expectedRevision !== saved.value.revision || !Array.isArray(value.paperIds) || value.paperIds.length > 100
-          || !value.paperIds.every(stableId)) throw error('REVISION_CONFLICT');
+          || value.expectedRevision !== saved.value.revision
+          || !(value.provider === 'codex' && value.paperIds === '*' || validPaperList(value.paperIds))) throw error('REVISION_CONFLICT');
         const events = await runtime.call('events', { conversationId: value.conversationId });
         if (events.deleted) throw error('CONVERSATION_DELETED');
         if (events.run && ['queued', 'starting', 'running', 'cancelling'].includes(events.run.status)) throw error('TASK_RUNNING');
-        const paperIds = [...new Set(value.paperIds)].sort();
-        for (const paperId of paperIds) await library.call('prt_get_paper', { paperId }, localActor());
-        if (events.run && (saved.value.provider !== value.provider || JSON.stringify(saved.value.paperIds) !== JSON.stringify(paperIds))) throw error('CONVERSATION_SCOPE_CHANGED');
-        const next = { conversationId: value.conversationId, provider: value.provider, model: value.model, paperIds, revision: saved.value.revision + 1 };
+        const paperIds = normalizedScope(value.paperIds);
+        const previous = saved.value;
+        const promotion = events.run && previous.provider === 'codex' && value.provider === 'codex'
+          && Array.isArray(previous.paperIds) && paperIds === '*';
+        if (promotion && (events.scope?.libraryId !== status.libraryId || !sameScope(events.scope.paperIds, previous.paperIds))) throw error('CONVERSATION_SCOPE_CHANGED');
+        if (events.run && !promotion && (previous.provider !== value.provider || !sameScope(previous.paperIds, paperIds))) throw error('CONVERSATION_SCOPE_CHANGED');
+        if (Array.isArray(paperIds)) for (const paperId of paperIds) await library.call('prt_get_paper', { paperId }, localActor());
+        const scopePaperIds = promotion ? previous.paperIds : previous.scopePaperIds;
+        const next = { conversationId: value.conversationId, provider: value.provider, model: value.model, paperIds,
+          ...(paperIds === '*' && scopePaperIds ? { scopePaperIds } : {}), revision: previous.revision + 1 };
         await writeJson(saved.file, next);
         return next;
       });
@@ -152,19 +177,23 @@ async function createAppService({ dataDir, papersDir, publicDir, settingsDir, co
         }
         const configured = (await readConversation(conversationId)).value;
         if (configured.deleted || configured.provider !== 'codex') throw error('CODEX_NOT_SELECTED');
-        if (!params.context || params.context.libraryId !== status.libraryId || !Array.isArray(params.context.paperIds)
-          || params.context.paperIds.length > 100 || !params.context.paperIds.every(stableId)) throw error('INVALID_SCOPE');
-        const paperIds = [...new Set(params.context.paperIds)].sort();
-        if (JSON.stringify(paperIds) !== JSON.stringify(configured.paperIds)) throw error('CONVERSATION_SCOPE_CHANGED');
+        if (!params.context || params.context.libraryId !== status.libraryId
+          || !(params.context.paperIds === '*' || validPaperList(params.context.paperIds))) throw error('INVALID_SCOPE');
+        const paperIds = normalizedScope(params.context.paperIds);
+        const priorScope = configured.scopePaperIds;
+        const replayScopeOnly = configured.paperIds === '*' && Array.isArray(priorScope) && sameScope(paperIds, priorScope);
+        if (!replayScopeOnly && !sameScope(paperIds, configured.paperIds)) throw error('CONVERSATION_SCOPE_CHANGED');
         const windowId = params.context.windowId || null;
-        const scoped = { ...params, model: configured.model || undefined, context: { libraryId: status.libraryId, paperIds, windowId } };
+        const scoped = { ...params, model: configured.model || undefined, context: { libraryId: status.libraryId, paperIds, windowId },
+          allowScopeExpansion: paperIds === '*' && Array.isArray(priorScope), replayScopeOnly };
         const current = await runtime.call('events', { conversationId });
         if (current.deleted) throw error('CONVERSATION_DELETED');
+        if (replayScopeOnly) return runtime.call(method, scoped);
         // The runtime checks the durable request receipt before its busy check.
         if (current.run && ['queued', 'starting', 'running', 'cancelling'].includes(current.run.status)) {
           return runtime.call(method, scoped);
         }
-        for (const paperId of paperIds) await library.call('prt_get_paper', { paperId }, localActor());
+        if (Array.isArray(paperIds)) for (const paperId of paperIds) await library.call('prt_get_paper', { paperId }, localActor());
         const fingerprint = JSON.stringify([paperIds, windowId]);
         let grant = conversationGrants.get(conversationId);
         if (!grant || grant.fingerprint !== fingerprint || grant.expiresAt < Date.now() + 60000) {
@@ -172,7 +201,8 @@ async function createAppService({ dataDir, papersDir, publicDir, settingsDir, co
             await connections.revoke({ connectionId: grant.connectionId });
             conversationGrants.delete(conversationId);
           }
-          grant = { ...await connections.pairInternal({ paperIds, windowId, conversationId, capabilities: ['read', 'notes:write', 'annotations:write', 'window:control'],
+          grant = { ...await connections.pairInternal({ paperIds, scopePaperIds: priorScope, windowId, conversationId,
+            capabilities: paperIds === '*' ? CAPABILITIES : SCOPED_TASK_CAPABILITIES,
             expiresAt: Date.now() + 24 * 60 * 60 * 1000 }), fingerprint };
           conversationGrants.set(conversationId, grant);
         }

@@ -248,7 +248,10 @@ async function startConnectionService({ libraryId, dispatch, command, argsPrefix
         const paperIds = body.paperIds;
         const requested = body.capabilities ?? ['read'];
         if ((paperIds !== '*' && !(Array.isArray(paperIds) && (internal || paperIds.length) && paperIds.length <= 250 && paperIds.every(paperIdValid))) ||
-            (internal && paperIds === '*') || !Array.isArray(requested) || requested.length > 16 || !requested.every(item => CAPABILITIES.has(item))) throw new TransportError('invalid_grant');
+            !Array.isArray(requested) || requested.length > 16 || !requested.every(item => CAPABILITIES.has(item))) throw new TransportError('invalid_grant');
+        const priorScope = internal ? body.scopePaperIds : undefined;
+        if (priorScope !== undefined && (paperIds !== '*' || !Array.isArray(priorScope)
+          || priorScope.length > 250 || !priorScope.every(paperIdValid))) throw new TransportError('invalid_grant');
         const windowId = internal ? body.windowId ?? null : null;
         if (windowId !== null && !windowIdValid(windowId)) throw new TransportError('invalid_grant');
         if (internal && !conversationIdValid(body.conversationId)) throw new TransportError('invalid_grant');
@@ -263,7 +266,8 @@ async function startConnectionService({ libraryId, dispatch, command, argsPrefix
         const connectionId = 'conn_' + crypto.randomBytes(16).toString('hex');
         const capabilities = requested.filter(item => item !== 'window:control' || !internal || windowId);
         const normalizedPapers = paperIds === '*' ? '*' : [...new Set(paperIds)].sort();
-        const scopeId = internal ? 'task_' + crypto.createHash('sha256').update(JSON.stringify([libraryId, body.conversationId, normalizedPapers])).digest('hex') : null;
+        const scopePapers = priorScope ? [...new Set(priorScope)].sort() : normalizedPapers;
+        const scopeId = internal ? 'task_' + crypto.createHash('sha256').update(JSON.stringify([libraryId, body.conversationId, scopePapers])).digest('hex') : null;
         const record = { libraryId, connectionId, expiresAt, createdAt, ...(internal ? { internal: true, windowId, scopeId } : {}),
           paperIds: normalizedPapers, capabilities: [...new Set(['read', ...capabilities])],
           secret: crypto.randomBytes(32).toString('hex') };

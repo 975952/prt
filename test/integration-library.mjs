@@ -70,6 +70,9 @@ try {
   const legacyFile = path.join(data, 'notes-' + legacyDocId + '.json');
   const originalNotes = JSON.stringify([item('old')]);
   await fs.writeFile(legacyFile, originalNotes);
+  const internal = { ...actor, scopeId: 'codex-full', localAdmin: false, internal: true };
+  await expect(call('prt_list_notes', pinned, internal), 'AMBIGUOUS_LEGACY_ID');
+  assert.equal(await library.migrationEnabled(), false);
   const preview = await call('preview_migration');
   assert.equal(preview.entries[0].status, 'needs_reconciliation');
   assert.deepEqual(new Set(preview.entries[0].candidatePaperIds), new Set([a.paperId, b.paperId]));
@@ -314,6 +317,72 @@ try {
     }
   }
   console.log('PASS journal recovery after actual child exit at link and unlink boundaries, and injected EXDEV/ENOTSUP/ENOSPC');
+  for (const backend of binary ? ['node', 'rust'] : ['node']) {
+    const fixtureData = path.join(root, backend + '-autonomous-data');
+    const fixturePapers = path.join(root, backend + '-autonomous-papers');
+    await Promise.all([fs.mkdir(fixtureData), fs.mkdir(fixturePapers)]);
+    await fs.writeFile(path.join(fixturePapers, 'source.pdf'), pdf);
+    const fixture = new IntegrationLibrary({ dataDir: fixtureData, papersDir: fixturePapers });
+    let invoke = (method, params, grant) => fixture.call(method, params, grant);
+    if (backend === 'rust') {
+      child = spawn(binary, [fixtureData, fixturePapers], { stdio: ['pipe', 'pipe', 'inherit'], windowsHide: true });
+      const lines = createInterface(child.stdout)[Symbol.asyncIterator]();
+      assert.deepEqual(JSON.parse((await lines.next()).value), { status: 'ready' });
+      invoke = async (method, params, grant) => {
+        child.stdin.write(JSON.stringify({ method, params, actor: grant }) + '\n');
+        const result = JSON.parse((await lines.next()).value);
+        if (result.error) throw Object.assign(new Error(result.error), { code: result.error });
+        return result.ok;
+      };
+    }
+    const { papers: [paper] } = await invoke('prt_list_papers', {}, internal);
+    const reference = { paperId: paper.paperId, documentRevision: paper.documentRevision };
+    const legacyPath = path.join(fixtureData, `notes-${paper.legacyDocIds[0]}.json`);
+    await fs.writeFile(legacyPath, originalNotes);
+    const orphan = path.join(fixtureData, 'notes-unmapped.json');
+    await fs.writeFile(orphan, originalNotes);
+    await expect(invoke('prt_list_notes', reference, internal), 'UNMAPPED_LEGACY_NOTES');
+    await fs.unlink(orphan);
+    await fs.mkdir(path.join(fixturePapers, 'folder'));
+    const plan = await invoke('prt_plan_library_change', { ...reference, action: 'move', locationRevision: paper.locationRevision,
+      destinationPath: 'folder/renamed.pdf' }, internal);
+    assert.equal(plan.approved, false);
+    const request = { planId: plan.planId, digest: plan.digest, operationId: 'autonomous-move' };
+    await expect(invoke('prt_apply_library_change', { ...request, digest: 'wrong' }, internal), 'PLAN_MISMATCH');
+    await expect(invoke('prt_apply_library_change', request, { ...internal, scopeId: 'another-codex' }), 'PERMISSION_DENIED');
+    const applied = await invoke('prt_apply_library_change', request, internal);
+    assert.equal(applied.path, 'folder/renamed.pdf');
+    assert.deepEqual(await invoke('prt_apply_library_change', request, internal), applied);
+    assert.equal((await invoke('status', {}, actor)).migrationEnabled, false);
+    const scoped = { ...internal, paperIds: [paper.paperId] };
+    await expect(invoke('prt_list_notes', reference, scoped), 'MIGRATION_REQUIRED');
+    const notes = await invoke('prt_list_notes', reference, internal);
+    assert.deepEqual(notes.items, [{ ...item('old'), revision: 1 }]);
+    assert.equal((await invoke('status', {}, actor)).migrationEnabled, true);
+    const edit = { ...reference, noteId: 'old', expectedRevision: 1, item: item('old', 'local edit') };
+    await invoke('prt_update_note', { ...edit, operationId: 'local-edit' }, actor);
+    await expect(invoke('prt_update_note', { ...edit, operationId: 'stale-codex-edit', item: item('old', 'codex edit') }, internal),
+      'REVISION_CONFLICT');
+    assert.equal((await invoke('prt_list_notes', reference, internal)).items[0].note, 'local edit');
+    assert.equal(await fs.readFile(legacyPath, 'utf8'), originalNotes);
+    const external = { ...internal, internal: false, scopeId: 'external-write' };
+    const rename = destinationPath => ({ ...reference, action: 'rename', locationRevision: applied.locationRevision, destinationPath });
+    const externalPlan = await invoke('prt_plan_library_change', rename('folder/external.pdf'), external);
+    await expect(invoke('prt_apply_library_change', { planId: externalPlan.planId, digest: externalPlan.digest,
+      operationId: 'external-rename' }, external), 'APPROVAL_REQUIRED');
+    const stale = await invoke('prt_plan_library_change', rename('folder/stale.pdf'), internal);
+    await fs.writeFile(path.join(fixturePapers, applied.path), other);
+    await expect(invoke('prt_apply_library_change', { planId: stale.planId, digest: stale.digest, operationId: 'stale-rename' }, internal),
+      'DOCUMENT_CHANGED');
+    assert.equal(await fs.readFile(path.join(fixturePapers, applied.path), 'utf8'), other);
+    if (child) {
+      const closed = once(child, 'close');
+      child.stdin.end();
+      assert.equal((await closed)[0], 0);
+      child = null;
+    }
+    console.log(`PASS ${backend} internal plan/apply, separate approval, migration source preservation and revision conflicts`);
+  }
   assert.equal(await fs.readFile(path.join(data, 'config.json'), 'utf8'), '{"private":"fixture"}');
   console.log('PASS scope, ambiguous legacy assignment, pinned revisions, conditional note undo and file change plans');
 } finally {

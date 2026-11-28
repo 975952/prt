@@ -1597,6 +1597,7 @@ body.text-edge-dragging { user-select: none; -webkit-user-select: none; }
 #clearSession::before { display: none; }
 #clearSession:hover { background: transparent; }
 .composer-hint { font-size: var(--ui-fs-2xs); color: var(--fg-faint); min-height: 13px; padding-left: 2px; flex: 1 1 auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.composer-scope-link { margin-left: 8px; padding: 0; border: 0; background: none; color: var(--fg); font: inherit; text-decoration: underline; cursor: pointer; }
 .translation-batch { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; margin-bottom: 8px; color: var(--fg-dim); font-size: var(--ui-fs-xs); }
 .translation-batch > span { flex: 1 1 100%; overflow-wrap: anywhere; }
 .translation-batch > button { padding: 3px 7px; border: 1px solid var(--border); border-radius: 5px; background: transparent; color: var(--fg); font: inherit; cursor: pointer; }

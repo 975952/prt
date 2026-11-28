@@ -87,6 +87,9 @@ function scopeAll(actor) {
   authorize(actor, 'library:write');
   if (actor.paperIds !== '*') fail('PERMISSION_DENIED');
 }
+function fullInternal(actor) {
+  return actor.internal === true && actor.paperIds === '*' && actor.capabilities.includes('library:write');
+}
 function isAnnotation(item) {
   return !!item && item.source === undefined && Number.isInteger(item.page) && item.page >= 1
     && Array.isArray(item.rects) && item.rects.length > 0;
@@ -154,6 +157,8 @@ class IntegrationLibrary {
     await writeJson(this.stateFile, state, check);
     this.state = state;
   }
+
+  migrationEnabled() { return this.run(() => this.state.migration?.enabled === true); }
 
   async scan() {
     const entries = [], skipped = [], nextCache = new Map();
@@ -262,7 +267,7 @@ class IntegrationLibrary {
     return new NoteStore(root, { fault: async phase => { if (phase === 'afterTempSync') check(); } });
   }
 
-  async noteMutation(method, params, actor) {
+  async noteMutation(method, params, actor, skipped) {
     const action = NOTE_METHODS.get(method);
     const admin = method === 'undo_operation';
     const fields = ['paperId', 'documentRevision', 'operationId', 'noteId', 'expectedRevision', 'item', 'targetOperationId'];
@@ -286,6 +291,7 @@ class IntegrationLibrary {
     }
     const paper = this.rawPaper(paperId);
     if (request.documentRevision !== paper.documentRevision) fail('DOCUMENT_CHANGED');
+    await this.ensureCodexMigration(actor, skipped);
     let extraCapabilities = [];
     const check = () => {
       authorize(actor, capability, paperId);
@@ -390,7 +396,24 @@ class IntegrationLibrary {
     const summary = { libraryId, registryRevision, entries, blockedPaperIds, skipped };
     return { preview: { ...summary, digest: digest(summary), migrationEnabled: this.state.migration?.enabled === true }, imports };
   }
-  async enableMigration(params, actor, skipped) {
+  async ensureCodexMigration(actor, skipped) {
+    if (this.state.migration?.enabled || !fullInternal(actor)) return;
+    const { preview } = await this.previewMigration(skipped);
+    if (preview.entries.some(entry => entry.status === 'invalid_source')) fail('INVALID_LEGACY_NOTE_SOURCE');
+    if (preview.entries.some(entry => entry.status === 'unresolved')) fail('UNMAPPED_LEGACY_NOTES');
+    if (preview.blockedPaperIds.length) fail('AMBIGUOUS_LEGACY_ID');
+    if (preview.entries.length && skipped.length) fail('INCOMPLETE_MIGRATION_SCAN');
+    await this.enableMigration({ digest: preview.digest }, actor, skipped, true);
+  }
+  async checkMigratedSnapshot(notes, paper, scope, legacyItems, required = false) {
+    let snapshot;
+    try { snapshot = await notes.read(paper.paperId, scope); }
+    catch (error) { if (error.code !== 'NOT_INITIALIZED' || required) throw error; return; }
+    const expectedItems = legacyItems.map(item => ({ ...item, revision: 1 })).sort((a, b) => textCompare(a.id, b.id));
+    if (snapshot.documentRevision !== paper.documentRevision || snapshot.revision !== 0
+      || digest(snapshot.items) !== digest(expectedItems)) fail('LEGACY_NOTE_SNAPSHOT_CONFLICT');
+  }
+  async enableMigration(params, actor, skipped, automatic = false) {
     if (this.state.migration?.enabled) {
       if (this.state.migration.digest !== params.digest) fail('MIGRATION_ALREADY_ENABLED');
       return this.status(skipped);
@@ -399,18 +422,30 @@ class IntegrationLibrary {
     if (preview.digest !== params.digest || this.state.migration && this.state.migration.digest !== params.digest) fail('MIGRATION_PREVIEW_CHANGED');
     const migration = { digest: preview.digest, blockedPaperIds: preview.blockedPaperIds, enabled: false,
       aliases: this.aliasOwners(), assignments: {} };
-    const check = () => localAdmin(actor);
+    const check = automatic ? () => scopeAll(actor) : () => localAdmin(actor);
+    if (automatic) {
+      for (const entry of preview.entries) {
+        const paper = this.rawPaper(entry.candidatePaperIds[0]);
+        const notes = await this.noteStore(paper.documentRevision, check, true);
+        await this.checkMigratedSnapshot(notes, paper, noteActor(actor, paper.paperId), imports.get(entry.legacyDocId));
+      }
+    }
     if (!this.state.migration) await this.save({ ...this.state, migration }, check);
     for (const entry of preview.entries) {
       const [paperId] = entry.candidatePaperIds;
       if (entry.status !== 'mapped' || preview.blockedPaperIds.includes(paperId)) continue;
       const paper = this.rawPaper(paperId);
       const notes = await this.noteStore(paper.documentRevision, check);
+      const legacyItems = imports.get(entry.legacyDocId);
+      const scope = noteActor(actor, paperId, true);
       try {
-        await notes.initialize({ paperId, documentRevision: paper.documentRevision, legacyItems: imports.get(entry.legacyDocId) },
-          noteActor(actor, paperId, true));
-      } catch (error) { if (error.code !== 'ALREADY_INITIALIZED') throw error; }
+        await notes.initialize({ paperId, documentRevision: paper.documentRevision, legacyItems }, scope);
+      } catch (error) {
+        if (error.code !== 'ALREADY_INITIALIZED') throw error;
+        if (automatic) await this.checkMigratedSnapshot(notes, paper, scope, legacyItems, true);
+      }
     }
+    if (automatic && (await this.previewMigration(await this.scan())).preview.digest !== preview.digest) fail('MIGRATION_PREVIEW_CHANGED');
     await this.save({ ...this.state, migration: { ...migration, enabled: true } }, check);
     return this.status(skipped);
   }
@@ -462,7 +497,7 @@ class IntegrationLibrary {
   }
 
   async plan(params, actor) {
-    if (actor.localAdmin !== true && !this.state.migration?.enabled) fail('MIGRATION_REQUIRED');
+    if (actor.localAdmin !== true && !fullInternal(actor) && !this.state.migration?.enabled) fail('MIGRATION_REQUIRED');
     if (params.action === 'import') return this.planImport(params, actor);
     await this.clearExpiredImports();
     if (FOLDER_ACTIONS.has(params.action)) return this.planFolder(params, actor);
@@ -620,8 +655,9 @@ class IntegrationLibrary {
     const { plan } = saved;
     authorize(actor, 'library:write', plan.paperId);
     if (plan.scopeId !== actor.scopeId) fail('PERMISSION_DENIED');
-    if (!saved.approved) fail('APPROVAL_REQUIRED');
-    if (actor.localAdmin !== true && !this.state.migration?.enabled) fail('MIGRATION_REQUIRED');
+    const autonomous = fullInternal(actor);
+    if (!saved.approved && !autonomous) fail('APPROVAL_REQUIRED');
+    if (actor.localAdmin !== true && !autonomous && !this.state.migration?.enabled) fail('MIGRATION_REQUIRED');
     if (plan.action === 'import') return this.applyImportPlan(entry, plan, params, actor);
     if (FOLDER_ACTIONS.has(plan.action)) return this.applyFolder(entry, plan, params, actor);
     const paper = this.rawPaper(plan.paperId, plan.action === 'restore');
@@ -1064,6 +1100,7 @@ class IntegrationLibrary {
           const paper = this.rawPaper(params.paperId);
           if (params.documentRevision !== undefined && params.documentRevision !== paper.documentRevision) fail('DOCUMENT_CHANGED');
           if (method === 'prt_get_paper') return this.publicPaper(paper);
+          await this.ensureCodexMigration(actor, skipped);
           const { snapshot } = await this.prepareNotes(paper, actor);
           authorize(actor, 'read', paper.paperId);
           return method === 'prt_list_annotations' ? { ...snapshot, items: snapshot.items.filter(isAnnotation) } : snapshot;
@@ -1071,7 +1108,7 @@ class IntegrationLibrary {
         case 'prt_plan_library_change': return this.plan(params, actor);
         case 'prt_apply_library_change': return this.applyChange(params, actor);
         default:
-          if (NOTE_METHODS.has(method)) return this.noteMutation(method, params, actor);
+          if (NOTE_METHODS.has(method)) return this.noteMutation(method, params, actor, skipped);
           fail('METHOD_NOT_FOUND');
       }
     });

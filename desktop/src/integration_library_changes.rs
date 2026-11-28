@@ -57,7 +57,7 @@ impl Service {
         Ok(self.status(skipped))
     }
     pub(super) fn plan(&mut self, params: &Value, actor: &Value, check: Check) -> Result<Value> {
-        if actor["localAdmin"] != true && self.value["migration"]["enabled"] != true { return Err(err("MIGRATION_REQUIRED")); }
+        if actor["localAdmin"] != true && !full_internal(actor) && self.value["migration"]["enabled"] != true { return Err(err("MIGRATION_REQUIRED")); }
         if params["action"] == "import" { return self.plan_import(params, actor, check); }
         self.clear_expired_imports()?;
         if folder_action(params["action"].as_str().unwrap_or("")) { return self.plan_folder(params, actor, check); }
@@ -157,8 +157,9 @@ impl Service {
         let saved = self.saved_plan(params)?.clone();
         let plan = &saved["plan"];
         if plan["scopeId"] != actor["scopeId"] { return Err(err("PERMISSION_DENIED")); }
-        if saved["approved"] != true { return Err(err("APPROVAL_REQUIRED")); }
-        if actor["localAdmin"] != true && self.value["migration"]["enabled"] != true { return Err(err("MIGRATION_REQUIRED")); }
+        let autonomous = full_internal(actor);
+        if saved["approved"] != true && !autonomous { return Err(err("APPROVAL_REQUIRED")); }
+        if actor["localAdmin"] != true && !autonomous && self.value["migration"]["enabled"] != true { return Err(err("MIGRATION_REQUIRED")); }
         if plan["action"] == "import" { return self.apply_import_plan(plan, params, actor, check, key, fingerprint); }
         if folder_action(text(&plan["action"])?) { return self.apply_folder(plan, params, actor, check, key, fingerprint); }
         let paper_id = text(&plan["paperId"])?;

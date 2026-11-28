@@ -471,11 +471,20 @@ impl IntegrationBroker {
         match method {
             "prt_get_context" => {
                 let state = self.state.lock().unwrap();
-                let windows = state.windows.values().filter(|view| fresh(view) && permitted(actor, &view["paperId"]) &&
+                let candidates = state.windows.values().filter(|view| fresh(view) &&
                     (actor["internal"] != true || view["windowId"] == actor["windowId"]) &&
                     (params["windowId"].is_null() || params["windowId"] == view["windowId"])).collect::<Vec<_>>();
+                let windows = candidates.iter().copied().filter(|view| permitted(actor, &view["paperId"])).collect::<Vec<_>>();
+                // Redacted status is available only for this internal chat's
+                // bound reader. Other restricted windows remain undisclosed.
+                let reader_status = if windows.iter().any(|view| !view["paperId"].is_null()) { "ready" }
+                    else if !windows.is_empty() { "no_paper" }
+                    else if actor["internal"] == true { if candidates.is_empty() { "window_unavailable" } else { "paper_not_authorized" } }
+                    else { "no_authorized_window" };
+                let paper_access = if actor["localAdmin"] == true || actor["paperIds"] == "*" { "all" }
+                    else if actor["paperIds"].as_array().is_some_and(|ids| !ids.is_empty()) { "selected" } else { "none" };
                 self.guard(actor, "read", &Value::Null)?;
-                return Ok(json!({"windows":windows}));
+                return Ok(json!({"windows":windows,"readerStatus":reader_status,"paperAccess":paper_access}));
             }
             "prt_get_job" | "prt_cancel_job" | "prt_resolve_evidence" => return self.lookup(method, params, actor),
             _ => {}

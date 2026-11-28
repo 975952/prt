@@ -62,26 +62,38 @@ struct Hub {
     conversations: PathBuf,
     worker: Arc<Worker>,
 }
-#[derive(Default)]
-struct Changes { revision: u64, library: u64, notes: u64 }
+struct Changes { revision: u64, library: u64, notes: u64, migration_enabled: bool }
+fn note_write(method: &str) -> bool {
+    matches!(method, "prt_create_note" | "prt_update_note" | "prt_delete_note" | "prt_create_annotation"
+        | "prt_update_annotation" | "prt_delete_annotation" | "prt_undo_operation" | "undo_operation")
+}
 fn record_change(changes: &Mutex<Changes>, method: &str, result: &Value) {
     let library = matches!(method, "prt_apply_library_change" | "enable_migration" | "assign_legacy");
-    let notes = matches!(method, "prt_create_note" | "prt_update_note" | "prt_delete_note" | "prt_create_annotation"
-        | "prt_update_annotation" | "prt_delete_annotation" | "prt_undo_operation" | "undo_operation");
+    let notes = note_write(method);
     if !(library || notes) || matches!(result["status"].as_str(), Some("conflict" | "failed" | "pending")) { return; }
     if let Ok(mut cursor) = changes.lock() {
         cursor.revision += 1;
         if library { cursor.library = cursor.revision; }
         if notes { cursor.notes = cursor.revision; }
+        if method == "enable_migration" && result["migrationEnabled"] == true { cursor.migration_enabled = true; }
     }
 }
-fn dispatch(library: &IntegrationLibrary, broker: &IntegrationBroker, method: &str, params: &Value,
+fn record_migration(changes: &Mutex<Changes>, library: &IntegrationLibrary) {
+    if changes.lock().is_ok_and(|cursor| cursor.migration_enabled) || !matches!(library.migration_enabled(), Ok(true)) { return; }
+    if let Ok(mut cursor) = changes.lock() {
+        if cursor.migration_enabled { return; }
+        cursor.migration_enabled = true;
+        cursor.revision += 1;
+        cursor.library = cursor.revision;
+    }
+}
+fn dispatch(library: &IntegrationLibrary, library_id: &str, broker: &IntegrationBroker, method: &str, params: &Value,
     actor: &Value, check: &dyn Fn() -> std::result::Result<(), LibraryError>) -> Result<Value> {
     if method == "prt_get_status" {
         check()?;
-        let status = library.call("status", &json!({}), &local_actor())?;
+        let migration_enabled = library.migration_enabled()?;
         check()?;
-        return Ok(json!({"libraryId":status["libraryId"],"connected":true,"migrationEnabled":status["migrationEnabled"],
+        return Ok(json!({"libraryId":library_id,"connected":true,"migrationEnabled":migration_enabled,
             "reader":"desktop","backgroundWithoutWindows":false}));
     }
     if broker::supports(method) { return Ok(broker.call(method, params, actor)?); }
@@ -97,7 +109,7 @@ pub fn init(data: &Path, papers: &Path) -> Result<()> {
     let status = library.call("status", &json!({}), &local_actor())?;
     let library_id = status["libraryId"].as_str().ok_or(error("LIBRARY_UNAVAILABLE"))?.to_owned();
     let integration_dir = data.join("codex-integration-v1");
-    let changes = Arc::new(Mutex::new(Changes::default()));
+    let changes = Arc::new(Mutex::new(Changes { revision: 0, library: 0, notes: 0, migration_enabled: status["migrationEnabled"] == true }));
     let connections_slot = Arc::new(OnceLock::<std::sync::Weak<IntegrationTransport>>::new());
     let check = {
         let slot = Arc::clone(&connections_slot);
@@ -121,12 +133,18 @@ pub fn init(data: &Path, papers: &Path) -> Result<()> {
     let command = std::env::current_exe().ok().and_then(|path| path.to_str().map(str::to_owned)).ok_or(error("BRIDGE_UNAVAILABLE"))?;
     let connections = IntegrationTransport::start(&library_id, &command, {
         let library = Arc::clone(&library);
+        let library_id = library_id.clone();
         let broker = Arc::clone(&broker);
         let changes = Arc::clone(&changes);
         move |method, params, actor, check| {
             check()?;
-            let result = dispatch(&library, &broker, method, params, actor,
-                &|| check().map_err(|e| LibraryError::new(e.code))).map_err(|e| TransportError::new(e.code))?;
+            let result = dispatch(&library, &library_id, &broker, method, params, actor,
+                &|| check().map_err(|e| LibraryError::new(e.code)));
+            if actor["internal"] == true && actor["paperIds"] == "*"
+                && (matches!(method, "prt_list_notes" | "prt_list_annotations") || note_write(method)) {
+                record_migration(&changes, &library);
+            }
+            let result = result.map_err(|e| TransportError::new(e.code))?;
             record_change(&changes, method, &result);
             check()?;
             Ok(result)
@@ -141,7 +159,7 @@ pub fn init(data: &Path, papers: &Path) -> Result<()> {
 }
 pub fn local_call(method: &str, params: &Value) -> Result<Value> {
     let hub = HUB.get().ok_or(error("INTEGRATION_UNAVAILABLE"))?;
-    let result = dispatch(&hub.library, &hub.broker, method, params, &local_actor(), &|| Ok(()))?;
+    let result = dispatch(&hub.library, &hub.library_id, &hub.broker, method, params, &local_actor(), &|| Ok(()))?;
     record_change(&hub.changes, method, &result);
     Ok(result)
 }
@@ -253,7 +271,9 @@ impl Hub {
         match transport::read_json(&path, 32 * 1024) {
             Ok(value) if value["conversationId"] == id && value["revision"].as_u64().is_some()
                 && matches!(value["provider"].as_str(), Some("local" | "codex"))
-                && value["model"].is_string() && value["paperIds"].is_array() => Ok(value),
+                && value["model"].is_string()
+                && (value["paperIds"] == "*" || Self::scope_papers(&value["paperIds"]).is_ok())
+                && (value.get("scopePaperIds").is_none() || value["paperIds"] == "*" && Self::scope_papers(&value["scopePaperIds"]).is_ok()) => Ok(value),
             Ok(_) => Err(error("STORE_INVALID")),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(json!({"conversationId":id,"provider":"local",
                 "model":"","paperIds":[],"revision":0})),
@@ -279,16 +299,27 @@ impl Hub {
         let provider = body["provider"].as_str().filter(|value| matches!(*value, "local" | "codex")).ok_or(error("INVALID_ARGUMENT"))?;
         let model = body["model"].as_str().unwrap_or_default();
         if !model.is_empty() && !conversation_id(model) { return Err(error("INVALID_ARGUMENT")); }
-        let papers = if provider == "codex" { Self::scope_papers(&body["paperIds"])? }
-            else if body["paperIds"].is_null() || body["paperIds"].as_array().is_some_and(Vec::is_empty) { Vec::new() }
-            else { Self::scope_papers(&body["paperIds"])? };
-        if latest["run"].is_object() && !papers.is_empty() && current["paperIds"] != json!(papers) {
+        let scope = if provider == "codex" && body["paperIds"] == "*" { json!("*") }
+            else if provider == "local" && body["paperIds"].is_null() { json!([]) }
+            else { json!(Self::scope_papers(&body["paperIds"])?) };
+        let has_run = latest["run"].is_object();
+        let promotion = has_run && current["provider"] == "codex" && provider == "codex"
+            && current["paperIds"].is_array() && scope == "*";
+        if promotion && (latest["scope"]["libraryId"] != self.library_id || latest["scope"]["paperIds"] != current["paperIds"]) {
             return Err(error("CONVERSATION_SCOPE_CHANGED"));
         }
-        for paper in &papers { self.library.call("prt_get_paper", &json!({"paperId":paper}), &local_actor())?; }
-        let saved_papers = if papers.is_empty() && latest["run"].is_object() { current["paperIds"].clone() } else { json!(papers) };
-        let next = json!({"conversationId":id,"provider":provider,"model":model,"paperIds":saved_papers,
+        let preserve_local_scope = provider == "local" && scope.as_array().is_some_and(Vec::is_empty) && has_run;
+        if has_run && !promotion && !preserve_local_scope && current["paperIds"] != scope {
+            return Err(error("CONVERSATION_SCOPE_CHANGED"));
+        }
+        if let Some(papers) = scope.as_array() {
+            for paper in papers { self.library.call("prt_get_paper", &json!({"paperId":paper}), &local_actor())?; }
+        }
+        let saved_papers = if preserve_local_scope { current["paperIds"].clone() } else { scope };
+        let mut next = json!({"conversationId":id,"provider":provider,"model":model,"paperIds":saved_papers,
             "revision":revision.checked_add(1).ok_or(error("STORE_INVALID"))?});
+        if promotion { next["scopePaperIds"] = current["paperIds"].clone(); }
+        else if next["paperIds"] == "*" && current["scopePaperIds"].is_array() { next["scopePaperIds"] = current["scopePaperIds"].clone(); }
         std::fs::create_dir_all(&self.conversations).map_err(|_| error("STORE_IO_ERROR"))?;
         transport::atomic_json(&self.conversation_path(id), &next).map_err(|_| error("STORE_IO_ERROR"))?;
         Ok(next)
@@ -321,34 +352,37 @@ impl Hub {
         if latest["deleted"] == true { return Err(error("CONVERSATION_DELETED")); }
         let context = &params["context"];
         if context["libraryId"] != self.library_id { return Err(error("INVALID_SCOPE")); }
-        let papers = Self::scope_papers(&context["paperIds"])?;
-        if settings["paperIds"] != json!(papers) { return Err(error("CONVERSATION_SCOPE_CHANGED")); }
+        let scope = if context["paperIds"] == "*" { json!("*") } else { json!(Self::scope_papers(&context["paperIds"])?) };
+        let prior_scope = &settings["scopePaperIds"];
+        let replay_scope_only = settings["paperIds"] == "*" && prior_scope.is_array() && scope == *prior_scope;
+        if !replay_scope_only && settings["paperIds"] != scope { return Err(error("CONVERSATION_SCOPE_CHANGED")); }
         let mut scoped = params.clone();
-        scoped["context"] = json!({"libraryId":self.library_id,"paperIds":papers,"windowId":context["windowId"]});
+        scoped["context"] = json!({"libraryId":self.library_id,"paperIds":scope,"windowId":context["windowId"]});
+        scoped["allowScopeExpansion"] = json!(scope == "*" && prior_scope.is_array());
+        scoped["replayScopeOnly"] = json!(replay_scope_only);
         if settings["model"].as_str().is_some_and(|model| !model.is_empty()) {
             if !params["model"].is_null() && params["model"] != settings["model"] { return Err(error("PROVIDER_CONFLICT")); }
             scoped["model"] = settings["model"].clone();
         } else {
             scoped.as_object_mut().ok_or(error("INVALID_ARGUMENT"))?.remove("model");
         }
-        if matches!(latest["run"]["status"].as_str(), Some("queued" | "starting" | "running" | "cancelling")) {
+        if replay_scope_only || matches!(latest["run"]["status"].as_str(), Some("queued" | "starting" | "running" | "cancelling")) {
             return Ok(self.runtime.call(method, scoped)?);
         }
-        let scope = json!(papers);
-        if let Some(old) = grants.get(conversation) {
-            if old["paperIds"] != scope { return Err(error("CONVERSATION_SCOPE_CHANGED")); }
-        }
         let mut new_grant = false;
-        let grant = if let Some(existing) = grants.get(conversation).filter(|grant| grant["windowId"] == context["windowId"]
+        let grant = if let Some(existing) = grants.get(conversation).filter(|grant| grant["paperIds"] == scope && grant["windowId"] == context["windowId"]
             && grant["expiresAt"].as_u64().unwrap_or_default() > transport::now() + 60_000) {
             existing.clone()
         } else {
-            for paper in papers { self.library.call("prt_get_paper", &json!({"paperId":paper}), &local_actor())?; }
+            if let Some(papers) = scope.as_array() {
+                for paper in papers { self.library.call("prt_get_paper", &json!({"paperId":paper}), &local_actor())?; }
+            }
             if let Some(old) = grants.remove(conversation) {
                 let _ = self.connections.revoke(&json!({"connectionId":old["connectionId"]}));
             }
             new_grant = true;
-            let mut grant = self.connections.pair_internal(&json!({"conversationId":conversation,"paperIds":scope,"capabilities":TASK_CAPABILITIES,
+            let capabilities = if scope == "*" { CAPABILITIES } else { TASK_CAPABILITIES };
+            let mut grant = self.connections.pair_internal(&json!({"conversationId":conversation,"paperIds":scope,"scopePaperIds":prior_scope,"capabilities":capabilities,
                 "windowId":context["windowId"],"expiresAt":transport::now() + 12 * 60 * 60 * 1000}))?;
             grant["windowId"] = context["windowId"].clone();
             grant

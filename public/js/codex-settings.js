@@ -204,9 +204,9 @@ export function createCodexSettings({ root, getPapers, getConversation, onProvid
     const fields = node('div', null, 'codex-settings-grid');
     const provider = select([['local', t('原有模型接口')], ['codex', 'Codex']], draft.provider, value => {
       draft.provider = value;
+      if (value === 'codex' && conversation.provider !== 'codex') draft.paperIds = '*';
       draft.dirty = true;
       modelField.hidden = !codex();
-      picker.hidden = !codex();
       access.hidden = !codex();
     });
     const defaultLabel = t('默认模型') + (runtimeState?.defaultModel ? ` (${runtimeState.defaultModel})` : '');
@@ -214,12 +214,20 @@ export function createCodexSettings({ root, getPapers, getConversation, onProvid
     if (draft.model && !modelOptions.some(([id]) => id === draft.model)) modelOptions.push([draft.model, draft.model]);
     const model = select(modelOptions, draft.model, value => { draft.model = value; draft.dirty = true; });
     const modelField = field('Codex 模型', model);
-    const picker = paperPicker(draft.paperIds, { hidden: !codex(), disabled: !!conversation.busy, limit: 100, onChange: () => { draft.dirty = true; } });
+    const legacyScope = conversation.provider === 'codex' && conversation.paperIds !== '*';
+    const legacyPaperCount = legacyScope ? conversation.paperIds?.length || 0 : 0;
+    const promote = legacyScope ? button('允许 Codex 使用整个资料库', () => {
+      draft.paperIds = '*';
+      draft.dirty = true;
+      return saveDraft(draft);
+    }, { disabled: busy || stale }) : null;
     const access = node('div', null, 'codex-settings-access');
     access.hidden = !codex();
-    access.append(node('p', t('未选择论文时，仅对话；选择论文后才能读取。')),
-      node('p', t('本会话允许读取所选论文、编辑笔记和批注，并操作当前阅读窗口。')),
+    access.append(node('p', legacyScope ? (legacyPaperCount ? t('当前会话仅可访问已授权的论文。') : t('当前会话尚无论文访问权限。'))
+      : t('Codex 可使用整个资料库。')),
+      node('p', t('整个资料库权限允许 Codex 搜索和阅读论文、查看页图、操作阅读窗口，并使用笔记、批注和书架工具。')),
       node('p', t('Codex 当前配置的提供方会接收按需读取的论文文本或页图。prt 授权仅限制 prt 工具的访问。')));
+    if (promote) access.append(actions(promote));
     modelField.hidden = !codex();
     fields.append(field('对话连接', provider), modelField);
     const task = node('div');
@@ -229,14 +237,15 @@ export function createCodexSettings({ root, getPapers, getConversation, onProvid
     const start = onNewConversation ? button('新建会话', async () => { await onNewConversation(); conversationDraft = null; await refresh(); }) : null;
     updateDraftControls = () => {
       const saving = !!draftSaving;
-      provider.disabled = model.disabled = busy || saving;
-      for (const input of picker.querySelectorAll('input')) input.disabled = busy || saving;
+      provider.disabled = busy || saving || !!conversation.scopeLocked;
+      model.disabled = busy || saving;
       save.disabled = busy || stale || saving;
+      if (promote) promote.disabled = busy || stale || saving;
       if (reload) reload.disabled = saving;
       if (start) start.disabled = saving;
     };
     updateDraftControls();
-    return group('当前会话', stale ? node('p', t('会话设置已在别处修改。本地选择仍保留。')) : null, fields, access, picker, actions(save,
+    return group('当前会话', stale ? node('p', t('会话设置已在别处修改。本地选择仍保留。')) : null, fields, access, actions(save,
       reload, start), task);
   }
 
@@ -245,13 +254,15 @@ export function createCodexSettings({ root, getPapers, getConversation, onProvid
     if (!target?.dirty) return Promise.resolve(false);
     if (draftSaving) return draftSaving;
     const codex = target.provider === 'codex';
+    const paperIds = target.paperIds === '*' ? '*' : [...target.paperIds];
     const next = { conversationId: target.id, expectedRevision: target.revision, provider: target.provider,
-      model: codex ? target.model : '', paperIds: codex ? [...target.paperIds] : [] };
+      model: codex ? target.model : '', paperIds: codex ? paperIds : [] };
     draftSaving = (async () => {
       const current = await getConversation?.();
       if (current?.id !== next.conversationId || target !== conversationDraft) throw new Error(t('当前会话已切换。'));
       if (current.revision !== next.expectedRevision) throw new Error(t('会话设置已在别处修改。本地选择仍保留。'));
       if (current.busy) throw new Error(t('请先停止当前任务'));
+      if (current.scopeLocked && current.provider !== next.provider) throw new Error(t('当前会话已固定对话连接。'));
       await onProviderChange?.(next);
       if (target === conversationDraft) conversationDraft = null;
       message(t('已保存会话设置'));
@@ -457,7 +468,8 @@ export function createCodexSettings({ root, getPapers, getConversation, onProvid
     if (token !== generation) return;
     const [current, lib, connections, pendingPlans, available, history] = results.map(result => result.status === 'fulfilled' ? result.value : null);
     if (current?.id !== conversation?.id || !conversationDraft || !conversationDraft.dirty && current?.revision !== conversationDraft.revision) conversationDraft = current?.id ? {
-      id: current.id, provider: current.provider || 'local', model: current.model || '', paperIds: new Set(current.paperIds || []), revision: current.revision, dirty: false,
+      id: current.id, provider: current.provider || 'local', model: current.model || '',
+      paperIds: current.paperIds === '*' ? '*' : [...(current.paperIds || [])], revision: current.revision, dirty: false,
     } : null;
     conversation = current;
     if (library && lib?.registryRevision !== library.registryRevision) preview = null;

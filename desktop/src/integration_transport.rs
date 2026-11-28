@@ -106,7 +106,7 @@ fn allowed_capability(value: &Value) -> bool {
 }
 
 fn allowed_papers(value: &Value, internal: bool) -> bool {
-    !internal && value == "*" || value.as_array().is_some_and(|ids| {
+    value == "*" || value.as_array().is_some_and(|ids| {
         (internal || !ids.is_empty()) && ids.len() <= 250 && ids.iter().all(|id| id.as_str().is_some_and(|s| valid_id(s, "paper_")))
     })
 }
@@ -204,6 +204,13 @@ impl IntegrationTransport {
                 id.bytes().all(|b| b.is_ascii_alphanumeric() || b"_.:-".contains(&b)))
                 .ok_or_else(|| TransportError::new("invalid_grant"))?)
         } else { None };
+        let prior_scope = if internal && !body["scopePaperIds"].is_null() {
+            let value = &body["scopePaperIds"];
+            if body["paperIds"] != "*" || !value.is_array() || !allowed_papers(value, true) {
+                return Err(TransportError::new("invalid_grant"));
+            }
+            Some(value)
+        } else { None };
         let mut capabilities = vec![json!("read")];
         let window_id = if internal && !body["windowId"].is_null() {
             Some(body["windowId"].as_str().filter(|id| !id.is_empty() && id.len() <= 128 && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-'))
@@ -224,16 +231,18 @@ impl IntegrationTransport {
         let mut grants = self.grants.lock().unwrap();
         if grants.values().filter(|grant| active(&grant.value).is_ok()).count() >= 256 { return Err(TransportError::new("too_many_connections")); }
         let connection_id = format!("conn_{}", random_hex(16)?);
-        let papers = if let Some(items) = body["paperIds"].as_array() {
+        let normalized = |items: &[Value]| {
             let mut items = items.iter().filter_map(Value::as_str).collect::<Vec<_>>();
             items.sort_unstable();
             items.dedup();
             json!(items)
-        } else { json!("*") };
+        };
+        let papers = body["paperIds"].as_array().map(|items| normalized(items)).unwrap_or_else(|| json!("*"));
         let mut value = json!({"libraryId": self.library_id, "connectionId": connection_id, "createdAt": created_at,
             "expiresAt": expires_at, "paperIds": papers, "capabilities": capabilities, "secret": random_hex(32)? });
         if let Some(conversation_id) = conversation_id {
-            let identity = json!([self.library_id, conversation_id, papers]).to_string();
+            let owner = prior_scope.and_then(Value::as_array).map(|items| normalized(items));
+            let identity = json!([self.library_id, conversation_id, owner.as_ref().unwrap_or(&papers)]).to_string();
             value["internal"] = json!(true);
             value["windowId"] = json!(window_id);
             value["scopeId"] = json!(format!("task_{:x}", Sha256::digest(identity.as_bytes())));

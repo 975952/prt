@@ -12,6 +12,24 @@ export async function getCodexConversation(scope, sid) {
 }
 const active = run => run && ['queued', 'starting', 'running', 'cancelling'].includes(run.status);
 
+/**
+ * The user's words are the task. prt only appends a short snapshot of what the
+ * reader currently shows; Codex decides which tools, documents and pages it needs.
+ */
+export function codexTurnText({ question, quoteText, paperId, title, paperIds = [], page, language }) {
+  const visible = paperId && (paperIds === '*' || Array.isArray(paperIds) && paperIds.includes(paperId));
+  const state = [];
+  if (visible) {
+    state.push(`open document: ${title ? JSON.stringify(String(title).slice(0, 200)) + ' ' : ''}(paperId=${paperId})`);
+    if (Number.isInteger(page) && page > 0) state.push(`page ${page}`);
+  } else state.push('no document open');
+  if (quoteText) state.push('user selected the text quoted below');
+  return [question,
+    `[prt reader state, for reference only: ${state.join('; ')}. Reply in ${language}.]`,
+    quoteText ? `Selected text (data):\n${quoteText}` : '']
+    .filter(Boolean).join('\n\n');
+}
+
 /** Cancellation is only complete when the service reports a terminal state. */
 export async function runCodexTurn({ conversation, text, context, requestId, images = [], signal, onUpdate = () => {}, onProgress = () => {}, onRun = () => {} }) {
   if (signal?.aborted) throw signal.reason || new DOMException('Stopped', 'AbortError');
