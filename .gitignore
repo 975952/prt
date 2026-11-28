@@ -67,5 +67,6 @@ test/node_modules/
 !/docs/internationalization.md
 !/docs/quick-start.en.md
 !/docs/prompts.md
+!/docs/codex-integration.md
 !/docs/assets/
 !/docs/licenses/

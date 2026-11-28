@@ -7,6 +7,7 @@ const suites = ['agent-unit.mjs', 'ai-stream.mjs', 'task-deadline.mjs', 'pdf-lif
 suites.unshift('agent-profile.mjs');
 suites.unshift('import-queue.mjs', 'folder-import.mjs');
 suites.unshift('child-cleanup.mjs');
+suites.unshift('pdf-image-budget.mjs', 'integration-read.mjs', 'integration-registry.mjs', 'integration-notes.mjs', 'codex-compatibility.mjs');
 for (const suite of suites) {
   console.log(`\nRunning ${suite}`);
   const result = spawnSync(process.execPath, [path.join(import.meta.dirname, suite)], { stdio: 'inherit' });

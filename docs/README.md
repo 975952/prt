@@ -22,6 +22,7 @@
 | [桌面端说明](../desktop/README.md) | Rust 服务、运行参数与内嵌资源 |
 | [界面语言](internationalization.md) | 翻译资源与语言切换约定 |
 | [提示词参考](prompts.md) | 提示词模块、版本与校验方式 |
+| [Codex 集成开发记录](codex-integration.md) | 双向集成审核、兼容性证据、基础组件及未完成验收项（开发中） |
 | [安全说明](../SECURITY.md) | 漏洞报告渠道和数据边界 |
 | [第三方组件](第三方组件.md) | PDF、公式、字体与桌面依赖的来源和许可证 |
 | [截图说明](assets/README.md) | 首页预览与论文来源 |

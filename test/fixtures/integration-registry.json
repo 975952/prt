@@ -1,0 +1,2644 @@
+[
+  {
+    "name": "initialize stable library identity",
+    "snapshot": null,
+    "command": {
+      "type": "init",
+      "libraryId": "lib_00000000000000000000000000000000"
+    },
+    "expected": {
+      "ok": true,
+      "registry": {
+        "schemaVersion": 1,
+        "libraryId": "lib_00000000000000000000000000000000",
+        "revision": 0,
+        "papers": []
+      },
+      "result": {
+        "changed": true
+      }
+    }
+  },
+  {
+    "name": "do not overwrite initialized registry",
+    "snapshot": {
+      "schemaVersion": 1,
+      "libraryId": "lib_00000000000000000000000000000000",
+      "revision": 1,
+      "papers": [
+        {
+          "paperId": "paper_11111111111111111111111111111111",
+          "path": "A/Paper.pdf",
+          "pathKey": "a/paper.pdf",
+          "legacyDocIds": [
+            "Paper-111111"
+          ],
+          "contentHash": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "documentRevision": "rev_1",
+          "locationRevision": 1,
+          "status": "active"
+        }
+      ]
+    },
+    "command": {
+      "type": "init",
+      "libraryId": "lib_00000000000000000000000000000000"
+    },
+    "expected": {
+      "ok": false,
+      "error": {
+        "code": "ALREADY_INITIALIZED",
+        "message": "ALREADY_INITIALIZED"
+      }
+    }
+  },
+  {
+    "name": "first trusted manifest assigns explicit ID",
+    "snapshot": {
+      "schemaVersion": 1,
+      "libraryId": "lib_00000000000000000000000000000000",
+      "revision": 0,
+      "papers": []
+    },
+    "command": {
+      "type": "reconcile",
+      "expectedRegistryRevision": 0,
+      "complete": true,
+      "entries": [
+        {
+          "path": "A/Paper.pdf",
+          "pathKey": "a/paper.pdf",
+          "legacyDocId": "Paper-111111",
+          "contentHash": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "newPaperId": "paper_11111111111111111111111111111111"
+        }
+      ]
+    },
+    "expected": {
+      "ok": true,
+      "registry": {
+        "schemaVersion": 1,
+        "libraryId": "lib_00000000000000000000000000000000",
+        "revision": 1,
+        "papers": [
+          {
+            "paperId": "paper_11111111111111111111111111111111",
+            "path": "A/Paper.pdf",
+            "pathKey": "a/paper.pdf",
+            "legacyDocIds": [
+              "Paper-111111"
+            ],
+            "contentHash": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "documentRevision": "rev_1",
+            "locationRevision": 1,
+            "status": "active"
+          }
+        ]
+      },
+      "result": {
+        "changed": true,
+        "addedPapers": [
+          "paper_11111111111111111111111111111111"
+        ],
+        "changedPapers": [],
+        "missingPapers": []
+      }
+    }
+  },
+  {
+    "name": "unchanged rescan is a no-op",
+    "snapshot": {
+      "schemaVersion": 1,
+      "libraryId": "lib_00000000000000000000000000000000",
+      "revision": 1,
+      "papers": [
+        {
+          "paperId": "paper_11111111111111111111111111111111",
+          "path": "A/Paper.pdf",
+          "pathKey": "a/paper.pdf",
+          "legacyDocIds": [
+            "Paper-111111"
+          ],
+          "contentHash": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "documentRevision": "rev_1",
+          "locationRevision": 1,
+          "status": "active"
+        }
+      ]
+    },
+    "command": {
+      "type": "reconcile",
+      "expectedRegistryRevision": 1,
+      "complete": true,
+      "entries": [
+        {
+          "path": "A/Paper.pdf",
+          "pathKey": "a/paper.pdf",
+          "legacyDocId": "Paper-111111",
+          "contentHash": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        }
+      ]
+    },
+    "expected": {
+      "ok": true,
+      "registry": {
+        "schemaVersion": 1,
+        "libraryId": "lib_00000000000000000000000000000000",
+        "revision": 1,
+        "papers": [
+          {
+            "paperId": "paper_11111111111111111111111111111111",
+            "path": "A/Paper.pdf",
+            "pathKey": "a/paper.pdf",
+            "legacyDocIds": [
+              "Paper-111111"
+            ],
+            "contentHash": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "documentRevision": "rev_1",
+            "locationRevision": 1,
+            "status": "active"
+          }
+        ]
+      },
+      "result": {
+        "changed": false,
+        "addedPapers": [],
+        "changedPapers": [],
+        "missingPapers": []
+      }
+    }
+  },
+  {
+    "name": "same bytes and name in two folders retain separate identities",
+    "snapshot": {
+      "schemaVersion": 1,
+      "libraryId": "lib_00000000000000000000000000000000",
+      "revision": 1,
+      "papers": [
+        {
+          "paperId": "paper_11111111111111111111111111111111",
+          "path": "A/Paper.pdf",
+          "pathKey": "a/paper.pdf",
+          "legacyDocIds": [
+            "Paper-111111"
+          ],
+          "contentHash": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "documentRevision": "rev_1",
+          "locationRevision": 1,
+          "status": "active"
+        }
+      ]
+    },
+    "command": {
+      "type": "reconcile",
+      "expectedRegistryRevision": 1,
+      "complete": true,
+      "entries": [
+        {
+          "path": "A/Paper.pdf",
+          "pathKey": "a/paper.pdf",
+          "legacyDocId": "Paper-111111",
+          "contentHash": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        },
+        {
+          "path": "B/Paper.pdf",
+          "pathKey": "b/paper.pdf",
+          "legacyDocId": "Paper-111111",
+          "contentHash": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "newPaperId": "paper_22222222222222222222222222222222"
+        }
+      ]
+    },
+    "expected": {
+      "ok": true,
+      "registry": {
+        "schemaVersion": 1,
+        "libraryId": "lib_00000000000000000000000000000000",
+        "revision": 2,
+        "papers": [
+          {
+            "paperId": "paper_11111111111111111111111111111111",
+            "path": "A/Paper.pdf",
+            "pathKey": "a/paper.pdf",
+            "legacyDocIds": [
+              "Paper-111111"
+            ],
+            "contentHash": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "documentRevision": "rev_1",
+            "locationRevision": 1,
+            "status": "active"
+          },
+          {
+            "paperId": "paper_22222222222222222222222222222222",
+            "path": "B/Paper.pdf",
+            "pathKey": "b/paper.pdf",
+            "legacyDocIds": [
+              "Paper-111111"
+            ],
+            "contentHash": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "documentRevision": "rev_1",
+            "locationRevision": 1,
+            "status": "active"
+          }
+        ]
+      },
+      "result": {
+        "changed": true,
+        "addedPapers": [
+          "paper_22222222222222222222222222222222"
+        ],
+        "changedPapers": [],
+        "missingPapers": []
+      }
+    }
+  },
+  {
+    "name": "ambiguous legacy identifier cannot resolve to first match",
+    "snapshot": {
+      "schemaVersion": 1,
+      "libraryId": "lib_00000000000000000000000000000000",
+      "revision": 2,
+      "papers": [
+        {
+          "paperId": "paper_11111111111111111111111111111111",
+          "path": "A/Paper.pdf",
+          "pathKey": "a/paper.pdf",
+          "legacyDocIds": [
+            "Paper-111111"
+          ],
+          "contentHash": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "documentRevision": "rev_1",
+          "locationRevision": 1,
+          "status": "active"
+        },
+        {
+          "paperId": "paper_22222222222222222222222222222222",
+          "path": "B/Paper.pdf",
+          "pathKey": "b/paper.pdf",
+          "legacyDocIds": [
+            "Paper-111111"
+          ],
+          "contentHash": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "documentRevision": "rev_1",
+          "locationRevision": 1,
+          "status": "active"
+        }
+      ]
+    },
+    "command": {
+      "type": "resolve",
+      "legacyDocId": "Paper-111111"
+    },
+    "expected": {
+      "ok": false,
+      "error": {
+        "code": "AMBIGUOUS_LEGACY_ID",
+        "message": "AMBIGUOUS_LEGACY_ID"
+      }
+    }
+  },
+  {
+    "name": "explicit ID exposes legacy ambiguity without guessing ownership",
+    "snapshot": {
+      "schemaVersion": 1,
+      "libraryId": "lib_00000000000000000000000000000000",
+      "revision": 2,
+      "papers": [
+        {
+          "paperId": "paper_11111111111111111111111111111111",
+          "path": "A/Paper.pdf",
+          "pathKey": "a/paper.pdf",
+          "legacyDocIds": [
+            "Paper-111111"
+          ],
+          "contentHash": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "documentRevision": "rev_1",
+          "locationRevision": 1,
+          "status": "active"
+        },
+        {
+          "paperId": "paper_22222222222222222222222222222222",
+          "path": "B/Paper.pdf",
+          "pathKey": "b/paper.pdf",
+          "legacyDocIds": [
+            "Paper-111111"
+          ],
+          "contentHash": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "documentRevision": "rev_1",
+          "locationRevision": 1,
+          "status": "active"
+        }
+      ]
+    },
+    "command": {
+      "type": "resolve",
+      "paperId": "paper_11111111111111111111111111111111"
+    },
+    "expected": {
+      "ok": true,
+      "registry": {
+        "schemaVersion": 1,
+        "libraryId": "lib_00000000000000000000000000000000",
+        "revision": 2,
+        "papers": [
+          {
+            "paperId": "paper_11111111111111111111111111111111",
+            "path": "A/Paper.pdf",
+            "pathKey": "a/paper.pdf",
+            "legacyDocIds": [
+              "Paper-111111"
+            ],
+            "contentHash": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "documentRevision": "rev_1",
+            "locationRevision": 1,
+            "status": "active"
+          },
+          {
+            "paperId": "paper_22222222222222222222222222222222",
+            "path": "B/Paper.pdf",
+            "pathKey": "b/paper.pdf",
+            "legacyDocIds": [
+              "Paper-111111"
+            ],
+            "contentHash": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "documentRevision": "rev_1",
+            "locationRevision": 1,
+            "status": "active"
+          }
+        ]
+      },
+      "result": {
+        "paper": {
+          "paperId": "paper_11111111111111111111111111111111",
+          "path": "A/Paper.pdf",
+          "pathKey": "a/paper.pdf",
+          "legacyDocIds": [
+            "Paper-111111"
+          ],
+          "contentHash": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "documentRevision": "rev_1",
+          "locationRevision": 1,
+          "status": "active"
+        },
+        "legacyAmbiguous": true
+      }
+    }
+  },
+  {
+    "name": "legacy migration never copies ambiguous metadata to both papers",
+    "snapshot": {
+      "schemaVersion": 1,
+      "libraryId": "lib_00000000000000000000000000000000",
+      "revision": 2,
+      "papers": [
+        {
+          "paperId": "paper_11111111111111111111111111111111",
+          "path": "A/Paper.pdf",
+          "pathKey": "a/paper.pdf",
+          "legacyDocIds": [
+            "Paper-111111"
+          ],
+          "contentHash": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "documentRevision": "rev_1",
+          "locationRevision": 1,
+          "status": "active"
+        },
+        {
+          "paperId": "paper_22222222222222222222222222222222",
+          "path": "B/Paper.pdf",
+          "pathKey": "b/paper.pdf",
+          "legacyDocIds": [
+            "Paper-111111"
+          ],
+          "contentHash": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "documentRevision": "rev_1",
+          "locationRevision": 1,
+          "status": "active"
+        }
+      ]
+    },
+    "command": {
+      "type": "migrationPlan",
+      "legacyDocIds": [
+        "Paper-111111",
+        "Unknown-333333"
+      ]
+    },
+    "expected": {
+      "ok": true,
+      "registry": {
+        "schemaVersion": 1,
+        "libraryId": "lib_00000000000000000000000000000000",
+        "revision": 2,
+        "papers": [
+          {
+            "paperId": "paper_11111111111111111111111111111111",
+            "path": "A/Paper.pdf",
+            "pathKey": "a/paper.pdf",
+            "legacyDocIds": [
+              "Paper-111111"
+            ],
+            "contentHash": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "documentRevision": "rev_1",
+            "locationRevision": 1,
+            "status": "active"
+          },
+          {
+            "paperId": "paper_22222222222222222222222222222222",
+            "path": "B/Paper.pdf",
+            "pathKey": "b/paper.pdf",
+            "legacyDocIds": [
+              "Paper-111111"
+            ],
+            "contentHash": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "documentRevision": "rev_1",
+            "locationRevision": 1,
+            "status": "active"
+          }
+        ]
+      },
+      "result": {
+        "entries": [
+          {
+            "legacyDocId": "Paper-111111",
+            "status": "needs_reconciliation",
+            "candidatePaperIds": [
+              "paper_11111111111111111111111111111111",
+              "paper_22222222222222222222222222222222"
+            ]
+          },
+          {
+            "legacyDocId": "Unknown-333333",
+            "status": "unresolved",
+            "candidatePaperIds": []
+          }
+        ],
+        "canEnableLegacyWrites": false
+      }
+    }
+  },
+  {
+    "name": "unique legacy metadata receives a plan only",
+    "snapshot": {
+      "schemaVersion": 1,
+      "libraryId": "lib_00000000000000000000000000000000",
+      "revision": 1,
+      "papers": [
+        {
+          "paperId": "paper_11111111111111111111111111111111",
+          "path": "A/Paper.pdf",
+          "pathKey": "a/paper.pdf",
+          "legacyDocIds": [
+            "Paper-111111"
+          ],
+          "contentHash": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "documentRevision": "rev_1",
+          "locationRevision": 1,
+          "status": "active"
+        }
+      ]
+    },
+    "command": {
+      "type": "migrationPlan",
+      "legacyDocIds": [
+        "Paper-111111"
+      ]
+    },
+    "expected": {
+      "ok": true,
+      "registry": {
+        "schemaVersion": 1,
+        "libraryId": "lib_00000000000000000000000000000000",
+        "revision": 1,
+        "papers": [
+          {
+            "paperId": "paper_11111111111111111111111111111111",
+            "path": "A/Paper.pdf",
+            "pathKey": "a/paper.pdf",
+            "legacyDocIds": [
+              "Paper-111111"
+            ],
+            "contentHash": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "documentRevision": "rev_1",
+            "locationRevision": 1,
+            "status": "active"
+          }
+        ]
+      },
+      "result": {
+        "entries": [
+          {
+            "legacyDocId": "Paper-111111",
+            "status": "mapped",
+            "candidatePaperIds": [
+              "paper_11111111111111111111111111111111"
+            ],
+            "paperId": "paper_11111111111111111111111111111111"
+          }
+        ],
+        "canEnableLegacyWrites": true
+      }
+    }
+  },
+  {
+    "name": "content replacement invalidates old evidence version",
+    "snapshot": {
+      "schemaVersion": 1,
+      "libraryId": "lib_00000000000000000000000000000000",
+      "revision": 1,
+      "papers": [
+        {
+          "paperId": "paper_11111111111111111111111111111111",
+          "path": "A/Paper.pdf",
+          "pathKey": "a/paper.pdf",
+          "legacyDocIds": [
+            "Paper-111111"
+          ],
+          "contentHash": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "documentRevision": "rev_1",
+          "locationRevision": 1,
+          "status": "active"
+        }
+      ]
+    },
+    "command": {
+      "type": "reconcile",
+      "expectedRegistryRevision": 1,
+      "complete": true,
+      "entries": [
+        {
+          "path": "A/Paper.pdf",
+          "pathKey": "a/paper.pdf",
+          "legacyDocId": "Paper-111111",
+          "contentHash": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+        }
+      ]
+    },
+    "expected": {
+      "ok": true,
+      "registry": {
+        "schemaVersion": 1,
+        "libraryId": "lib_00000000000000000000000000000000",
+        "revision": 2,
+        "papers": [
+          {
+            "paperId": "paper_11111111111111111111111111111111",
+            "path": "A/Paper.pdf",
+            "pathKey": "a/paper.pdf",
+            "legacyDocIds": [
+              "Paper-111111"
+            ],
+            "contentHash": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "documentRevision": "rev_2",
+            "locationRevision": 1,
+            "status": "active"
+          }
+        ]
+      },
+      "result": {
+        "changed": true,
+        "addedPapers": [],
+        "changedPapers": [
+          "paper_11111111111111111111111111111111"
+        ],
+        "missingPapers": []
+      }
+    }
+  },
+  {
+    "name": "restoring old bytes still advances content incarnation",
+    "snapshot": {
+      "schemaVersion": 1,
+      "libraryId": "lib_00000000000000000000000000000000",
+      "revision": 2,
+      "papers": [
+        {
+          "paperId": "paper_11111111111111111111111111111111",
+          "path": "A/Paper.pdf",
+          "pathKey": "a/paper.pdf",
+          "legacyDocIds": [
+            "Paper-111111"
+          ],
+          "contentHash": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "documentRevision": "rev_2",
+          "locationRevision": 1,
+          "status": "active"
+        }
+      ]
+    },
+    "command": {
+      "type": "reconcile",
+      "expectedRegistryRevision": 2,
+      "complete": true,
+      "entries": [
+        {
+          "path": "A/Paper.pdf",
+          "pathKey": "a/paper.pdf",
+          "legacyDocId": "Paper-111111",
+          "contentHash": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        }
+      ]
+    },
+    "expected": {
+      "ok": true,
+      "registry": {
+        "schemaVersion": 1,
+        "libraryId": "lib_00000000000000000000000000000000",
+        "revision": 3,
+        "papers": [
+          {
+            "paperId": "paper_11111111111111111111111111111111",
+            "path": "A/Paper.pdf",
+            "pathKey": "a/paper.pdf",
+            "legacyDocIds": [
+              "Paper-111111"
+            ],
+            "contentHash": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "documentRevision": "rev_3",
+            "locationRevision": 1,
+            "status": "active"
+          }
+        ]
+      },
+      "result": {
+        "changed": true,
+        "addedPapers": [],
+        "changedPapers": [
+          "paper_11111111111111111111111111111111"
+        ],
+        "missingPapers": []
+      }
+    }
+  },
+  {
+    "name": "explicit move preserves identity content and old alias",
+    "snapshot": {
+      "schemaVersion": 1,
+      "libraryId": "lib_00000000000000000000000000000000",
+      "revision": 1,
+      "papers": [
+        {
+          "paperId": "paper_11111111111111111111111111111111",
+          "path": "A/Paper.pdf",
+          "pathKey": "a/paper.pdf",
+          "legacyDocIds": [
+            "Paper-111111"
+          ],
+          "contentHash": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "documentRevision": "rev_1",
+          "locationRevision": 1,
+          "status": "active"
+        }
+      ]
+    },
+    "command": {
+      "type": "move",
+      "expectedRegistryRevision": 1,
+      "paperId": "paper_11111111111111111111111111111111",
+      "expectedDocumentRevision": "rev_1",
+      "expectedLocationRevision": 1,
+      "path": "C/Renamed.pdf",
+      "pathKey": "c/renamed.pdf",
+      "legacyDocId": "Renamed-222222"
+    },
+    "expected": {
+      "ok": true,
+      "registry": {
+        "schemaVersion": 1,
+        "libraryId": "lib_00000000000000000000000000000000",
+        "revision": 2,
+        "papers": [
+          {
+            "paperId": "paper_11111111111111111111111111111111",
+            "path": "C/Renamed.pdf",
+            "pathKey": "c/renamed.pdf",
+            "legacyDocIds": [
+              "Paper-111111",
+              "Renamed-222222"
+            ],
+            "contentHash": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "documentRevision": "rev_1",
+            "locationRevision": 2,
+            "status": "active"
+          }
+        ]
+      },
+      "result": {
+        "changed": true,
+        "paper": {
+          "paperId": "paper_11111111111111111111111111111111",
+          "path": "C/Renamed.pdf",
+          "pathKey": "c/renamed.pdf",
+          "legacyDocIds": [
+            "Paper-111111",
+            "Renamed-222222"
+          ],
+          "contentHash": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "documentRevision": "rev_1",
+          "locationRevision": 2,
+          "status": "active"
+        },
+        "legacyAmbiguous": false
+      }
+    }
+  },
+  {
+    "name": "old deep link follows explicitly moved paper",
+    "snapshot": {
+      "schemaVersion": 1,
+      "libraryId": "lib_00000000000000000000000000000000",
+      "revision": 2,
+      "papers": [
+        {
+          "paperId": "paper_11111111111111111111111111111111",
+          "path": "C/Renamed.pdf",
+          "pathKey": "c/renamed.pdf",
+          "legacyDocIds": [
+            "Paper-111111",
+            "Renamed-222222"
+          ],
+          "contentHash": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "documentRevision": "rev_1",
+          "locationRevision": 2,
+          "status": "active"
+        }
+      ]
+    },
+    "command": {
+      "type": "resolve",
+      "legacyDocId": "Paper-111111"
+    },
+    "expected": {
+      "ok": true,
+      "registry": {
+        "schemaVersion": 1,
+        "libraryId": "lib_00000000000000000000000000000000",
+        "revision": 2,
+        "papers": [
+          {
+            "paperId": "paper_11111111111111111111111111111111",
+            "path": "C/Renamed.pdf",
+            "pathKey": "c/renamed.pdf",
+            "legacyDocIds": [
+              "Paper-111111",
+              "Renamed-222222"
+            ],
+            "contentHash": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "documentRevision": "rev_1",
+            "locationRevision": 2,
+            "status": "active"
+          }
+        ]
+      },
+      "result": {
+        "paper": {
+          "paperId": "paper_11111111111111111111111111111111",
+          "path": "C/Renamed.pdf",
+          "pathKey": "c/renamed.pdf",
+          "legacyDocIds": [
+            "Paper-111111",
+            "Renamed-222222"
+          ],
+          "contentHash": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "documentRevision": "rev_1",
+          "locationRevision": 2,
+          "status": "active"
+        },
+        "legacyAmbiguous": false
+      }
+    }
+  },
+  {
+    "name": "stale content version blocks move",
+    "snapshot": {
+      "schemaVersion": 1,
+      "libraryId": "lib_00000000000000000000000000000000",
+      "revision": 1,
+      "papers": [
+        {
+          "paperId": "paper_11111111111111111111111111111111",
+          "path": "A/Paper.pdf",
+          "pathKey": "a/paper.pdf",
+          "legacyDocIds": [
+            "Paper-111111"
+          ],
+          "contentHash": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "documentRevision": "rev_1",
+          "locationRevision": 1,
+          "status": "active"
+        }
+      ]
+    },
+    "command": {
+      "type": "move",
+      "expectedRegistryRevision": 1,
+      "paperId": "paper_11111111111111111111111111111111",
+      "expectedDocumentRevision": "rev_2",
+      "expectedLocationRevision": 1,
+      "path": "C/Renamed.pdf",
+      "pathKey": "c/renamed.pdf",
+      "legacyDocId": "Renamed-222222"
+    },
+    "expected": {
+      "ok": false,
+      "error": {
+        "code": "DOCUMENT_CHANGED",
+        "message": "DOCUMENT_CHANGED"
+      }
+    }
+  },
+  {
+    "name": "stale location version blocks move",
+    "snapshot": {
+      "schemaVersion": 1,
+      "libraryId": "lib_00000000000000000000000000000000",
+      "revision": 1,
+      "papers": [
+        {
+          "paperId": "paper_11111111111111111111111111111111",
+          "path": "A/Paper.pdf",
+          "pathKey": "a/paper.pdf",
+          "legacyDocIds": [
+            "Paper-111111"
+          ],
+          "contentHash": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "documentRevision": "rev_1",
+          "locationRevision": 1,
+          "status": "active"
+        }
+      ]
+    },
+    "command": {
+      "type": "move",
+      "expectedRegistryRevision": 1,
+      "paperId": "paper_11111111111111111111111111111111",
+      "expectedDocumentRevision": "rev_1",
+      "expectedLocationRevision": 2,
+      "path": "C/Renamed.pdf",
+      "pathKey": "c/renamed.pdf",
+      "legacyDocId": "Renamed-222222"
+    },
+    "expected": {
+      "ok": false,
+      "error": {
+        "code": "LOCATION_CONFLICT",
+        "message": "LOCATION_CONFLICT"
+      }
+    }
+  },
+  {
+    "name": "stale registry snapshot blocks move",
+    "snapshot": {
+      "schemaVersion": 1,
+      "libraryId": "lib_00000000000000000000000000000000",
+      "revision": 1,
+      "papers": [
+        {
+          "paperId": "paper_11111111111111111111111111111111",
+          "path": "A/Paper.pdf",
+          "pathKey": "a/paper.pdf",
+          "legacyDocIds": [
+            "Paper-111111"
+          ],
+          "contentHash": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "documentRevision": "rev_1",
+          "locationRevision": 1,
+          "status": "active"
+        }
+      ]
+    },
+    "command": {
+      "type": "move",
+      "expectedRegistryRevision": 0,
+      "paperId": "paper_11111111111111111111111111111111",
+      "expectedDocumentRevision": "rev_1",
+      "expectedLocationRevision": 1,
+      "path": "C/Renamed.pdf",
+      "pathKey": "c/renamed.pdf",
+      "legacyDocId": "Renamed-222222"
+    },
+    "expected": {
+      "ok": false,
+      "error": {
+        "code": "REVISION_CONFLICT",
+        "message": "REVISION_CONFLICT"
+      }
+    }
+  },
+  {
+    "name": "stale registry snapshot blocks scan",
+    "snapshot": {
+      "schemaVersion": 1,
+      "libraryId": "lib_00000000000000000000000000000000",
+      "revision": 1,
+      "papers": [
+        {
+          "paperId": "paper_11111111111111111111111111111111",
+          "path": "A/Paper.pdf",
+          "pathKey": "a/paper.pdf",
+          "legacyDocIds": [
+            "Paper-111111"
+          ],
+          "contentHash": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "documentRevision": "rev_1",
+          "locationRevision": 1,
+          "status": "active"
+        }
+      ]
+    },
+    "command": {
+      "type": "reconcile",
+      "expectedRegistryRevision": 0,
+      "complete": true,
+      "entries": []
+    },
+    "expected": {
+      "ok": false,
+      "error": {
+        "code": "REVISION_CONFLICT",
+        "message": "REVISION_CONFLICT"
+      }
+    }
+  },
+  {
+    "name": "target collision never overwrites another identity",
+    "snapshot": {
+      "schemaVersion": 1,
+      "libraryId": "lib_00000000000000000000000000000000",
+      "revision": 2,
+      "papers": [
+        {
+          "paperId": "paper_11111111111111111111111111111111",
+          "path": "A/Paper.pdf",
+          "pathKey": "a/paper.pdf",
+          "legacyDocIds": [
+            "Paper-111111"
+          ],
+          "contentHash": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "documentRevision": "rev_1",
+          "locationRevision": 1,
+          "status": "active"
+        },
+        {
+          "paperId": "paper_22222222222222222222222222222222",
+          "path": "B/Paper.pdf",
+          "pathKey": "b/paper.pdf",
+          "legacyDocIds": [
+            "Paper-111111"
+          ],
+          "contentHash": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "documentRevision": "rev_1",
+          "locationRevision": 1,
+          "status": "active"
+        }
+      ]
+    },
+    "command": {
+      "type": "move",
+      "expectedRegistryRevision": 2,
+      "paperId": "paper_11111111111111111111111111111111",
+      "expectedDocumentRevision": "rev_1",
+      "expectedLocationRevision": 1,
+      "path": "B/Paper.pdf",
+      "pathKey": "b/paper.pdf",
+      "legacyDocId": "Renamed-222222"
+    },
+    "expected": {
+      "ok": false,
+      "error": {
+        "code": "PATH_CONFLICT",
+        "message": "PATH_CONFLICT"
+      }
+    }
+  },
+  {
+    "name": "partial scan cannot mark unscanned papers missing",
+    "snapshot": {
+      "schemaVersion": 1,
+      "libraryId": "lib_00000000000000000000000000000000",
+      "revision": 1,
+      "papers": [
+        {
+          "paperId": "paper_11111111111111111111111111111111",
+          "path": "A/Paper.pdf",
+          "pathKey": "a/paper.pdf",
+          "legacyDocIds": [
+            "Paper-111111"
+          ],
+          "contentHash": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "documentRevision": "rev_1",
+          "locationRevision": 1,
+          "status": "active"
+        }
+      ]
+    },
+    "command": {
+      "type": "reconcile",
+      "expectedRegistryRevision": 1,
+      "complete": false,
+      "entries": []
+    },
+    "expected": {
+      "ok": false,
+      "error": {
+        "code": "PARTIAL_SCAN",
+        "message": "PARTIAL_SCAN"
+      }
+    }
+  },
+  {
+    "name": "missing paper keeps identity and aliases for reconciliation",
+    "snapshot": {
+      "schemaVersion": 1,
+      "libraryId": "lib_00000000000000000000000000000000",
+      "revision": 1,
+      "papers": [
+        {
+          "paperId": "paper_11111111111111111111111111111111",
+          "path": "A/Paper.pdf",
+          "pathKey": "a/paper.pdf",
+          "legacyDocIds": [
+            "Paper-111111"
+          ],
+          "contentHash": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "documentRevision": "rev_1",
+          "locationRevision": 1,
+          "status": "active"
+        }
+      ]
+    },
+    "command": {
+      "type": "reconcile",
+      "expectedRegistryRevision": 1,
+      "complete": true,
+      "entries": []
+    },
+    "expected": {
+      "ok": true,
+      "registry": {
+        "schemaVersion": 1,
+        "libraryId": "lib_00000000000000000000000000000000",
+        "revision": 2,
+        "papers": [
+          {
+            "paperId": "paper_11111111111111111111111111111111",
+            "path": "A/Paper.pdf",
+            "pathKey": "a/paper.pdf",
+            "legacyDocIds": [
+              "Paper-111111"
+            ],
+            "contentHash": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "documentRevision": "rev_1",
+            "locationRevision": 2,
+            "status": "missing"
+          }
+        ]
+      },
+      "result": {
+        "changed": true,
+        "addedPapers": [],
+        "changedPapers": [],
+        "missingPapers": [
+          "paper_11111111111111111111111111111111"
+        ]
+      }
+    }
+  },
+  {
+    "name": "missing source cannot be resolved as an active PDF",
+    "snapshot": {
+      "schemaVersion": 1,
+      "libraryId": "lib_00000000000000000000000000000000",
+      "revision": 2,
+      "papers": [
+        {
+          "paperId": "paper_11111111111111111111111111111111",
+          "path": "A/Paper.pdf",
+          "pathKey": "a/paper.pdf",
+          "legacyDocIds": [
+            "Paper-111111"
+          ],
+          "contentHash": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "documentRevision": "rev_1",
+          "locationRevision": 2,
+          "status": "missing"
+        }
+      ]
+    },
+    "command": {
+      "type": "resolve",
+      "paperId": "paper_11111111111111111111111111111111"
+    },
+    "expected": {
+      "ok": false,
+      "error": {
+        "code": "NEEDS_RECONCILIATION",
+        "message": "NEEDS_RECONCILIATION"
+      }
+    }
+  },
+  {
+    "name": "unknown external rename never inherits old ID by hash",
+    "snapshot": {
+      "schemaVersion": 1,
+      "libraryId": "lib_00000000000000000000000000000000",
+      "revision": 1,
+      "papers": [
+        {
+          "paperId": "paper_11111111111111111111111111111111",
+          "path": "A/Paper.pdf",
+          "pathKey": "a/paper.pdf",
+          "legacyDocIds": [
+            "Paper-111111"
+          ],
+          "contentHash": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "documentRevision": "rev_1",
+          "locationRevision": 1,
+          "status": "active"
+        }
+      ]
+    },
+    "command": {
+      "type": "reconcile",
+      "expectedRegistryRevision": 1,
+      "complete": true,
+      "entries": [
+        {
+          "path": "C/Renamed.pdf",
+          "pathKey": "c/renamed.pdf",
+          "legacyDocId": "Renamed-222222",
+          "contentHash": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "newPaperId": "paper_22222222222222222222222222222222"
+        }
+      ]
+    },
+    "expected": {
+      "ok": true,
+      "registry": {
+        "schemaVersion": 1,
+        "libraryId": "lib_00000000000000000000000000000000",
+        "revision": 2,
+        "papers": [
+          {
+            "paperId": "paper_11111111111111111111111111111111",
+            "path": "A/Paper.pdf",
+            "pathKey": "a/paper.pdf",
+            "legacyDocIds": [
+              "Paper-111111"
+            ],
+            "contentHash": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "documentRevision": "rev_1",
+            "locationRevision": 2,
+            "status": "missing"
+          },
+          {
+            "paperId": "paper_22222222222222222222222222222222",
+            "path": "C/Renamed.pdf",
+            "pathKey": "c/renamed.pdf",
+            "legacyDocIds": [
+              "Renamed-222222"
+            ],
+            "contentHash": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "documentRevision": "rev_1",
+            "locationRevision": 1,
+            "status": "active"
+          }
+        ]
+      },
+      "result": {
+        "changed": true,
+        "addedPapers": [
+          "paper_22222222222222222222222222222222"
+        ],
+        "changedPapers": [],
+        "missingPapers": [
+          "paper_11111111111111111111111111111111"
+        ]
+      }
+    }
+  },
+  {
+    "name": "reappearing path does not silently revive old associations",
+    "snapshot": {
+      "schemaVersion": 1,
+      "libraryId": "lib_00000000000000000000000000000000",
+      "revision": 2,
+      "papers": [
+        {
+          "paperId": "paper_11111111111111111111111111111111",
+          "path": "A/Paper.pdf",
+          "pathKey": "a/paper.pdf",
+          "legacyDocIds": [
+            "Paper-111111"
+          ],
+          "contentHash": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "documentRevision": "rev_1",
+          "locationRevision": 2,
+          "status": "missing"
+        }
+      ]
+    },
+    "command": {
+      "type": "reconcile",
+      "expectedRegistryRevision": 2,
+      "complete": true,
+      "entries": [
+        {
+          "path": "A/Paper.pdf",
+          "pathKey": "a/paper.pdf",
+          "legacyDocId": "Paper-111111",
+          "contentHash": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        }
+      ]
+    },
+    "expected": {
+      "ok": true,
+      "registry": {
+        "schemaVersion": 1,
+        "libraryId": "lib_00000000000000000000000000000000",
+        "revision": 3,
+        "papers": [
+          {
+            "paperId": "paper_11111111111111111111111111111111",
+            "path": "A/Paper.pdf",
+            "pathKey": "a/paper.pdf",
+            "legacyDocIds": [
+              "Paper-111111"
+            ],
+            "contentHash": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "documentRevision": "rev_1",
+            "locationRevision": 3,
+            "status": "needs_reconciliation"
+          }
+        ]
+      },
+      "result": {
+        "changed": true,
+        "addedPapers": [],
+        "changedPapers": [
+          "paper_11111111111111111111111111111111"
+        ],
+        "missingPapers": []
+      }
+    }
+  },
+  {
+    "name": "missing identity still participates in legacy collision check",
+    "snapshot": {
+      "schemaVersion": 1,
+      "libraryId": "lib_00000000000000000000000000000000",
+      "revision": 3,
+      "papers": [
+        {
+          "paperId": "paper_11111111111111111111111111111111",
+          "path": "A/Paper.pdf",
+          "pathKey": "a/paper.pdf",
+          "legacyDocIds": [
+            "Paper-111111"
+          ],
+          "contentHash": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "documentRevision": "rev_1",
+          "locationRevision": 2,
+          "status": "missing"
+        },
+        {
+          "paperId": "paper_22222222222222222222222222222222",
+          "path": "B/Paper.pdf",
+          "pathKey": "b/paper.pdf",
+          "legacyDocIds": [
+            "Paper-111111"
+          ],
+          "contentHash": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "documentRevision": "rev_1",
+          "locationRevision": 1,
+          "status": "active"
+        }
+      ]
+    },
+    "command": {
+      "type": "resolve",
+      "legacyDocId": "Paper-111111"
+    },
+    "expected": {
+      "ok": false,
+      "error": {
+        "code": "AMBIGUOUS_LEGACY_ID",
+        "message": "AMBIGUOUS_LEGACY_ID"
+      }
+    }
+  },
+  {
+    "name": "caller cannot replace known paper identity",
+    "snapshot": {
+      "schemaVersion": 1,
+      "libraryId": "lib_00000000000000000000000000000000",
+      "revision": 1,
+      "papers": [
+        {
+          "paperId": "paper_11111111111111111111111111111111",
+          "path": "A/Paper.pdf",
+          "pathKey": "a/paper.pdf",
+          "legacyDocIds": [
+            "Paper-111111"
+          ],
+          "contentHash": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "documentRevision": "rev_1",
+          "locationRevision": 1,
+          "status": "active"
+        }
+      ]
+    },
+    "command": {
+      "type": "reconcile",
+      "expectedRegistryRevision": 1,
+      "complete": true,
+      "entries": [
+        {
+          "path": "A/Paper.pdf",
+          "pathKey": "a/paper.pdf",
+          "legacyDocId": "Paper-111111",
+          "contentHash": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "newPaperId": "paper_22222222222222222222222222222222"
+        }
+      ]
+    },
+    "expected": {
+      "ok": false,
+      "error": {
+        "code": "IDENTITY_CONFLICT",
+        "message": "IDENTITY_CONFLICT"
+      }
+    }
+  },
+  {
+    "name": "new identity cannot reuse a missing ID",
+    "snapshot": {
+      "schemaVersion": 1,
+      "libraryId": "lib_00000000000000000000000000000000",
+      "revision": 2,
+      "papers": [
+        {
+          "paperId": "paper_11111111111111111111111111111111",
+          "path": "A/Paper.pdf",
+          "pathKey": "a/paper.pdf",
+          "legacyDocIds": [
+            "Paper-111111"
+          ],
+          "contentHash": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "documentRevision": "rev_1",
+          "locationRevision": 2,
+          "status": "missing"
+        }
+      ]
+    },
+    "command": {
+      "type": "reconcile",
+      "expectedRegistryRevision": 2,
+      "complete": true,
+      "entries": [
+        {
+          "path": "B/Paper.pdf",
+          "pathKey": "b/paper.pdf",
+          "legacyDocId": "Paper-111111",
+          "contentHash": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "newPaperId": "paper_11111111111111111111111111111111"
+        }
+      ]
+    },
+    "expected": {
+      "ok": false,
+      "error": {
+        "code": "IDENTITY_CONFLICT",
+        "message": "IDENTITY_CONFLICT"
+      }
+    }
+  },
+  {
+    "name": "scanner must explicitly allocate an ID for a new path",
+    "snapshot": {
+      "schemaVersion": 1,
+      "libraryId": "lib_00000000000000000000000000000000",
+      "revision": 0,
+      "papers": []
+    },
+    "command": {
+      "type": "reconcile",
+      "expectedRegistryRevision": 0,
+      "complete": true,
+      "entries": [
+        {
+          "path": "A/Paper.pdf",
+          "pathKey": "a/paper.pdf",
+          "legacyDocId": "Paper-111111",
+          "contentHash": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        }
+      ]
+    },
+    "expected": {
+      "ok": false,
+      "error": {
+        "code": "INVALID_ARGUMENT",
+        "message": "INVALID_ARGUMENT"
+      }
+    }
+  },
+  {
+    "name": "duplicate canonical paths reject entire manifest",
+    "snapshot": {
+      "schemaVersion": 1,
+      "libraryId": "lib_00000000000000000000000000000000",
+      "revision": 0,
+      "papers": []
+    },
+    "command": {
+      "type": "reconcile",
+      "expectedRegistryRevision": 0,
+      "complete": true,
+      "entries": [
+        {
+          "path": "A/Paper.pdf",
+          "pathKey": "a/paper.pdf",
+          "legacyDocId": "Paper-111111",
+          "contentHash": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "newPaperId": "paper_11111111111111111111111111111111"
+        },
+        {
+          "path": "a/PAPER.pdf",
+          "pathKey": "a/paper.pdf",
+          "legacyDocId": "Paper-111111",
+          "contentHash": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "newPaperId": "paper_22222222222222222222222222222222"
+        }
+      ]
+    },
+    "expected": {
+      "ok": false,
+      "error": {
+        "code": "DUPLICATE_PATH",
+        "message": "DUPLICATE_PATH"
+      }
+    }
+  },
+  {
+    "name": "syntactic traversal rejected before future scanner integration",
+    "snapshot": {
+      "schemaVersion": 1,
+      "libraryId": "lib_00000000000000000000000000000000",
+      "revision": 1,
+      "papers": [
+        {
+          "paperId": "paper_11111111111111111111111111111111",
+          "path": "A/Paper.pdf",
+          "pathKey": "a/paper.pdf",
+          "legacyDocIds": [
+            "Paper-111111"
+          ],
+          "contentHash": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "documentRevision": "rev_1",
+          "locationRevision": 1,
+          "status": "active"
+        }
+      ]
+    },
+    "command": {
+      "type": "move",
+      "expectedRegistryRevision": 1,
+      "paperId": "paper_11111111111111111111111111111111",
+      "expectedDocumentRevision": "rev_1",
+      "expectedLocationRevision": 1,
+      "path": "../outside.pdf",
+      "pathKey": "c/renamed.pdf",
+      "legacyDocId": "Renamed-222222"
+    },
+    "expected": {
+      "ok": false,
+      "error": {
+        "code": "INVALID_ARGUMENT",
+        "message": "INVALID_ARGUMENT"
+      }
+    }
+  },
+  {
+    "name": "alternate data stream rejected",
+    "snapshot": {
+      "schemaVersion": 1,
+      "libraryId": "lib_00000000000000000000000000000000",
+      "revision": 1,
+      "papers": [
+        {
+          "paperId": "paper_11111111111111111111111111111111",
+          "path": "A/Paper.pdf",
+          "pathKey": "a/paper.pdf",
+          "legacyDocIds": [
+            "Paper-111111"
+          ],
+          "contentHash": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "documentRevision": "rev_1",
+          "locationRevision": 1,
+          "status": "active"
+        }
+      ]
+    },
+    "command": {
+      "type": "move",
+      "expectedRegistryRevision": 1,
+      "paperId": "paper_11111111111111111111111111111111",
+      "expectedDocumentRevision": "rev_1",
+      "expectedLocationRevision": 1,
+      "path": "C/Paper.pdf:stream",
+      "pathKey": "c/renamed.pdf",
+      "legacyDocId": "Renamed-222222"
+    },
+    "expected": {
+      "ok": false,
+      "error": {
+        "code": "INVALID_ARGUMENT",
+        "message": "INVALID_ARGUMENT"
+      }
+    }
+  },
+  {
+    "name": "revision exhaustion cannot wrap into a valid old snapshot",
+    "snapshot": {
+      "schemaVersion": 1,
+      "libraryId": "lib_00000000000000000000000000000000",
+      "revision": 9007199254740991,
+      "papers": [
+        {
+          "paperId": "paper_11111111111111111111111111111111",
+          "path": "A/Paper.pdf",
+          "pathKey": "a/paper.pdf",
+          "legacyDocIds": [
+            "Paper-111111"
+          ],
+          "contentHash": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "documentRevision": "rev_1",
+          "locationRevision": 1,
+          "status": "active"
+        }
+      ]
+    },
+    "command": {
+      "type": "move",
+      "expectedRegistryRevision": 9007199254740991,
+      "paperId": "paper_11111111111111111111111111111111",
+      "expectedDocumentRevision": "rev_1",
+      "expectedLocationRevision": 1,
+      "path": "C/Renamed.pdf",
+      "pathKey": "c/renamed.pdf",
+      "legacyDocId": "Renamed-222222"
+    },
+    "expected": {
+      "ok": false,
+      "error": {
+        "code": "REVISION_EXHAUSTED",
+        "message": "REVISION_EXHAUSTED"
+      }
+    }
+  },
+  {
+    "name": "legacy filename is not a new paper ID",
+    "snapshot": {
+      "schemaVersion": 1,
+      "libraryId": "lib_00000000000000000000000000000000",
+      "revision": 1,
+      "papers": [
+        {
+          "paperId": "paper_11111111111111111111111111111111",
+          "path": "A/Paper.pdf",
+          "pathKey": "a/paper.pdf",
+          "legacyDocIds": [
+            "Paper-111111"
+          ],
+          "contentHash": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "documentRevision": "rev_1",
+          "locationRevision": 1,
+          "status": "active"
+        }
+      ]
+    },
+    "command": {
+      "type": "resolve",
+      "paperId": "Paper-111111"
+    },
+    "expected": {
+      "ok": false,
+      "error": {
+        "code": "INVALID_ARGUMENT",
+        "message": "INVALID_ARGUMENT"
+      }
+    }
+  },
+  {
+    "name": "unknown explicit paper ID is not guessed from content",
+    "snapshot": {
+      "schemaVersion": 1,
+      "libraryId": "lib_00000000000000000000000000000000",
+      "revision": 1,
+      "papers": [
+        {
+          "paperId": "paper_11111111111111111111111111111111",
+          "path": "A/Paper.pdf",
+          "pathKey": "a/paper.pdf",
+          "legacyDocIds": [
+            "Paper-111111"
+          ],
+          "contentHash": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "documentRevision": "rev_1",
+          "locationRevision": 1,
+          "status": "active"
+        }
+      ]
+    },
+    "command": {
+      "type": "resolve",
+      "paperId": "paper_33333333333333333333333333333333"
+    },
+    "expected": {
+      "ok": false,
+      "error": {
+        "code": "PAPER_NOT_FOUND",
+        "message": "PAPER_NOT_FOUND"
+      }
+    }
+  },
+  {
+    "name": "unknown command properties fail closed",
+    "snapshot": {
+      "schemaVersion": 1,
+      "libraryId": "lib_00000000000000000000000000000000",
+      "revision": 1,
+      "papers": [
+        {
+          "paperId": "paper_11111111111111111111111111111111",
+          "path": "A/Paper.pdf",
+          "pathKey": "a/paper.pdf",
+          "legacyDocIds": [
+            "Paper-111111"
+          ],
+          "contentHash": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "documentRevision": "rev_1",
+          "locationRevision": 1,
+          "status": "active"
+        }
+      ]
+    },
+    "command": {
+      "type": "resolve",
+      "paperId": "paper_11111111111111111111111111111111",
+      "approved": true
+    },
+    "expected": {
+      "ok": false,
+      "error": {
+        "code": "INVALID_ARGUMENT",
+        "message": "INVALID_ARGUMENT"
+      }
+    }
+  },
+  {
+    "name": "identifier cannot hide trailing line breaks",
+    "snapshot": {
+      "schemaVersion": 1,
+      "libraryId": "lib_00000000000000000000000000000000",
+      "revision": 1,
+      "papers": [
+        {
+          "paperId": "paper_11111111111111111111111111111111",
+          "path": "A/Paper.pdf",
+          "pathKey": "a/paper.pdf",
+          "legacyDocIds": [
+            "Paper-111111"
+          ],
+          "contentHash": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "documentRevision": "rev_1",
+          "locationRevision": 1,
+          "status": "active"
+        }
+      ]
+    },
+    "command": {
+      "type": "resolve",
+      "paperId": "paper_11111111111111111111111111111111\n"
+    },
+    "expected": {
+      "ok": false,
+      "error": {
+        "code": "INVALID_ARGUMENT",
+        "message": "INVALID_ARGUMENT"
+      }
+    }
+  },
+  {
+    "name": "library identifier cannot hide trailing line breaks",
+    "snapshot": null,
+    "command": {
+      "type": "init",
+      "libraryId": "lib_00000000000000000000000000000000\n"
+    },
+    "expected": {
+      "ok": false,
+      "error": {
+        "code": "INVALID_ARGUMENT",
+        "message": "INVALID_ARGUMENT"
+      }
+    }
+  },
+  {
+    "name": "revision cannot hide trailing line breaks",
+    "snapshot": {
+      "schemaVersion": 1,
+      "libraryId": "lib_00000000000000000000000000000000",
+      "revision": 1,
+      "papers": [
+        {
+          "paperId": "paper_11111111111111111111111111111111",
+          "path": "A/Paper.pdf",
+          "pathKey": "a/paper.pdf",
+          "legacyDocIds": [
+            "Paper-111111"
+          ],
+          "contentHash": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "documentRevision": "rev_1",
+          "locationRevision": 1,
+          "status": "active"
+        }
+      ]
+    },
+    "command": {
+      "type": "move",
+      "expectedRegistryRevision": 1,
+      "paperId": "paper_11111111111111111111111111111111",
+      "expectedDocumentRevision": "rev_1\n",
+      "expectedLocationRevision": 1,
+      "path": "C/Renamed.pdf",
+      "pathKey": "c/renamed.pdf",
+      "legacyDocId": "Renamed-222222"
+    },
+    "expected": {
+      "ok": false,
+      "error": {
+        "code": "INVALID_ARGUMENT",
+        "message": "INVALID_ARGUMENT"
+      }
+    }
+  },
+  {
+    "name": "Unicode paths and aliases have the same UTF8 byte boundary",
+    "snapshot": {
+      "schemaVersion": 1,
+      "libraryId": "lib_00000000000000000000000000000000",
+      "revision": 0,
+      "papers": []
+    },
+    "command": {
+      "type": "reconcile",
+      "expectedRegistryRevision": 0,
+      "complete": true,
+      "entries": [
+        {
+          "path": "论文/模型.pdf",
+          "pathKey": "论文/模型.pdf",
+          "legacyDocId": "模型-123456",
+          "contentHash": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "newPaperId": "paper_11111111111111111111111111111111"
+        }
+      ]
+    },
+    "expected": {
+      "ok": true,
+      "registry": {
+        "schemaVersion": 1,
+        "libraryId": "lib_00000000000000000000000000000000",
+        "revision": 1,
+        "papers": [
+          {
+            "paperId": "paper_11111111111111111111111111111111",
+            "path": "论文/模型.pdf",
+            "pathKey": "论文/模型.pdf",
+            "legacyDocIds": [
+              "模型-123456"
+            ],
+            "contentHash": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "documentRevision": "rev_1",
+            "locationRevision": 1,
+            "status": "active"
+          }
+        ]
+      },
+      "result": {
+        "changed": true,
+        "addedPapers": [
+          "paper_11111111111111111111111111111111"
+        ],
+        "changedPapers": [],
+        "missingPapers": []
+      }
+    }
+  },
+  {
+    "name": "well-formed emoji paths and aliases survive both runtimes",
+    "snapshot": {
+      "schemaVersion": 1,
+      "libraryId": "lib_00000000000000000000000000000000",
+      "revision": 0,
+      "papers": []
+    },
+    "command": {
+      "type": "reconcile",
+      "expectedRegistryRevision": 0,
+      "complete": true,
+      "entries": [
+        {
+          "path": "论文🙂/模型📄.pdf",
+          "pathKey": "论文🙂/模型📄.pdf",
+          "legacyDocId": "模型🙂-123456",
+          "contentHash": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "newPaperId": "paper_11111111111111111111111111111111"
+        }
+      ]
+    },
+    "expected": {
+      "ok": true,
+      "registry": {
+        "schemaVersion": 1,
+        "libraryId": "lib_00000000000000000000000000000000",
+        "revision": 1,
+        "papers": [
+          {
+            "paperId": "paper_11111111111111111111111111111111",
+            "path": "论文🙂/模型📄.pdf",
+            "pathKey": "论文🙂/模型📄.pdf",
+            "legacyDocIds": [
+              "模型🙂-123456"
+            ],
+            "contentHash": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "documentRevision": "rev_1",
+            "locationRevision": 1,
+            "status": "active"
+          }
+        ]
+      },
+      "result": {
+        "changed": true,
+        "addedPapers": [
+          "paper_11111111111111111111111111111111"
+        ],
+        "changedPapers": [],
+        "missingPapers": []
+      }
+    }
+  },
+  {
+    "name": "registry rejects duplicate stored identities",
+    "snapshot": {
+      "schemaVersion": 1,
+      "libraryId": "lib_00000000000000000000000000000000",
+      "revision": 1,
+      "papers": [
+        {
+          "paperId": "paper_11111111111111111111111111111111",
+          "path": "A/Paper.pdf",
+          "pathKey": "a/paper.pdf",
+          "legacyDocIds": [
+            "Paper-111111"
+          ],
+          "contentHash": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "documentRevision": "rev_1",
+          "locationRevision": 1,
+          "status": "active"
+        },
+        {
+          "paperId": "paper_11111111111111111111111111111111",
+          "path": "B/Paper.pdf",
+          "pathKey": "b/paper.pdf",
+          "legacyDocIds": [
+            "Paper-111111"
+          ],
+          "contentHash": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "documentRevision": "rev_1",
+          "locationRevision": 1,
+          "status": "active"
+        }
+      ]
+    },
+    "command": {
+      "type": "resolve",
+      "paperId": "paper_11111111111111111111111111111111"
+    },
+    "expected": {
+      "ok": false,
+      "error": {
+        "code": "INVALID_ARGUMENT",
+        "message": "INVALID_ARGUMENT"
+      }
+    }
+  },
+  {
+    "name": "missing papers cannot produce an executable legacy migration",
+    "snapshot": {
+      "schemaVersion": 1,
+      "libraryId": "lib_00000000000000000000000000000000",
+      "revision": 2,
+      "papers": [
+        {
+          "paperId": "paper_11111111111111111111111111111111",
+          "path": "A/Paper.pdf",
+          "pathKey": "a/paper.pdf",
+          "legacyDocIds": [
+            "Paper-111111"
+          ],
+          "contentHash": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "documentRevision": "rev_1",
+          "locationRevision": 2,
+          "status": "missing"
+        }
+      ]
+    },
+    "command": {
+      "type": "migrationPlan",
+      "legacyDocIds": [
+        "Paper-111111"
+      ]
+    },
+    "expected": {
+      "ok": true,
+      "registry": {
+        "schemaVersion": 1,
+        "libraryId": "lib_00000000000000000000000000000000",
+        "revision": 2,
+        "papers": [
+          {
+            "paperId": "paper_11111111111111111111111111111111",
+            "path": "A/Paper.pdf",
+            "pathKey": "a/paper.pdf",
+            "legacyDocIds": [
+              "Paper-111111"
+            ],
+            "contentHash": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "documentRevision": "rev_1",
+            "locationRevision": 2,
+            "status": "missing"
+          }
+        ]
+      },
+      "result": {
+        "entries": [
+          {
+            "legacyDocId": "Paper-111111",
+            "status": "needs_reconciliation",
+            "candidatePaperIds": [
+              "paper_11111111111111111111111111111111"
+            ]
+          }
+        ],
+        "canEnableLegacyWrites": false
+      }
+    }
+  },
+  {
+    "name": "paperId rejects trailing LF",
+    "snapshot": {
+      "schemaVersion": 1,
+      "libraryId": "lib_00000000000000000000000000000000",
+      "revision": 1,
+      "papers": [
+        {
+          "paperId": "paper_11111111111111111111111111111111",
+          "path": "A/Paper.pdf",
+          "pathKey": "a/paper.pdf",
+          "legacyDocIds": [
+            "Paper-111111"
+          ],
+          "contentHash": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "documentRevision": "rev_1",
+          "locationRevision": 1,
+          "status": "active"
+        }
+      ]
+    },
+    "command": {
+      "type": "resolve",
+      "paperId": "paper_11111111111111111111111111111111\n"
+    },
+    "expected": {
+      "ok": false,
+      "error": {
+        "code": "INVALID_ARGUMENT",
+        "message": "INVALID_ARGUMENT"
+      }
+    }
+  },
+  {
+    "name": "libraryId rejects trailing LF",
+    "snapshot": null,
+    "command": {
+      "type": "init",
+      "libraryId": "lib_00000000000000000000000000000000\n"
+    },
+    "expected": {
+      "ok": false,
+      "error": {
+        "code": "INVALID_ARGUMENT",
+        "message": "INVALID_ARGUMENT"
+      }
+    }
+  },
+  {
+    "name": "documentRevision rejects trailing LF",
+    "snapshot": {
+      "schemaVersion": 1,
+      "libraryId": "lib_00000000000000000000000000000000",
+      "revision": 1,
+      "papers": [
+        {
+          "paperId": "paper_11111111111111111111111111111111",
+          "path": "A/Paper.pdf",
+          "pathKey": "a/paper.pdf",
+          "legacyDocIds": [
+            "Paper-111111"
+          ],
+          "contentHash": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "documentRevision": "rev_1",
+          "locationRevision": 1,
+          "status": "active"
+        }
+      ]
+    },
+    "command": {
+      "type": "move",
+      "expectedRegistryRevision": 1,
+      "paperId": "paper_11111111111111111111111111111111",
+      "expectedDocumentRevision": "rev_1\n",
+      "expectedLocationRevision": 1,
+      "path": "C/Renamed.pdf",
+      "pathKey": "c/renamed.pdf",
+      "legacyDocId": "Renamed-222222"
+    },
+    "expected": {
+      "ok": false,
+      "error": {
+        "code": "INVALID_ARGUMENT",
+        "message": "INVALID_ARGUMENT"
+      }
+    }
+  },
+  {
+    "name": "contentHash rejects trailing LF",
+    "snapshot": {
+      "schemaVersion": 1,
+      "libraryId": "lib_00000000000000000000000000000000",
+      "revision": 1,
+      "papers": [
+        {
+          "paperId": "paper_11111111111111111111111111111111",
+          "path": "A/Paper.pdf",
+          "pathKey": "a/paper.pdf",
+          "legacyDocIds": [
+            "Paper-111111"
+          ],
+          "contentHash": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "documentRevision": "rev_1",
+          "locationRevision": 1,
+          "status": "active"
+        }
+      ]
+    },
+    "command": {
+      "type": "reconcile",
+      "expectedRegistryRevision": 1,
+      "complete": true,
+      "entries": [
+        {
+          "path": "A/Paper.pdf",
+          "pathKey": "a/paper.pdf",
+          "legacyDocId": "Paper-111111",
+          "contentHash": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n"
+        }
+      ]
+    },
+    "expected": {
+      "ok": false,
+      "error": {
+        "code": "INVALID_ARGUMENT",
+        "message": "INVALID_ARGUMENT"
+      }
+    }
+  },
+  {
+    "name": "paperId rejects trailing CR",
+    "snapshot": {
+      "schemaVersion": 1,
+      "libraryId": "lib_00000000000000000000000000000000",
+      "revision": 1,
+      "papers": [
+        {
+          "paperId": "paper_11111111111111111111111111111111",
+          "path": "A/Paper.pdf",
+          "pathKey": "a/paper.pdf",
+          "legacyDocIds": [
+            "Paper-111111"
+          ],
+          "contentHash": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "documentRevision": "rev_1",
+          "locationRevision": 1,
+          "status": "active"
+        }
+      ]
+    },
+    "command": {
+      "type": "resolve",
+      "paperId": "paper_11111111111111111111111111111111\r"
+    },
+    "expected": {
+      "ok": false,
+      "error": {
+        "code": "INVALID_ARGUMENT",
+        "message": "INVALID_ARGUMENT"
+      }
+    }
+  },
+  {
+    "name": "libraryId rejects trailing CR",
+    "snapshot": null,
+    "command": {
+      "type": "init",
+      "libraryId": "lib_00000000000000000000000000000000\r"
+    },
+    "expected": {
+      "ok": false,
+      "error": {
+        "code": "INVALID_ARGUMENT",
+        "message": "INVALID_ARGUMENT"
+      }
+    }
+  },
+  {
+    "name": "documentRevision rejects trailing CR",
+    "snapshot": {
+      "schemaVersion": 1,
+      "libraryId": "lib_00000000000000000000000000000000",
+      "revision": 1,
+      "papers": [
+        {
+          "paperId": "paper_11111111111111111111111111111111",
+          "path": "A/Paper.pdf",
+          "pathKey": "a/paper.pdf",
+          "legacyDocIds": [
+            "Paper-111111"
+          ],
+          "contentHash": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "documentRevision": "rev_1",
+          "locationRevision": 1,
+          "status": "active"
+        }
+      ]
+    },
+    "command": {
+      "type": "move",
+      "expectedRegistryRevision": 1,
+      "paperId": "paper_11111111111111111111111111111111",
+      "expectedDocumentRevision": "rev_1\r",
+      "expectedLocationRevision": 1,
+      "path": "C/Renamed.pdf",
+      "pathKey": "c/renamed.pdf",
+      "legacyDocId": "Renamed-222222"
+    },
+    "expected": {
+      "ok": false,
+      "error": {
+        "code": "INVALID_ARGUMENT",
+        "message": "INVALID_ARGUMENT"
+      }
+    }
+  },
+  {
+    "name": "contentHash rejects trailing CR",
+    "snapshot": {
+      "schemaVersion": 1,
+      "libraryId": "lib_00000000000000000000000000000000",
+      "revision": 1,
+      "papers": [
+        {
+          "paperId": "paper_11111111111111111111111111111111",
+          "path": "A/Paper.pdf",
+          "pathKey": "a/paper.pdf",
+          "legacyDocIds": [
+            "Paper-111111"
+          ],
+          "contentHash": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "documentRevision": "rev_1",
+          "locationRevision": 1,
+          "status": "active"
+        }
+      ]
+    },
+    "command": {
+      "type": "reconcile",
+      "expectedRegistryRevision": 1,
+      "complete": true,
+      "entries": [
+        {
+          "path": "A/Paper.pdf",
+          "pathKey": "a/paper.pdf",
+          "legacyDocId": "Paper-111111",
+          "contentHash": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\r"
+        }
+      ]
+    },
+    "expected": {
+      "ok": false,
+      "error": {
+        "code": "INVALID_ARGUMENT",
+        "message": "INVALID_ARGUMENT"
+      }
+    }
+  },
+  {
+    "name": "paperId rejects trailing CRLF",
+    "snapshot": {
+      "schemaVersion": 1,
+      "libraryId": "lib_00000000000000000000000000000000",
+      "revision": 1,
+      "papers": [
+        {
+          "paperId": "paper_11111111111111111111111111111111",
+          "path": "A/Paper.pdf",
+          "pathKey": "a/paper.pdf",
+          "legacyDocIds": [
+            "Paper-111111"
+          ],
+          "contentHash": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "documentRevision": "rev_1",
+          "locationRevision": 1,
+          "status": "active"
+        }
+      ]
+    },
+    "command": {
+      "type": "resolve",
+      "paperId": "paper_11111111111111111111111111111111\r\n"
+    },
+    "expected": {
+      "ok": false,
+      "error": {
+        "code": "INVALID_ARGUMENT",
+        "message": "INVALID_ARGUMENT"
+      }
+    }
+  },
+  {
+    "name": "libraryId rejects trailing CRLF",
+    "snapshot": null,
+    "command": {
+      "type": "init",
+      "libraryId": "lib_00000000000000000000000000000000\r\n"
+    },
+    "expected": {
+      "ok": false,
+      "error": {
+        "code": "INVALID_ARGUMENT",
+        "message": "INVALID_ARGUMENT"
+      }
+    }
+  },
+  {
+    "name": "documentRevision rejects trailing CRLF",
+    "snapshot": {
+      "schemaVersion": 1,
+      "libraryId": "lib_00000000000000000000000000000000",
+      "revision": 1,
+      "papers": [
+        {
+          "paperId": "paper_11111111111111111111111111111111",
+          "path": "A/Paper.pdf",
+          "pathKey": "a/paper.pdf",
+          "legacyDocIds": [
+            "Paper-111111"
+          ],
+          "contentHash": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "documentRevision": "rev_1",
+          "locationRevision": 1,
+          "status": "active"
+        }
+      ]
+    },
+    "command": {
+      "type": "move",
+      "expectedRegistryRevision": 1,
+      "paperId": "paper_11111111111111111111111111111111",
+      "expectedDocumentRevision": "rev_1\r\n",
+      "expectedLocationRevision": 1,
+      "path": "C/Renamed.pdf",
+      "pathKey": "c/renamed.pdf",
+      "legacyDocId": "Renamed-222222"
+    },
+    "expected": {
+      "ok": false,
+      "error": {
+        "code": "INVALID_ARGUMENT",
+        "message": "INVALID_ARGUMENT"
+      }
+    }
+  },
+  {
+    "name": "contentHash rejects trailing CRLF",
+    "snapshot": {
+      "schemaVersion": 1,
+      "libraryId": "lib_00000000000000000000000000000000",
+      "revision": 1,
+      "papers": [
+        {
+          "paperId": "paper_11111111111111111111111111111111",
+          "path": "A/Paper.pdf",
+          "pathKey": "a/paper.pdf",
+          "legacyDocIds": [
+            "Paper-111111"
+          ],
+          "contentHash": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "documentRevision": "rev_1",
+          "locationRevision": 1,
+          "status": "active"
+        }
+      ]
+    },
+    "command": {
+      "type": "reconcile",
+      "expectedRegistryRevision": 1,
+      "complete": true,
+      "entries": [
+        {
+          "path": "A/Paper.pdf",
+          "pathKey": "a/paper.pdf",
+          "legacyDocId": "Paper-111111",
+          "contentHash": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\r\n"
+        }
+      ]
+    },
+    "expected": {
+      "ok": false,
+      "error": {
+        "code": "INVALID_ARGUMENT",
+        "message": "INVALID_ARGUMENT"
+      }
+    }
+  },
+  {
+    "name": "paperId rejects trailing LS",
+    "snapshot": {
+      "schemaVersion": 1,
+      "libraryId": "lib_00000000000000000000000000000000",
+      "revision": 1,
+      "papers": [
+        {
+          "paperId": "paper_11111111111111111111111111111111",
+          "path": "A/Paper.pdf",
+          "pathKey": "a/paper.pdf",
+          "legacyDocIds": [
+            "Paper-111111"
+          ],
+          "contentHash": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "documentRevision": "rev_1",
+          "locationRevision": 1,
+          "status": "active"
+        }
+      ]
+    },
+    "command": {
+      "type": "resolve",
+      "paperId": "paper_11111111111111111111111111111111 "
+    },
+    "expected": {
+      "ok": false,
+      "error": {
+        "code": "INVALID_ARGUMENT",
+        "message": "INVALID_ARGUMENT"
+      }
+    }
+  },
+  {
+    "name": "libraryId rejects trailing LS",
+    "snapshot": null,
+    "command": {
+      "type": "init",
+      "libraryId": "lib_00000000000000000000000000000000 "
+    },
+    "expected": {
+      "ok": false,
+      "error": {
+        "code": "INVALID_ARGUMENT",
+        "message": "INVALID_ARGUMENT"
+      }
+    }
+  },
+  {
+    "name": "documentRevision rejects trailing LS",
+    "snapshot": {
+      "schemaVersion": 1,
+      "libraryId": "lib_00000000000000000000000000000000",
+      "revision": 1,
+      "papers": [
+        {
+          "paperId": "paper_11111111111111111111111111111111",
+          "path": "A/Paper.pdf",
+          "pathKey": "a/paper.pdf",
+          "legacyDocIds": [
+            "Paper-111111"
+          ],
+          "contentHash": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "documentRevision": "rev_1",
+          "locationRevision": 1,
+          "status": "active"
+        }
+      ]
+    },
+    "command": {
+      "type": "move",
+      "expectedRegistryRevision": 1,
+      "paperId": "paper_11111111111111111111111111111111",
+      "expectedDocumentRevision": "rev_1 ",
+      "expectedLocationRevision": 1,
+      "path": "C/Renamed.pdf",
+      "pathKey": "c/renamed.pdf",
+      "legacyDocId": "Renamed-222222"
+    },
+    "expected": {
+      "ok": false,
+      "error": {
+        "code": "INVALID_ARGUMENT",
+        "message": "INVALID_ARGUMENT"
+      }
+    }
+  },
+  {
+    "name": "contentHash rejects trailing LS",
+    "snapshot": {
+      "schemaVersion": 1,
+      "libraryId": "lib_00000000000000000000000000000000",
+      "revision": 1,
+      "papers": [
+        {
+          "paperId": "paper_11111111111111111111111111111111",
+          "path": "A/Paper.pdf",
+          "pathKey": "a/paper.pdf",
+          "legacyDocIds": [
+            "Paper-111111"
+          ],
+          "contentHash": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "documentRevision": "rev_1",
+          "locationRevision": 1,
+          "status": "active"
+        }
+      ]
+    },
+    "command": {
+      "type": "reconcile",
+      "expectedRegistryRevision": 1,
+      "complete": true,
+      "entries": [
+        {
+          "path": "A/Paper.pdf",
+          "pathKey": "a/paper.pdf",
+          "legacyDocId": "Paper-111111",
+          "contentHash": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa "
+        }
+      ]
+    },
+    "expected": {
+      "ok": false,
+      "error": {
+        "code": "INVALID_ARGUMENT",
+        "message": "INVALID_ARGUMENT"
+      }
+    }
+  },
+  {
+    "name": "paperId rejects trailing PS",
+    "snapshot": {
+      "schemaVersion": 1,
+      "libraryId": "lib_00000000000000000000000000000000",
+      "revision": 1,
+      "papers": [
+        {
+          "paperId": "paper_11111111111111111111111111111111",
+          "path": "A/Paper.pdf",
+          "pathKey": "a/paper.pdf",
+          "legacyDocIds": [
+            "Paper-111111"
+          ],
+          "contentHash": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "documentRevision": "rev_1",
+          "locationRevision": 1,
+          "status": "active"
+        }
+      ]
+    },
+    "command": {
+      "type": "resolve",
+      "paperId": "paper_11111111111111111111111111111111 "
+    },
+    "expected": {
+      "ok": false,
+      "error": {
+        "code": "INVALID_ARGUMENT",
+        "message": "INVALID_ARGUMENT"
+      }
+    }
+  },
+  {
+    "name": "libraryId rejects trailing PS",
+    "snapshot": null,
+    "command": {
+      "type": "init",
+      "libraryId": "lib_00000000000000000000000000000000 "
+    },
+    "expected": {
+      "ok": false,
+      "error": {
+        "code": "INVALID_ARGUMENT",
+        "message": "INVALID_ARGUMENT"
+      }
+    }
+  },
+  {
+    "name": "documentRevision rejects trailing PS",
+    "snapshot": {
+      "schemaVersion": 1,
+      "libraryId": "lib_00000000000000000000000000000000",
+      "revision": 1,
+      "papers": [
+        {
+          "paperId": "paper_11111111111111111111111111111111",
+          "path": "A/Paper.pdf",
+          "pathKey": "a/paper.pdf",
+          "legacyDocIds": [
+            "Paper-111111"
+          ],
+          "contentHash": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "documentRevision": "rev_1",
+          "locationRevision": 1,
+          "status": "active"
+        }
+      ]
+    },
+    "command": {
+      "type": "move",
+      "expectedRegistryRevision": 1,
+      "paperId": "paper_11111111111111111111111111111111",
+      "expectedDocumentRevision": "rev_1 ",
+      "expectedLocationRevision": 1,
+      "path": "C/Renamed.pdf",
+      "pathKey": "c/renamed.pdf",
+      "legacyDocId": "Renamed-222222"
+    },
+    "expected": {
+      "ok": false,
+      "error": {
+        "code": "INVALID_ARGUMENT",
+        "message": "INVALID_ARGUMENT"
+      }
+    }
+  },
+  {
+    "name": "contentHash rejects trailing PS",
+    "snapshot": {
+      "schemaVersion": 1,
+      "libraryId": "lib_00000000000000000000000000000000",
+      "revision": 1,
+      "papers": [
+        {
+          "paperId": "paper_11111111111111111111111111111111",
+          "path": "A/Paper.pdf",
+          "pathKey": "a/paper.pdf",
+          "legacyDocIds": [
+            "Paper-111111"
+          ],
+          "contentHash": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "documentRevision": "rev_1",
+          "locationRevision": 1,
+          "status": "active"
+        }
+      ]
+    },
+    "command": {
+      "type": "reconcile",
+      "expectedRegistryRevision": 1,
+      "complete": true,
+      "entries": [
+        {
+          "path": "A/Paper.pdf",
+          "pathKey": "a/paper.pdf",
+          "legacyDocId": "Paper-111111",
+          "contentHash": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa "
+        }
+      ]
+    },
+    "expected": {
+      "ok": false,
+      "error": {
+        "code": "INVALID_ARGUMENT",
+        "message": "INVALID_ARGUMENT"
+      }
+    }
+  }
+]

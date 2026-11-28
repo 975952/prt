@@ -1,3 +1,5 @@
+import { normalizePdfImageOptions } from './pdf-image-budget.js';
+
 /** Shared, bounded access to PDF resources. The adapter owns PDF.js; this
  * module owns consumers, deadlines, page caches and independent cancellation. */
 const errorWithName = (name, message) => Object.assign(new Error(message), { name });
@@ -279,12 +281,11 @@ export function createPaperAccess({ openDocument, maxDocuments = 4, maxCachedPag
     },
     renderPageImage(url, page, options = {}) {
       const key = normalizeUrl(url), n = pageNumber(page);
+      const imageOptions = normalizePdfImageOptions(options);
       return scoped(options, signal => withDocument(key, signal, (entry, resource) => {
         if (n > resource.numPages) throw new RangeError(`PDF page ${n} is outside 1–${resource.numPages}`);
-        const maxDim = Number(options.maxDim) || 1400, quality = Number(options.quality) || .82;
-        const targetWidth = Math.max(0, Number(options.targetWidth) || 0);
-        return sharedPage(entry, `image:${n}:${maxDim}:${targetWidth}:${quality}`, workSignal => resource.renderPageImage(n,
-          { ...options, maxDim, targetWidth, quality, signal: workSignal }), signal);
+        return sharedPage(entry, `image:${n}:${JSON.stringify(imageOptions)}`, workSignal => resource.renderPageImage(n,
+          { ...options, ...imageOptions, signal: workSignal }), signal);
       }));
     },
     async release(url) {

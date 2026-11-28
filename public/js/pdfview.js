@@ -6,6 +6,7 @@ import { applyNightReading, applyPaperReading, NIGHT_PAPER } from './pdf-reading
 import { PageFlip } from '../vendor/page-flip.module.js';
 import { cleanPaperTitle, firstPageTitle } from './paper-titles.js';
 import { createPaperAccess } from './paper-access.js';
+import { pdfImagePlan, pdfImageSize, checkPdfImageBytes } from './pdf-image-budget.js';
 import { runWithDeadline } from './task-deadline.js';
 import { disposePdfDocument } from './pdf-lifecycle.js';
 import './pdf-map-compat.js';
@@ -287,23 +288,24 @@ export function createPdfPaperAccess({ loadPdfjs = initPdfjs, ...cacheOptions } 
           try { page.cleanup(); } catch { /* A concurrent render may still use this page. */ }
         }
       },
-      async renderPageImage(n, { signal: pageSignal, maxDim = 1400, targetWidth = 0, quality = .82 }) {
+      async renderPageImage(n, { signal: pageSignal, ...imageOptions }) {
         const page = await waitForPdfWork(pdf.getPage(n), pageSignal);
         let canvas;
         try {
           const base = page.getViewport({ scale: 1 });
-          const fit = maxDim / Math.max(base.width, base.height);
-          const scale = targetWidth ? Math.min(targetWidth / base.width, fit) : Math.min(2.2, Math.max(.5, fit));
-          const viewport = page.getViewport({ scale });
-          const width = Math.max(1, Math.floor(viewport.width)), height = Math.max(1, Math.floor(viewport.height));
+          const plan = pdfImagePlan(base, imageOptions);
+          const viewport = page.getViewport({ scale: plan.scale });
+          const { width, height } = pdfImageSize(viewport, plan);
           canvas = document.createElement('canvas'); canvas.width = width; canvas.height = height;
           const ctx = canvas.getContext('2d', { alpha: false });
+          if (!ctx) throw Object.assign(new Error('PDF image canvas is unavailable'), { code: 'IMAGE_ENCODING_FAILED' });
           // Model input always sees the original, opaque page, never night colors.
           ctx.fillStyle = '#FFFFFF'; ctx.fillRect(0, 0, width, height);
           const render = page.render({ canvasContext: ctx, viewport, background: '#FFFFFF' });
           await waitForPdfWork(render.promise, pageSignal, () => render.cancel());
-          let dataUrl = canvas.toDataURL('image/jpeg', quality);
-          if (dataUrl.length > 900_000) dataUrl = canvas.toDataURL('image/jpeg', targetWidth ? .84 : .6);
+          let dataUrl = canvas.toDataURL('image/jpeg', plan.quality);
+          if (dataUrl.length > 900_000) dataUrl = canvas.toDataURL('image/jpeg', Math.min(plan.quality, plan.targetWidth ? .84 : .6));
+          checkPdfImageBytes(dataUrl, plan.maxBytes);
           return { dataUrl, width, height, page: n, numPages: pdf.numPages };
         } finally {
           if (canvas) { canvas.width = 0; canvas.height = 0; }
