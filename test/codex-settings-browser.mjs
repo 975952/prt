@@ -73,7 +73,8 @@ try {
         if (route === 'connections/revoke') { paired = false; mutations.push(['revoke', params.connectionId]); }
       },
       runtime: async (method, params) => {
-        if (method === 'status' || method === 'detect') return { status: 'ready', runtimeVersion: 'fixture-cli', account: { type: 'apiKey' } };
+        if (method === 'status' || method === 'detect') return { status: 'ready', runtimeVersion: 'codex-cli fixture',
+          runtimeSource: 'desktop', defaultModel: 'configured-model', account: { type: 'apiKey' } };
         if (method === 'models') return { models: [{ id: 'fixture-model', displayName: 'Fixture Model' }] };
         if (method === 'events') return { run: run() };
         if (method === 'cancel') { current = 'cancelling'; mutations.push(['cancel', params.runId]); return { run: run() }; }
@@ -86,6 +87,10 @@ try {
     };
     const click = name => wait(() => find('button', name)).then(button => button.click());
     await settings.refresh();
+    if (!root.textContent.includes('Codex desktop runtime fixture')) throw new Error('Desktop runtime source is not visible');
+    if (![...root.querySelectorAll('option')].some(option => option.value === '' && option.textContent === 'Default model (configured-model)')) {
+      throw new Error('Configured default model is not visible');
+    }
     const provider = [...root.querySelectorAll('select')].find(input => [...input.options].some(option => option.value === 'codex'));
     provider.value = 'codex';
     provider.dispatchEvent(new Event('change'));

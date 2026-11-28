@@ -19,7 +19,7 @@ async function fixture(args) {
   assert.equal(args[0], 'app-server');
   assert.equal(process.env.CUSTOM_SECRET, undefined);
   assert.equal(process.env.OPENAI_API_KEY, undefined);
-  const config = { mcp_servers: { inherited: { enabled: true } }, features: {} };
+  const config = { model: 'configured-model', mcp_servers: { inherited: { enabled: true } }, features: {} };
   for (let index = 2; index < args.length; index += 2) {
     assert.equal(args[index], '-c');
     assert(!args[index + 1].includes('fixture-grant'));
@@ -60,7 +60,10 @@ async function fixture(args) {
       return;
     }
     if (method === 'account/login/cancel') return reply({ status: 'cancelled' });
-    if (method === 'model/list') return reply({ data: [{ id: 'model-id', model: 'fixture-model', isDefault: true }] });
+    if (method === 'model/list') return reply({ data: [
+      { id: 'model-id', model: 'fixture-model', isDefault: true },
+      { id: 'configured-model', model: 'configured-model', isDefault: false },
+    ] });
     if (method === 'thread/start' || method === 'thread/resume') {
       assert(service);
       assert.equal(process.env.PRT_FIXTURE_GRANT, 'fixture-grant');
@@ -186,8 +189,13 @@ async function suite(root, name, create) {
   });
   const waitClosed = () => until(async () => (await runtime.call('status')).activeSessions === 0);
   try {
-    assert.equal((await runtime.call('detect')).runtimeVersion, 'codex-cli 0.146.0');
-    assert.equal((await runtime.call('models')).models[0].model, 'fixture-model');
+    const detection = await runtime.call('detect');
+    assert.equal(detection.runtimeVersion, 'codex-cli 0.146.0');
+    assert.equal(detection.runtimeSource, 'explicit');
+    assert.equal(detection.defaultModel, 'configured-model');
+    const available = await runtime.call('models');
+    assert.equal(available.models[0].model, 'fixture-model');
+    assert.equal(available.defaultModel, 'configured-model');
     assert.equal((await runtime.call('login', { action: 'start' })).status, 'pending');
     assert.equal((await runtime.call('login', { action: 'cancel' })).status, 'cancelled');
     assert.equal((await runtime.call('login', { action: 'start' })).status, 'pending');
@@ -202,6 +210,7 @@ async function suite(root, name, create) {
     assert.equal((await runtime.call('start', params('two-windows', { text: 'freeze identifiers', requestId: 'send_1', context }))).runId, pending.runId);
     await assert.rejects(runtime.call('start', params('two-windows', { text: 'changed', requestId: 'send_1', context })), { code: 'REQUEST_CONFLICT' });
     assert.equal((await hasStatus('two-windows', 'completed')).run.output, 'first result');
+    assert.equal((await events('two-windows')).run.model, 'configured-model', 'configured model must win over catalog default');
     await waitClosed();
     await assert.rejects(runtime.call('start', params('two-windows', { text: 'changed scope', context: { ...context, paperIds: ['paper_changed'] } })), { code: 'CONVERSATION_SCOPE_CHANGED' });
     await start('two-windows', 'follow up', { context });
@@ -214,6 +223,13 @@ async function suite(root, name, create) {
     assert.equal((await runtime.call('events', params('two-windows', { requestId: 'unknown_request' }))).run, null);
     await assert.rejects(runtime.call('events', params('two-windows', { requestId: 'send_1', runId: 'wrong_run' })), { code: 'INVALID_ARGUMENT' });
     assert.equal((await runtime.call('start', params('two-windows', { text: 'freeze identifiers', requestId: 'send_1', context }))).output, 'first result');
+    await start('explicit-model', 'use selected model', { model: 'fixture-model', requestId: 'explicit_model' });
+    assert.equal((await hasStatus('explicit-model', 'completed')).run.model, 'fixture-model');
+    await waitClosed();
+    await start('missing-model', 'never downgrade silently', { model: 'unavailable-model' });
+    const refused = await until(async () => { const value = await events('missing-model'); return value.run?.status === 'failed' && value; });
+    assert.equal(refused.run.error, 'MODEL_UNAVAILABLE');
+    await waitClosed();
 
     await assert.rejects(start('image', 'invalid', { images: [{ url: 'https://example.test/png' }] }), { code: 'INVALID_IMAGES' });
     await assert.rejects(start('image', 'invalid', { images: [{ url: png.replace('image/png', 'image/webp') }] }), { code: 'INVALID_IMAGES' });

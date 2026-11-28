@@ -150,6 +150,9 @@ try {
     if (process.argv.includes('--live')) {
       const detection = await codex('detect');
       const models = (await codex('models')).models;
+      if (process.argv.includes('--expect-desktop')) assert.equal(detection.runtimeSource, 'desktop');
+      console.log('Verified runtime model source: ' + JSON.stringify({ source: detection.runtimeSource,
+        version: detection.runtimeVersion, configuredDefault: detection.defaultModel, models: models.map(model => model.model) }));
       const selected = (models.find(model => model.isDefault) || models[0])?.model;
       assert(selected);
       const conversationId = 'native-live';
@@ -171,6 +174,7 @@ try {
         return ['completed','failed','interrupted'].includes(result.run?.status) && result.run;
       }, 120000);
       assert.equal(terminal.status, 'completed', terminal.error);
+      assert.equal(terminal.model, selected, 'The selected model must be used for the actual turn.');
       assert(terminal.output.trim() === 'NATIVE_OK', 'Native result did not match.');
       console.log('PASS native Rust App Server ' + detection.runtimeVersion + ' ' + selected + ' completed a real turn in background');
       const relaunch = spawn(executable, [], { cwd: root, env: { ...env, PRT_BACKGROUND: '0' }, windowsHide: true, stdio: 'ignore' });

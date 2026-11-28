@@ -222,6 +222,28 @@ fn version(executable: &Path, executable_args: &[OsString]) -> Result<String> {
 }
 
 #[cfg(windows)]
+fn desktop_executable() -> Option<PathBuf> {
+    use std::os::windows::process::CommandExt;
+    let powershell = PathBuf::from(std::env::var_os("SystemRoot").unwrap_or_else(|| "C:\\Windows".into()))
+        .join("System32\\WindowsPowerShell\\v1.0\\powershell.exe");
+    let script = "[Console]::OutputEncoding=[System.Text.UTF8Encoding]::new($false); $ErrorActionPreference='Stop'; Get-AppxPackage -Name OpenAI.Codex | Sort-Object { [version]$_.Version } -Descending | Select-Object -First 1 | ForEach-Object { Join-Path $_.InstallLocation 'app\\resources\\codex.exe' }";
+    let mut child = Command::new(powershell).args(["-NoProfile", "-NonInteractive", "-Command", script])
+        .creation_flags(0x08000000).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().ok()?;
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        if child.try_wait().ok()?.is_some() { break; }
+        if Instant::now() >= deadline { let _ = child.kill(); let _ = child.wait(); return None; }
+        thread::sleep(Duration::from_millis(20));
+    }
+    let output = child.wait_with_output().ok()?;
+    if !output.status.success() || output.stdout.len() > 16384 { return None; }
+    let candidate = PathBuf::from(std::str::from_utf8(&output.stdout).ok()?.trim());
+    (candidate.is_absolute() && candidate.is_file() && candidate.file_name()?.to_str()?.eq_ignore_ascii_case("codex.exe")).then_some(candidate)
+}
+#[cfg(not(windows))]
+fn desktop_executable() -> Option<PathBuf> { None }
+
+#[cfg(windows)]
 struct Job(usize);
 #[cfg(windows)]
 impl Job {
@@ -414,6 +436,7 @@ struct Connected {
     disabled: Vec<String>,
     account: Value,
     models: Vec<Value>,
+    default_model: Option<String>,
     version: String,
     provider_key_missing: bool,
 }
@@ -456,13 +479,16 @@ impl Connected {
         }
         let account = sanitized_account(&rpc.call("account/read", json!({"refreshToken":false}), RPC_TIMEOUT)?);
         let listing = rpc.call("model/list", json!({"limit":100,"includeHidden":false}), RPC_TIMEOUT)?;
-        let models = array(&listing["data"]).iter().filter_map(|item| {
+        let models: Vec<Value> = array(&listing["data"]).iter().filter_map(|item| {
             let model = item["model"].as_str().or_else(|| item["id"].as_str()).filter(|name| valid_id(name))?;
             let id = item["id"].as_str().filter(|id| valid_id(id)).unwrap_or(model);
             Some(json!({"id":id,"model":model,"isDefault":item["isDefault"]==true,
                 "displayName":limited(item["displayName"].as_str().unwrap_or(model), 128)}))
         }).collect();
-        Ok(Self { rpc, dir, name, disabled, account, models, version, provider_key_missing: auth_key.is_some() && !auth_present })
+        let default_model = config["model"].as_str().filter(|model| valid_id(model)).map(str::to_owned)
+            .or_else(|| models.iter().find(|model| model["isDefault"] == true).or_else(|| models.first())
+                .and_then(|model| model["model"].as_str()).map(str::to_owned));
+        Ok(Self { rpc, dir, name, disabled, account, models, default_model, version, provider_key_missing: auth_key.is_some() && !auth_present })
     }
     fn check_inventory(&mut self, thread_id: &str) -> Result<()> {
         let inventory = self.rpc.call("mcpServerStatus/list", json!({"threadId":thread_id,"limit":100}), RPC_TIMEOUT)?;
@@ -482,6 +508,7 @@ struct Inner {
     working_dir: PathBuf,
     executable: PathBuf,
     executable_args: Vec<OsString>,
+    runtime_source: &'static str,
     bridge: Value,
     data: Mutex<Data>,
     management: Mutex<Option<mpsc::Sender<Management>>>,
@@ -500,11 +527,16 @@ enum Management {
 }
 impl CodexRuntime {
     pub fn new(store_dir: PathBuf, working_dir: PathBuf, bridge_config: Value) -> Self {
-        let executable = if cfg!(windows) { "codex.exe" } else { "codex" };
-        Self::with_executable(store_dir, working_dir, bridge_config, executable.into(), Vec::new())
+        let desktop = desktop_executable();
+        let source = if desktop.is_some() { "desktop" } else { "path" };
+        let executable = desktop.unwrap_or_else(|| if cfg!(windows) { "codex.exe".into() } else { "codex".into() });
+        Self::with_source(store_dir, working_dir, bridge_config, executable, Vec::new(), source)
     }
     pub(crate) fn with_executable(store_dir: PathBuf, working_dir: PathBuf, bridge: Value, executable: PathBuf, executable_args: Vec<OsString>) -> Self {
-        Self(Arc::new(Inner { store_dir, working_dir, executable, executable_args, bridge,
+        Self::with_source(store_dir, working_dir, bridge, executable, executable_args, "explicit")
+    }
+    fn with_source(store_dir: PathBuf, working_dir: PathBuf, bridge: Value, executable: PathBuf, executable_args: Vec<OsString>, runtime_source: &'static str) -> Self {
+        Self(Arc::new(Inner { store_dir, working_dir, executable, executable_args, runtime_source, bridge,
             data: Mutex::new(Data { closed: false, sessions: HashMap::new(), bridges: HashMap::new(),
                 states: HashMap::new(), diagnostics: json!({"status":"idle","runtimeVersion":null,"account":null,"error":null}),
                 login: json!({"status":"idle"}) }),
@@ -870,7 +902,8 @@ impl CodexRuntime {
                             self.lock()?.diagnostics["status"] = json!("checking");
                             let session = Connected::new(&self.0.executable, &self.0.executable_args, &self.0.working_dir, &Value::Null)?;
                             let mut data = self.lock()?;
-                            data.diagnostics = json!({"status":"ready","runtimeVersion":session.version,"account":session.account,
+                            data.diagnostics = json!({"status":"ready","runtimeVersion":session.version,"runtimeSource":self.0.runtime_source,
+                                "defaultModel":session.default_model,"account":session.account,
                                 "error":null,"capabilities":{"prtMcpConfigured":self.0.bridge.is_object() || !data.bridges.is_empty(),
                                 "sandboxMode":"read-only","shellToolsEnabled":false,"webSearch":"disabled","osIsolationVerified":false}});
                             connected = Some(session);
@@ -915,7 +948,7 @@ impl CodexRuntime {
     fn management_action(&self, session: &mut Connected, method: &str, params: &Value) -> Result<Value> {
         match method {
             "detect" => Ok(self.lock()?.diagnostics.clone()),
-            "models" => Ok(json!({"models":session.models})),
+            "models" => Ok(json!({"models":session.models,"defaultModel":session.default_model})),
             "archive" => session.rpc.call("thread/archive", params.clone(), Duration::from_secs(5)),
             "login" => {
                 let current = self.lock()?.login.clone();
@@ -1018,9 +1051,8 @@ impl Task<'_> {
         check(!session.provider_key_missing && (session.account["available"] == true || session.account["requiresOpenaiAuth"] == false), "LOGIN_REQUIRED")?;
         let (requested, previous) = self.runtime.with_run(self.id, self.run, |state|
             Ok((state["run"]["model"].as_str().map(str::to_owned), state["threadId"].as_str().map(str::to_owned))))?;
-        let selected = if let Some(requested) = requested {
-            session.models.iter().find(|model| model["id"] == requested || model["model"] == requested)
-        } else { session.models.iter().find(|model| model["isDefault"] == true).or_else(|| session.models.first()) }
+        let wanted = requested.or_else(|| session.default_model.clone()).ok_or(err("MODEL_UNAVAILABLE"))?;
+        let selected = session.models.iter().find(|model| model["id"] == wanted || model["model"] == wanted)
             .ok_or(err("MODEL_UNAVAILABLE"))?;
         let mut options = json!({"cwd":session.dir.0,"model":selected["model"],"sandbox":"read-only",
             "approvalPolicy":"never","developerInstructions":INSTRUCTIONS});

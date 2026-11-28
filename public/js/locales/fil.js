@@ -18,6 +18,7 @@ export const fil = {
   "扫描件 · 请使用支持图片的模型理解页面": "Na-scan na PDF · Pumili ng modelong nakakabasa ng larawan",
   "已选 1 篇论文": "1 papel ang napili",
   "当前提供方无需 ChatGPT 登录": "Hindi kailangan ng kasalukuyang provider ang pag-sign in sa ChatGPT.",
+  "Codex 桌面端运行时 {0}": "Codex desktop runtime {0}",
   "模型直连（兼容）": "Direktang koneksyon sa modelo (compatibility)",
   "兼容设置": "Mga setting sa compatibility",
   "未选择论文时，仅对话；选择论文后才能读取。": "Chat lang ang magagamit sa Codex kapag walang napiling papel.",

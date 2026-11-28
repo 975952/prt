@@ -1,6 +1,6 @@
 'use strict';
 
-const { spawn } = require('node:child_process');
+const { spawn, execFile } = require('node:child_process');
 const { randomUUID, createHash } = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -155,6 +155,17 @@ function safeVersion(executable, executableArgs, env) {
   });
 }
 
+async function desktopExecutable() {
+  if (process.platform !== 'win32') return null;
+  const command = path.join(process.env.SystemRoot || process.env.SYSTEMROOT || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+  const script = "[Console]::OutputEncoding=[System.Text.UTF8Encoding]::new($false); $ErrorActionPreference='Stop'; Get-AppxPackage -Name OpenAI.Codex | Sort-Object { [version]$_.Version } -Descending | Select-Object -First 1 | ForEach-Object { Join-Path $_.InstallLocation 'app\\resources\\codex.exe' }";
+  const candidate = await new Promise(resolve => execFile(command, ['-NoProfile', '-NonInteractive', '-Command', script],
+    { env: environment(process.env), windowsHide: true, timeout: 5000, maxBuffer: 16384, encoding: 'utf8' },
+    (error, stdout) => resolve(error ? '' : stdout.trim())));
+  if (!candidate || !path.isAbsolute(candidate) || path.basename(candidate).toLowerCase() !== 'codex.exe') return null;
+  try { return fs.statSync(candidate).isFile() ? candidate : null; } catch { return null; }
+}
+
 class Process {
   constructor(command, args, cwd, env, onEvent, onClose) {
     this.pending = new Map();
@@ -256,12 +267,14 @@ class Process {
 }
 
 class CodexRuntime {
-  constructor({ storeDir, workingDir, bridgeConfig, executable = process.platform === 'win32' ? 'codex.exe' : 'codex', executableArgs = [] }) {
+  constructor({ storeDir, workingDir, bridgeConfig, executable, executableArgs = [] }) {
     this.storeDir = path.resolve(storeDir);
     this.workingDir = path.resolve(workingDir);
     this.bridgeConfig = bridgeConfig;
     this.bridges = new Map();
-    this.executable = executable;
+    this.executable = executable || (process.platform === 'win32' ? 'codex.exe' : 'codex');
+    this.runtimeSource = executable ? 'explicit' : 'path';
+    this.executableDiscovery = executable ? Promise.resolve() : null;
     this.executableArgs = executableArgs;
     this.sessions = new Map();
     this.states = new Map();
@@ -376,7 +389,7 @@ class CodexRuntime {
     if (method === 'status') return clone({ ...this.diagnostics, activeSessions: this.sessions.size, login: this.loginState });
     if (method === 'detect' || method === 'models') {
       const connected = await this.management();
-      return method === 'detect' ? clone(this.diagnostics) : { models: clone(connected.models) };
+      return method === 'detect' ? clone(this.diagnostics) : { models: clone(connected.models), defaultModel: connected.defaultModel };
     }
     if (method === 'login') return this.login(params);
     check(exactId(params.conversationId), 'INVALID_ARGUMENT');
@@ -415,7 +428,8 @@ class CodexRuntime {
             this.discovery = null;
             if (this.loginState.status === 'pending') this.loginState = { status: 'failed', error: 'RUNTIME_EXITED' };
           };
-          this.diagnostics = { status: 'ready', runtimeVersion: connected.version,
+          this.diagnostics = { status: 'ready', runtimeVersion: connected.version, runtimeSource: this.runtimeSource,
+            defaultModel: connected.defaultModel,
             account: connected.account, error: null, capabilities: { prtMcpConfigured: Boolean(this.bridgeConfig || this.bridges.size),
               sandboxMode: 'read-only', shellToolsEnabled: false, webSearch: 'disabled', osIsolationVerified: false } };
           this.touchManagement(connected);
@@ -436,6 +450,10 @@ class CodexRuntime {
   }
   async connect(bridge, onEvent = () => {}, onClose = () => {}, owner) {
     let workdir, rpc;
+    if (!this.executableDiscovery) this.executableDiscovery = desktopExecutable().then(executable => {
+      if (executable) { this.executable = executable; this.runtimeSource = 'desktop'; }
+    });
+    await this.executableDiscovery;
     const env = environment(process.env, bridge);
     const version = await safeVersion(this.executable, this.executableArgs, environment(process.env));
     check(!this.closed && !owner?.closing, 'RUNTIME_CLOSED');
@@ -482,7 +500,9 @@ class CodexRuntime {
           isDefault: model.isDefault === true, displayName: utf8Limit(String(model.displayName || model.model || model.id), 128) }));
       check(!this.closed && !owner?.closing && !rpc.failure, rpc.failure?.code || 'RUNTIME_CLOSED');
       rpc.onClose = onClose;
-      return { rpc, workdir, name: target ? name : null, disabled, account, models, version,
+      const defaultModel = exactId(config?.model) ? config.model
+        : models.find(model => model.isDefault)?.model || models[0]?.model || null;
+      return { rpc, workdir, name: target ? name : null, disabled, account, models, defaultModel, version,
         providerKeyMissing: Boolean(authKey && !process.env[authKey]) };
     } catch (error) {
       if (rpc) await rpc.close();
@@ -555,8 +575,8 @@ class CodexRuntime {
       if (state.run.cancelRequested) return this.end(session, state, 'interrupted', null);
       const { rpc, name, account, models, workdir, disabled } = session.connection;
       check(!session.connection.providerKeyMissing && (account.available || account.requiresOpenaiAuth === false), 'LOGIN_REQUIRED');
-      const selected = state.run.model ? models.find(model => model.id === state.run.model || model.model === state.run.model)
-        : models.find(model => model.isDefault) || models[0];
+      const wanted = state.run.model || session.connection.defaultModel;
+      const selected = models.find(model => model.id === wanted || model.model === wanted);
       check(selected, 'MODEL_UNAVAILABLE');
       state.run.model = selected.model;
       const options = { cwd: workdir, model: selected.model, sandbox: 'read-only', approvalPolicy: 'never', developerInstructions: INSTRUCTIONS };

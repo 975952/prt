@@ -19,6 +19,7 @@ export const en = {
   "扫描件 · 请使用支持图片的模型理解页面": "Scanned PDF · Choose a model that can read images",
   "已选 1 篇论文": "1 paper selected",
   "当前提供方无需 ChatGPT 登录": "The current provider does not require ChatGPT sign-in.",
+  "Codex 桌面端运行时 {0}": "Codex desktop runtime {0}",
   "模型直连（兼容）": "Direct model connection (compatibility)",
   "兼容设置": "Compatibility settings",
   "未选择论文时，仅对话；选择论文后才能读取。": "With no papers selected, Codex is available for chat only.",

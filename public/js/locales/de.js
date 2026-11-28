@@ -18,6 +18,7 @@ export const de = {
   "扫描件 · 请使用支持图片的模型理解页面": "Gescanntes PDF · Ein Modell mit Bildunterstützung wählen",
   "已选 1 篇论文": "1 Dokument ausgewählt",
   "当前提供方无需 ChatGPT 登录": "Der aktuelle Anbieter erfordert keine ChatGPT-Anmeldung.",
+  "Codex 桌面端运行时 {0}": "Codex-Desktop-Laufzeit {0}",
   "模型直连（兼容）": "Direkte Modellverbindung (Kompatibilität)",
   "兼容设置": "Kompatibilitätseinstellungen",
   "未选择论文时，仅对话；选择论文后才能读取。": "Ohne ausgewählte Dokumente ist Codex nur für den Chat verfügbar.",

@@ -167,7 +167,9 @@ export function createCodexSettings({ root, getPapers, getConversation, onProvid
   function renderRuntime() {
     const account = runtimeState?.account;
     const login = runtimeState?.login;
-    const detail = runtimeState?.status === 'ready' ? t('Codex CLI {0}', runtimeState.runtimeVersion || '') :
+    const detail = runtimeState?.status === 'ready' ? (runtimeState.runtimeSource === 'desktop'
+      ? t('Codex 桌面端运行时 {0}', String(runtimeState.runtimeVersion || '').replace(/^codex-cli\s+/, ''))
+      : t('Codex CLI {0}', runtimeState.runtimeVersion || '')) :
       runtimeState?.status === 'unavailable' ? t('Codex 运行时不可用（{0}）', runtimeState.error || '') : t('尚未检测 Codex 运行时');
     const accountLine = account ? node('p', account.type === 'chatgpt' ? t('已登录 ChatGPT') :
       account.type === 'apiKey' ? t('使用 API 密钥连接') : account.requiresOpenaiAuth === false ?
@@ -207,7 +209,8 @@ export function createCodexSettings({ root, getPapers, getConversation, onProvid
       picker.hidden = !codex();
       access.hidden = !codex();
     });
-    const modelOptions = [['', t('默认模型')], ...models.map(model => [model.model || model.id, model.displayName || model.model || model.id])];
+    const defaultLabel = t('默认模型') + (runtimeState?.defaultModel ? ` (${runtimeState.defaultModel})` : '');
+    const modelOptions = [['', defaultLabel], ...models.map(model => [model.model || model.id, model.displayName || model.model || model.id])];
     if (draft.model && !modelOptions.some(([id]) => id === draft.model)) modelOptions.push([draft.model, draft.model]);
     const model = select(modelOptions, draft.model, value => { draft.model = value; draft.dirty = true; });
     const modelField = field('Codex 模型', model);

@@ -17,7 +17,7 @@ prt is a local PDF reader for Windows with an optional Codex connection. Drop an
 
 ## Three workspaces · v1.4.6 in dark mode
 
-These older screenshots illustrate the reading layout. The current v1.5.0 main branch preserves the original assistant and adds Codex as a selectable connection. Available downloads are listed in Releases.
+These older screenshots illustrate the reading layout. The current v1.5.1 main branch preserves the original assistant and adds Codex as a selectable connection. Available downloads are listed in Releases.
 
 ![Library with folders, search, and recently read papers](docs/assets/library-dark-16x10-en.png)
 
@@ -52,7 +52,7 @@ Folder drops preserve nested paths and skip hidden names, system metadata, and f
 
 ## Library, the assistant, and the reader
 
-**v1.5.0 main branch** adds bidirectional Codex integration. The existing model connection, Alina or custom assistant identity, preferences and history remain available. In a new empty chat, select Original model interface or Codex in Conversation connection. Select papers before the first Codex turn, or keep the list empty for general chat. Existing conversations retain their connection. See the [integration guide and verification record](docs/codex-integration.md).
+**v1.5.1 main branch** adds bidirectional Codex integration. The existing model connection, Alina or custom assistant identity, preferences and history remain available. In a new empty chat, select Original model interface or Codex in Conversation connection. Windows prefers the runtime bundled with the installed Codex desktop app so an older standalone CLI does not supply an outdated model catalog. Select papers before the first Codex turn, or keep the list empty for general chat. Existing conversations retain their connection. See the [integration guide and verification record](docs/codex-integration.md).
 
 **v1.4.7** adds Filipino and German (Deutsch) for the interface, AI answers, and translation targets. Language changes preserve reading position and drafts; saved translations keep their original target when restored or retried.
 
