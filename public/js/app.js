@@ -1,12 +1,16 @@
 import { t as tr, locale, localizeStaticDocument, localizedError, LOCALE_KEY, RESPONSE_LANGUAGE_KEY, storedLocale, responseLanguage, translateForLocale } from './i18n.js';
 import { isSupportedLocale, languageInfo, translationTarget } from './languages.js';
-import { windowStorage as localStorage, storageKey, windowId, startWindows, finishWindowBoot, windowReady, openReaderWindow, canWrite, allowEdit, isWindowClosed, releaseDocument, notifySessionSaved } from './windows.js';
+import { windowStorage as localStorage, storageKey, windowId, desktopWindows, startWindows, finishWindowBoot, windowReady, openReaderWindow, canWrite, allowEdit, isWindowClosed, releaseDocument, notifySessionSaved } from './windows.js';
 import { $, $$, el, appendAll, toast, toastAction, cleanText, renderMarkdown, escapeHtml, debounce, throttle, clamp, fmtSize } from './util.js';
 import { iconEl, iconHTML, hasIcon } from './icons.js';
 import { initReaderToolbar, placeToolMenu } from './reader-toolbar.js';
 import { sessionMemory } from './session-memory.js';
 import { SessionMemoryPanel } from './session-memory-ui.js';
 import { createAppUpdates } from './app-updates.js';
+import { integrationCall, integrationRequest, codexCall, createEntityNotes } from './integration-client.js';
+import { createIntegrationWindow } from './integration-window.js';
+import { createCodexSettings } from './codex-settings.js';
+import { getCodexConversation, codexConversationId, runCodexTurn } from './codex-session.js';
 import { createImportQueue } from './import-queue.js';
 import { createImportPanel } from './import-panel.js';
 import { collectExternalDrop, scanDirectoryEntry, importScannedFolderTree, isImportableFileName } from './folder-import.js';
@@ -20,7 +24,6 @@ import { findOnlinePapers, paperDiscoveryIntent, safePaperLink } from './paper-d
 import { renderPaperDiscovery, normalizePaperDiscovery } from './paper-discovery-ui.js';
 import { isPaperNavigationRequest, normalizePaperSearchPlan, PAPER_SEARCH_PLAN_PROMPT } from './paper-request.js';
 import { AGENT_PROFILE_KEY, readAgentProfile, writeAgentProfile, agentDisplayName } from './agent-profile.js';
-import { showAgentWelcome } from './agent-settings.js';
 import { modelSetupReply, isModelSetupError } from './model-onboarding.js';
 import { createTranslationBatch, runTranslationBatch, stopTranslationBatch } from './translation-queue.js';
 import { createTranslationCard, getTranslationOriginalOpen, setTranslationOriginalOpen, TRANSLATION_ORIGINAL_OPEN_EVENT } from './translation-card.js';
@@ -853,6 +856,251 @@ const state = {
 };
 
 let viewer = null;
+const entityNotes = createEntityNotes({ changed: doc => notifySessionSaved({ kind: 'notes', docId: doc.docId, paperId: doc.paperId }) });
+let integrationWindow = null;
+let codexSettings = null;
+let integrationStatus = null;
+const conversationConnections = new Map();
+
+function rememberConversationConnection(scope, sid, value) {
+  const key = chatOwnerKey(scope, sid);
+  conversationConnections.delete(key);
+  conversationConnections.set(key, value);
+  if (conversationConnections.size > 100) conversationConnections.delete(conversationConnections.keys().next().value);
+  return value;
+}
+
+async function currentCodexConversation() {
+  const scope = sessionScopeKey(), sid = activeSidFor(state.doc?.docId);
+  const info = await getCodexConversation(scope, sid);
+  if (info.revision === 0 && state.sessionEntries.some(row => row.block === 'chat' && row.text)
+    && !state.sessionEntries.some(row => row.codex)) info.provider = 'local';
+  rememberConversationConnection(scope, sid, info);
+  const events = info.provider === 'codex' ? await codexCall('events', { conversationId: info.id }) : null;
+  return { ...info, busy: chatJobs.has(chatOwnerKey(scope, sid)) || ['queued', 'starting', 'running', 'cancelling'].includes(events?.run?.status) };
+}
+
+async function prepareConversationConnection(scope, sid, paperId, legacy) {
+  let info = await getCodexConversation(scope, sid);
+  if (info.revision === 0) {
+    try {
+      const provider = legacy ? 'local' : info.provider;
+      const configured = await integrationRequest('conversation', { action: 'configure', conversationId: info.id,
+        provider, model: info.model || '', paperIds: provider === 'codex' && paperId ? [paperId] : [], expectedRevision: 0 });
+      info = { ...configured, id: info.id };
+    } catch (error) {
+      if (error.code !== 'REVISION_CONFLICT') throw error;
+      info = await getCodexConversation(scope, sid);
+    }
+  }
+  return rememberConversationConnection(scope, sid, info);
+}
+
+function renderCodexReceipts(entry, events = []) {
+  entry.root.querySelector('.codex-receipts')?.remove();
+  const receipts = events.map(event => event.data?.result || event.data?.receipt || event.data?.evidence).filter(Boolean);
+  if (!receipts.length) return;
+  const box = el('div', { class: 'codex-receipts' });
+  const seen = new Set();
+  for (const receipt of receipts) {
+    const id = receipt.operationId || receipt.evidenceId || receipt.commandId;
+    if (!id || seen.has(id)) continue;
+    seen.add(id);
+    const label = receipt.operationId ? (receipt.status === 'applied' ? tr('已保存，收到操作回执') : tr('操作状态：{0}', receipt.status))
+      : receipt.evidenceId ? tr('已读取 PDF 第 {0} 页', receipt.pdfPage || '—') : tr('窗口操作：{0}', receipt.status);
+    const row = el('div', { class: 'codex-receipt', text: label, title: id });
+    if (receipt.paperId && receipt.pdfPage) row.append(el('button', { type: 'button', text: tr('查看来源'), onclick: async () => {
+      try {
+        const paper = await integrationCall('prt_get_paper', { paperId: receipt.paperId, documentRevision: receipt.documentRevision });
+        await refreshPaperList(); const listed = state.papers.find(item => item.paperId === paper.paperId);
+        if (!listed || listed.documentRevision !== paper.documentRevision) throw new Error(tr('资料版本已改变'));
+        await openDoc(listed);
+        if (state.doc?.paperId === paper.paperId && state.doc.documentRevision === paper.documentRevision) {
+          await jumpToPageWithHistory(receipt.pdfPage, { smooth: false });
+        }
+      } catch (error) { toast(error?.message || tr('操作失败，请重试。'), 'err'); }
+    } }));
+    box.append(row);
+  }
+  if (box.childNodes.length) entry.root.append(box);
+}
+
+function restoreCodexTask(entry, record) {
+  const codex = record.codex;
+  if (!codex?.conversationId || (!codex.runId && !codex.requestId)) return;
+  renderCodexReceipts(entry, codex.events);
+  const status = el('div', { class: 'codex-task-status', role: 'status' });
+  const label = el('span'); status.append(label); entry.root.append(status);
+  const owner = { ...captureSessionOwner(), folder: sessionStorageFolderPath() };
+  const key = chatOwnerKey(owner.scope, owner.sid);
+  const current = () => !entry.root.__deleted && entry.root.__sessionRecord === record && !deletedChatKeys.has(key)
+    && (state.sessionEntries.includes(record) || chatViews.get(key)?.entries.includes(record));
+  let stopped = false, failedPolls = 0;
+  const refresh = async () => {
+    if (stopped || !current()) return;
+    try {
+      const latest = await codexCall('events', { conversationId: codex.conversationId,
+        ...(codex.runId ? { runId: codex.runId } : { requestId: codex.requestId }) });
+      if (!current()) return;
+      failedPolls = 0;
+      if (!codex.runId && latest.run?.requestId === codex.requestId) codex.runId = latest.run.runId;
+      if (!codex.runId && !latest.deleted) {
+        stopped = true;
+        label.textContent = tr('尚未确认这次请求是否提交；检查状态不会重新发送。');
+        status.querySelector('button')?.remove();
+        status.append(el('button', { type: 'button', text: tr('检查任务状态'), onclick: () => { stopped = false; void refresh(); } }));
+        return;
+      }
+      if (latest.deleted || latest.run?.runId !== codex.runId) { stopped = true; status.remove(); return; }
+      const run = latest.run, active = ['queued', 'starting', 'running', 'cancelling'].includes(run.status);
+      label.textContent = active ? tr('Codex 任务仍在进行') : run.status === 'interrupted' ? tr('任务已中断，可在输入框继续追问')
+        : run.status === 'completed' ? tr('Codex 任务已完成') : tr('任务未完成：{0}', run.error || run.status);
+      const output = typeof run.output === 'string' ? run.output : record.text;
+      if (record.text !== output || codex.status !== run.status) {
+        record.text = output || ''; codex.status = run.status;
+        codex.events = latest.events.filter(event => event.type === 'progress').slice(-32);
+        record.status = active ? 'pending' : run.status === 'completed' ? 'complete' : 'stopped';
+        entry.body.innerHTML = renderAnswerHTML(record.text);
+        renderCodexReceipts(entry, codex.events);
+        if (currentChatKey() === key && state.sessionEntries.includes(record)) persistSession();
+        else {
+          const view = chatViews.get(key);
+          if (view?.entries.includes(record)) await saveChatJob({ ...owner, key, view, finished: !active });
+        }
+      }
+      status.querySelector('button')?.remove();
+      if (active) status.append(el('button', { type: 'button', text: tr('停止'), onclick: async () => {
+        await codexCall('cancel', { conversationId: codex.conversationId, runId: codex.runId });
+        label.textContent = tr('正在停止…');
+      } }));
+      if (!active) stopped = true;
+    } catch {
+      if (!current()) return;
+      label.textContent = tr('暂时无法确认任务状态，请稍后查看');
+      if (++failedPolls >= 8) {
+        stopped = true;
+        status.querySelector('button')?.remove();
+        status.append(el('button', { type: 'button', text: tr('检查任务状态'), onclick: () => {
+          stopped = false; failedPolls = 0; void refresh();
+        } }));
+      }
+    }
+    if (!stopped) setTimeout(refresh, 2000);
+  };
+  void refresh();
+}
+
+async function chooseCodexClose(signal) {
+  if (!desktopWindows) return 'stop';
+  const status = await codexCall('status');
+  if (!status.activeSessions) return 'stop';
+  return new Promise((resolve, reject) => {
+    const mask = el('div', { class: 'modal' });
+    const box = el('div', { class: 'modal-box', role: 'dialog', 'aria-modal': 'true', 'aria-label': tr('关闭时如何处理 Codex 任务') });
+    const finish = value => { signal?.removeEventListener('abort', abort); mask.remove(); resolve(value); };
+    const abort = () => { mask.remove(); reject(new DOMException('Close cancelled', 'AbortError')); };
+    box.append(el('div', { class: 'modal-head', text: tr('Codex 任务还在进行') }),
+      el('p', { text: tr('后台继续会关闭阅读窗口，保留任务；再次打开 prt 可查看结果。') }),
+      el('button', { type: 'button', text: tr('后台继续'), onclick: () => finish('background') }),
+      el('button', { type: 'button', text: tr('停止任务并关闭'), onclick: () => finish('stop') }),
+      el('button', { type: 'button', text: tr('取消关闭'), onclick: () => finish('cancel') }));
+    mask.append(box); document.body.append(mask); signal?.addEventListener('abort', abort, { once: true });
+    box.querySelector('button')?.focus();
+  });
+}
+
+async function initIntegration() {
+  integrationStatus = await integrationCall('status');
+  const worker = await integrationRequest('worker/bootstrap');
+  if (!worker.native) {
+    const frame = document.createElement('iframe');
+    frame.hidden = true; frame.title = 'prt PDF service'; frame.referrerPolicy = 'no-referrer';
+    frame.setAttribute('sandbox', 'allow-scripts allow-same-origin');
+    frame.src = worker.url; document.body.append(frame);
+  }
+  const displayed = () => {
+    const doc = state.doc;
+    const visible = !!doc && state.viewerDocId === doc.docId && !!viewer?.pdf && document.body.classList.contains('reading');
+    const selected = visible && state.selection?.docId === doc.docId && state.selection.source !== 'right' ? state.selection : null;
+    const selectionText = selected?.textByPage?.[selected.page] || (selected?.endPage === selected?.page || !selected?.endPage ? selected?.cleanText || selected?.text : '');
+    const selection = selectionText && Number.isInteger(selected.page) && selected.page > 0
+      ? { text: [...selectionText].slice(0, 2000).join(''), pdfPage: selected.page,
+        rects: (selected.rectsByPage?.[selected.page] || selected.rects || []).slice(0, 128).map(({ x, y, w, h }) => ({ x, y, w, h })) } : null;
+    return { tabId: visible ? doc.paperId || doc.docId : null, paperId: visible ? doc.paperId : null,
+      documentRevision: visible ? doc.documentRevision : null, pdfPage: visible ? viewer.current : 0, navigationEpoch: documentViewSeq, selection };
+  };
+  integrationWindow = createIntegrationWindow({ windowId, getContext: displayed, call: integrationRequest,
+    getPaper: (paperId, documentRevision) => integrationCall('prt_get_paper', { paperId, documentRevision }),
+    openPaper: async (paper, { isCurrent }) => {
+      await refreshPaperList();
+      requireNavigationContext(isCurrent);
+      const listed = state.papers.find(row => row.paperId === paper.paperId && row.documentRevision === paper.documentRevision);
+      if (!listed) throw Object.assign(new Error('Paper changed'), { code: 'CONTEXT_STALE' });
+      await openDoc(listed, { isCurrent });
+    },
+    navigate: async (page, paper, opened) => {
+      const epoch = documentViewSeq;
+      const current = () => state.doc?.paperId === paper.paperId && state.doc?.documentRevision === paper.documentRevision
+        && state.viewerDocId === state.doc.docId && documentViewSeq === epoch;
+      if (!current() || page > viewer.numPages) throw Object.assign(new Error('Page unavailable'), { code: 'CONTEXT_STALE' });
+      await jumpToPageWithHistory(page, { smooth: false, isCurrent: current });
+      if (!current()) throw Object.assign(new Error('Reader changed'), { code: 'CONTEXT_STALE' });
+    },
+    locateQuote: async (quote, page, paper) => {
+      const epoch = documentViewSeq;
+      const current = () => state.doc?.paperId === paper.paperId && state.doc?.documentRevision === paper.documentRevision && documentViewSeq === epoch;
+      if (!current() || page > viewer.numPages) return false;
+      // Full normalized text must exist on the requested page; fuzzy snippets are not evidence.
+      const text = await viewer.getPageText(page);
+      if (!current() || !text.replace(/\s+/g, ' ').includes(String(quote).replace(/\s+/g, ' ').trim())) return false;
+      return viewer.highlightQuote(page, quote, { isCurrent: current });
+    },
+    onChanged: async changed => {
+      if (changed.library) {
+        integrationStatus = await integrationCall('status');
+        await refreshPaperList();
+        if (!document.body.classList.contains('reading')) renderHome({ navigation: false });
+      }
+      if ((changed.library || changed.notes) && state.doc?.notesReady && !state.editingNote) await renderNotes();
+    },
+  });
+  integrationWindow.start();
+  if (window.__ctx) window.__ctx.integration = { context: integrationWindow.context, notes: entityNotes, getConversation: currentCodexConversation };
+  codexSettings = createCodexSettings({ root: $('#settingsPaneCodex'), getPapers: () => state.papers,
+    getConversation: currentCodexConversation, notes: entityNotes,
+    onProviderChange: async next => {
+      if (sessionsIsEntryMode()) throw new Error(tr('请先新建会话，再选择另一种助手连接。'));
+      const sourceKey = currentChatKey();
+      const saved = await currentCodexConversation();
+      if (sourceKey !== currentChatKey() || next.conversationId !== saved.id) throw new Error(tr('当前会话已切换。'));
+      if (next.expectedRevision !== saved.revision) throw new Error(tr('会话设置已在另一窗口改变，请刷新后重试。'));
+      if (saved.busy) throw new Error(tr('请先停止当前任务'));
+      if (saved.provider !== next.provider && state.sessionEntries.some(row => row.block === 'chat' && row.text)) {
+        throw new Error(tr('请先新建会话，再选择另一种助手连接。'));
+      }
+      const scope = sessionScopeKey(), sid = activeSidFor(state.doc?.docId);
+      const result = await integrationRequest('conversation', { action: 'configure', conversationId: saved.id, expectedRevision: next.expectedRevision,
+        provider: next.provider, model: next.model || '', paperIds: next.paperIds || [] });
+      rememberConversationConnection(scope, sid, { ...result, id: saved.id });
+      updateComposerHint();
+      return result;
+    },
+    onContinue: () => { closeSettings(); $('#chatInput')?.focus(); },
+    onNewConversation: async () => { await newSession(); return currentCodexConversation(); },
+    onMigration: async () => {
+      await saveSessionNow(); await saveProgressNow({ silent: true });
+      const path = state.doc?.path;
+      await refreshPaperList(); await loadServerState();
+      integrationStatus = await integrationCall('status');
+      const paper = path && state.papers.find(item => item.path === path);
+      if (paper) await openDoc(paper);
+    },
+  });
+  // Background changes refresh idle notes without replacing an open editor draft.
+  setInterval(() => {
+    if (state.doc?.notesReady && document.visibilityState === 'visible' && !state.editingNote) void renderNotes();
+  }, 4000);
+}
 let serverState = {};
 let sessionMemoryPanel = null;
 let appUpdates = null;
@@ -906,8 +1154,11 @@ const deletedSessionMemoryKeys = new Set();
       await saveProgressNow({ silent: true });
       tabsPersist();
     },
-    close: async ({ signal } = {}) => {
-      abortStream('window-close');
+    close: async ({ signal, updating = false } = {}) => {
+      const decision = updating ? 'stop' : await chooseCodexClose(signal);
+      if (decision === 'cancel') throw new Error(tr('已取消关闭'));
+      window.ipc?.postMessage(JSON.stringify({ type: 'integration-background', on: decision === 'background' }));
+      if (decision !== 'background') abortStream('window-close');
       persistSession.cancel?.(); saveProgress.cancel?.();
       if (sessionSaveInFlight) await runWithDeadline(() => sessionSaveInFlight, { signal, timeoutMs: 0 });
       await runWithDeadline(() => saveSessionNow(), { signal, timeoutMs: 0 });
@@ -989,9 +1240,11 @@ const deletedSessionMemoryKeys = new Set();
     showSettingsPane('language');
   }
   await prepareStartupDisplay();
+  await initIntegration().catch(error => { console.warn('prt integration unavailable', error.code || error.message); });
   window.__prtStartup?.finish();
   finishWindowBoot();
-  if (!shellPath) showAgentWelcome(async () => { await openSettings(); showSettingsPane('agent'); });
+  // Codex is the single conversation entry. Legacy persona setup stays optional
+  // in settings and does not interrupt first launch or require another model.
 })().catch(error => window.__prtStartup?.fail(error));
 
 /** Boot restores sessions and panels after loading the PDF. Publish only the
@@ -1366,6 +1619,8 @@ function tabFor(target) {
     name: String(target.name || ''),
     url: String(target.url || ''),
     path: String(target.path || target.name || ''),
+    ...(target.paperId ? { paperId: target.paperId, documentRevision: target.documentRevision,
+      locationRevision: target.locationRevision, libraryId: target.libraryId, notesReady: target.notesReady } : {}),
   };
 }
 
@@ -2863,8 +3118,8 @@ function initAgentWorkspace() {
       updateAgentRecentSessions();
     },
     onSettings: async () => {
-      await openSettings(); showSettingsPane('agent');
-      setTimeout(() => document.querySelector('.settings-nav-item[data-pane="agent"]')?.focus(), 60);
+      await openSettings(); showSettingsPane('codex');
+      setTimeout(() => document.querySelector('.settings-nav-item[data-pane="codex"]')?.focus(), 60);
     },
     onBack: async () => { await parkAgentConversation(); showHome(); },
     onOpenPaper: openAgentPaper,
@@ -2946,7 +3201,8 @@ async function performOpenAgentWorkspace({ landing } = {}) {
     void flushMainViewNavigation();
   }
 }
-async function openAgentPaper(paper, sourceElement = null) {
+async function openAgentPaper(paper, sourceElement = null, { isCurrent } = {}) {
+  requireNavigationContext(isCurrent);
   if (agentNavigationBusy || !paper?.docId) return;
   agentNavigationBusy = true;
   agentWorkspace.beginPaperMotion(sourceElement);
@@ -2956,6 +3212,7 @@ async function openAgentPaper(paper, sourceElement = null) {
   agentWorkspace.setTransitioning(true);
   try {
     await parkAgentConversation();
+    requireNavigationContext(isCurrent);
     if (!agentPinnedOwner && effectiveSessionScopeMode() !== 'global') {
       const mode = effectiveSessionScopeMode();
       agentPinnedOwner = { scope: workspaceSessionScopeKey(), slot: activeSessionSlot(state.doc?.docId),
@@ -2964,7 +3221,7 @@ async function openAgentPaper(paper, sourceElement = null) {
       if (mode === 'folder') agentFolderOverride = agentPinnedOwner.folder;
     }
     pendingSessionOpen = true;
-    await openDoc(paper);
+    await openDoc(paper, { isCurrent });
     if (state.viewerDocId !== paper.docId || !viewer?.pdf) {
       if (originalDoc && state.viewerDocId !== originalDoc.docId) {
         pendingSessionOpen = true;
@@ -3452,19 +3709,78 @@ async function refreshPaperList() {
       const j = await r.json();
       const nextPapers = Array.isArray(j.papers) ? j.papers : [];
       for (const previous of state.papers || []) {
-        const next = nextPapers.find(paper => (paper.path || paper.name) === (previous.path || previous.name));
-        if (!next || next.size !== previous.size || next.mtime !== previous.mtime) {
+        const next = nextPapers.find(paper => previous.paperId ? paper.paperId === previous.paperId
+          : (paper.path || paper.name) === (previous.path || previous.name));
+        const sameContent = next && (previous.documentRevision ? next.documentRevision === previous.documentRevision
+          : next.size === previous.size && next.mtime === previous.mtime);
+        if (!sameContent) {
           paperAccess.release(previous.url);
           paperTextCache.delete(previous.docId);
+          dropPdfHandle(previous.docId);
+          dropDocView(previous.docId);
+          if (state.doc?.paperId === previous.paperId && previous.paperId && state.viewerDocId === state.doc.docId) {
+            if (next) toastAction(tr('论文内容已更新，重新打开后继续阅读。'), tr('重新打开'), () => openDoc(next), 'err', 12000);
+            else toast(tr('当前论文已不在原位置，请检查书架。'), 'err', 8000);
+          }
+        } else {
+          const handle = pdfHandles.get(previous.docId);
+          if (handle && (!handle.documentRevision || handle.documentRevision === next.documentRevision)) {
+            handle.sourcePath = next.path; handle.url = next.url; handle.documentRevision = next.documentRevision;
+          }
+          if (state.doc?.docId === next.docId && (!state.doc.documentRevision || state.doc.documentRevision === next.documentRevision)) {
+            Object.assign(state.doc, next);
+            if (state.viewerDocId === next.docId && viewer?.pdf) {
+              viewer.url = next.url;
+              document.title = `${next.name} · prt`;
+              $('#docName').textContent = next.name; $('#docName').title = next.name;
+            }
+          }
         }
       }
       state.papers = nextPapers;
+      for (const tab of tabsStore.tabs) {
+        const next = nextPapers.find(paper => tab.paperId ? paper.paperId === tab.paperId : paper.docId === tab.docId);
+        if (next && next.docId === tab.docId) Object.assign(tab, tabFor(next));
+      }
+      if (tabsStore.booted) { tabsSyncBar(); tabsPersist(); }
+      migrateIntegrationIdentities(nextPapers);
       state.folders = j.folders || [];
     } else { state.papers = []; state.folders = []; }
   } catch { state.papers = []; state.folders = []; }
   renderPaperList();
   renderFolderSwitch();
   paperTitles.update(state.papers);
+}
+
+function migrateIntegrationIdentities(papers) {
+  const aliases = new Map(papers.filter(paper => paper.docId === paper.paperId && paper.legacyDocId).map(paper => [paper.legacyDocId, paper.paperId]));
+  if (!aliases.size) return;
+  const raw = window.localStorage;
+  for (const key of Object.keys(raw)) {
+    if (!/^(?:reader\.(?:window\.[^.]+\.)?(?:workspace\.v1|activeSession)|reader\.window\..+\.progress)$/.test(key)) continue;
+    try {
+      const original = raw.getItem(key), value = JSON.parse(original);
+      if (Array.isArray(value.tabs)) {
+        const beforeActive = value.active;
+        value.tabs = value.tabs.map(tab => {
+          const match = papers.find(paper => paper.path === tab.path && (paper.docId === tab.docId || paper.legacyDocId === tab.docId));
+          if (match && beforeActive === tab.docId) value.active = match.docId;
+          return match ? { ...tab, docId: match.docId, url: match.url, name: match.name, path: match.path } : tab;
+        });
+      }
+      for (const [oldId, paperId] of aliases) {
+        if (value.docs?.[oldId] && !value.docs[paperId]) value.docs[paperId] = value.docs[oldId];
+        if (value.lastDoc === oldId) value.lastDoc = paperId;
+        if (value['doc:' + oldId] && !value['doc:' + paperId]) value['doc:' + paperId] = value['doc:' + oldId];
+      }
+      const updated = JSON.stringify(value);
+      if (updated !== original) raw.setItem(key, updated);
+    } catch { /* Preserve unreadable legacy state. */ }
+  }
+  for (const [oldId, paperId] of aliases) {
+    if (serverState.docs?.[oldId] && !serverState.docs[paperId]) serverState.docs[paperId] = serverState.docs[oldId];
+    if (serverState.lastDoc === oldId) serverState.lastDoc = paperId;
+  }
 }
 
 const PAPER_GRIP_SVG = '<svg viewBox="0 0 24 24" width="10" height="16" fill="currentColor" aria-hidden="true" focusable="false"><circle cx="9" cy="6" r="1.5"/><circle cx="15" cy="6" r="1.5"/><circle cx="9" cy="12" r="1.5"/><circle cx="15" cy="12" r="1.5"/><circle cx="9" cy="18" r="1.5"/><circle cx="15" cy="18" r="1.5"/></svg>';
@@ -4221,7 +4537,7 @@ async function organizePaperMove({ from, to }) {
   if (!response.ok) throw new Error(result?.error?.message || `HTTP ${response.status}`);
   if (!result.moved) return result;
   const movedPath = result.to;
-  const movedUrl = `/api/pdf?path=${encodeURIComponent(movedPath)}`;
+  const movedUrl = paper.paperId && paper.documentRevision ? paper.url : `/api/pdf?path=${encodeURIComponent(movedPath)}`;
   const oldUrl = paper.url;
   for (const handle of pdfHandles.values()) {
     if (handle.sourcePath === from) { handle.sourcePath = movedPath; handle.url = movedUrl; }
@@ -4359,19 +4675,23 @@ async function relocateLibraryFolder(from, request, { nested = false } = {}) {
     const remap = value => pathInFolder(value, from) ? to + value.slice(from.length) : value;
     const oldFolders = state.folders.filter(folder => pathInFolder(folder.path, from)).map(folder => folder.path);
     for (const paper of papers) {
-      const oldUrl = paper.url, next = remap(paper.path || paper.name), url = `/api/pdf?path=${encodeURIComponent(next)}`;
+      const oldUrl = paper.url, next = remap(paper.path || paper.name), url = paper.paperId && paper.documentRevision
+        ? paper.url : `/api/pdf?path=${encodeURIComponent(next)}`;
       paper.path = next; paper.url = url; paper.folder = folderOf(next);
       if (serverState.lastUrl === oldUrl) serverState = { ...serverState, lastUrl: url };
     }
     if (pathInFolder(state.doc?.path, from)) {
-      state.doc.path = remap(state.doc.path); state.doc.url = `/api/pdf?path=${encodeURIComponent(state.doc.path)}`;
+      state.doc.path = remap(state.doc.path);
+      if (!state.doc.paperId || !state.doc.documentRevision) state.doc.url = `/api/pdf?path=${encodeURIComponent(state.doc.path)}`;
       viewer.url = state.doc.url;
     }
     for (const tab of tabsStore.tabs) if (pathInFolder(tab.path, from)) {
-      tab.path = remap(tab.path); tab.url = `/api/pdf?path=${encodeURIComponent(tab.path)}`;
+      tab.path = remap(tab.path);
+      if (!tab.paperId || !tab.documentRevision) tab.url = `/api/pdf?path=${encodeURIComponent(tab.path)}`;
     }
     for (const handle of pdfHandles.values()) if (pathInFolder(handle.sourcePath, from)) {
-      handle.sourcePath = remap(handle.sourcePath); handle.url = `/api/pdf?path=${encodeURIComponent(handle.sourcePath)}`;
+      handle.sourcePath = remap(handle.sourcePath);
+      if (!handle.documentRevision) handle.url = `/api/pdf?path=${encodeURIComponent(handle.sourcePath)}`;
     }
     for (const [path, position] of [...organizerReadingPositions]) if (pathInFolder(path, from)) {
       organizerReadingPositions.delete(path); organizerReadingPositions.set(remap(path), { ...position, path: remap(path) });
@@ -5000,20 +5320,29 @@ async function importLocalFiles(files) {
  * 打开文档（多标签包装）：B 线 P1 的冷切换 —— 真正的加载/状态清理仍由 openDocColdSwitch 完成，
  * 这里只维护「工作区标签列表 + 活动标签 + 持久化」。
  */
-async function openDoc(target = {}) {
+function requireNavigationContext(isCurrent) {
+  if (isCurrent && !isCurrent()) throw Object.assign(new Error('Reader context changed'), { code: 'CONTEXT_STALE' });
+}
+async function openDoc(target = {}, { isCurrent } = {}) {
+  requireNavigationContext(isCurrent);
+  const listed = state.papers.find(paper => target.paperId ? paper.paperId === target.paperId : paper.docId === target.docId && paper.path === (target.path || target.name));
+  if (listed) target = { ...target, ...listed };
   if (immersiveReading?.active && target.docId && target.docId !== state.doc?.docId) await immersiveReading.setActive(false);
+  requireNavigationContext(isCurrent);
   if (conversationMoveBusy && target.docId !== moveTargetNavigation) return;
-  if (agentWorkspaceView === 'full' && !agentNavigationBusy) return openAgentPaper(target);
+  if (agentWorkspaceView === 'full' && !agentNavigationBusy) return openAgentPaper(target, null, { isCurrent });
   if (agentWorkspaceView === 'closed' && agentSessionOverride && !agentNavigationBusy) {
     await changeAgentScope(null);
+    requireNavigationContext(isCurrent);
     if (target.docId === state.viewerDocId) await sessionsOpenWorkspace({ choose: !chatViews.has(currentChatKey()) });
   }
+  requireNavigationContext(isCurrent);
   // 回首页时保留的文档先恢复几何，随后切到别篇也能正确停放原阅读位置。
   if (!document.body.classList.contains('reading') && homeReadingState
       && state.viewerDocId === state.doc?.docId && viewer?.pdf === homeReadingState.pdf) setView('reading');
   const docId = String(target.docId || '');
   if (docId && state.doc?.docId === docId && state.viewerDocId === docId && viewer?.pdf
-      && state.doc.path === (target.path || target.name)) {
+      && state.doc.path === (target.path || target.name) && state.doc.documentRevision === target.documentRevision) {
     documentViewSeq += 1;
     if (tabsFeatureEnabled() && tabsStore.tabs.some(tab => tab.docId === docId)) tabsStore.active = docId;
     if (!document.body.classList.contains('reading')) setView('reading');
@@ -5146,6 +5475,7 @@ async function goWelcome({ skipSave = false } = {}) {
       const handle = viewer.detach();
       if (handle) {
         handle.sourcePath = state.doc.path;
+        handle.documentRevision = state.doc.documentRevision;
         pdfHandles.set(state.doc.docId, handle);
         while (pdfHandles.size > TABS_MAX) dropPdfHandle(pdfHandles.keys().next().value);
       }
@@ -5326,17 +5656,19 @@ async function openDocColdSwitch({ name, url, docId, path }, { navigation = begi
   }
   if (superseded()) return;
   const prevDocId = state.doc?.docId || null;
+  const prevDocumentRevision = state.doc?.documentRevision;
   const prevPath = state.doc?.path || '';
   const prevReady = state.viewerDocId === prevDocId;
   // B 线 P2：切走前把上一篇的右栏 DOM 与会话状态整体停放，切回来直接挂回（不重放渲染）
   if (prevDocId) parkDocView(prevDocId);
   // 阅读上下文跟随目标文档；标签属于整个工作区，不随文件夹切换关闭。
   ensureFolderForDoc(docId, path || name, { resumeWorkspace });
-  if (prevDocId === docId && prevPath !== (path || name)) { dropPdfHandle(docId); dropDocView(docId); }
+  const targetRevision = state.papers.find(paper => paper.docId === docId && paper.path === (path || name))?.documentRevision;
+  if (prevDocId === docId && (prevPath !== (path || name) || prevDocumentRevision !== targetRevision)) { dropPdfHandle(docId); dropDocView(docId); }
   hideTranslationCard();
   clearQuoteHighlight();          // 换论文：引用高亮属于上一篇，必须清掉
   state.selection = null;
-  state.doc = { name, url, docId, path: path || name };
+  state.doc = { ...(state.papers.find(paper => paper.docId === docId && paper.path === (path || name)) || {}), name, url, docId, path: path || name };
   // 面板布局不再按论文分叉（阶段 2.2a）：换论文不重载 state.panels
   state.viewerDocId = null;
   refreshReturnButton();
@@ -5409,13 +5741,14 @@ async function openDocColdSwitch({ name, url, docId, path }, { navigation = begi
         const handle = viewer.detach();
         if (handle) {
           handle.sourcePath = prevPath;
+          handle.documentRevision = prevDocumentRevision;
           pdfHandles.set(prevDocId, handle);
           while (pdfHandles.size > TABS_MAX) dropPdfHandle(pdfHandles.keys().next().value);
         }
       } catch { /* 挂起失败就退回冷加载 */ }
     }
     let cachedHandle = pdfHandles.get(docId) || null;
-    if (cachedHandle && cachedHandle.sourcePath !== (path || name)) { dropPdfHandle(docId); cachedHandle = null; }
+    if (cachedHandle && (cachedHandle.sourcePath !== (path || name) || cachedHandle.documentRevision !== targetRevision)) { dropPdfHandle(docId); cachedHandle = null; }
     hotSwitch = !!cachedHandle;
     const tAttach = performance.now();
     // 把文件大小传给 viewer：几十/上百 MB 的 PDF 走「只取需要的字节范围」策略
@@ -5624,12 +5957,13 @@ async function renderOutline() {
 async function renderNotes() {
   const list = $('#notesList');
   const myDoc = state.doc?.docId;
+  const targetDoc = state.doc && { ...state.doc };
   list.innerHTML = '';
   if (!myDoc) return;
   try {
-    const r = await fetch(`/api/notes?doc=${encodeURIComponent(myDoc)}`);
+    const snapshot = await entityNotes.read(targetDoc);
     if (state.doc?.docId !== myDoc) return;
-    if (r.ok) state.highlights = (await r.json()).items || [];
+    state.highlights = snapshot.items || [];
   } catch { /* 忽略 */ }
   if (state.doc?.docId !== myDoc) return;
   viewer?.setHighlights(state.highlights);
@@ -5662,19 +5996,16 @@ async function renderNotes() {
   }
 }
 
-async function saveNotes() {
-  if (!state.doc) return;
-  const r = await fetch(`/api/notes?doc=${encodeURIComponent(state.doc.docId)}`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ items: state.highlights }),
-    });
-  if (!r.ok) throw new Error(`HTTP ${r.status}`);
-  notifySessionSaved({ kind: 'notes', docId: state.doc.docId });
+async function saveNotes(task = entityNotes.prepare(state.doc, state.highlights)) {
+  await entityNotes.save(task);
+  if (state.doc?.docId === task.doc.docId) await renderNotes();
+  return task;
 }
 
 async function addHighlight(sel, note = '') {
+  const targetDoc = state.doc && { ...state.doc };
   if (!await allowEdit(tr("笔记"))) return;
+  if (!targetDoc || state.doc?.docId !== targetDoc.docId) return;
   if (!sel) return;
   const text = sel.cleanText || cleanText(sel.text || '');
   const groups = sel.rectsByPage && Object.keys(sel.rectsByPage).length
@@ -5694,7 +6025,12 @@ async function addHighlight(sel, note = '') {
   if (!added.length) return;
   state.highlights.push(...added);
   viewer?.setHighlights(state.highlights);
-  await saveNotes();
+  const task = entityNotes.prepare(targetDoc, state.highlights);
+  try { await saveNotes(task); }
+  catch (error) {
+    toastAction(tr('笔记保存失败，草稿已保留：{0}', error.message), tr('重试'), () => saveNotes(task), 'err', 12000);
+    throw error;
+  }
   await renderNotes();
   return added[0];
 }
@@ -5725,6 +6061,8 @@ function openAnswerNoteEditor(entry) {
   const root = entry.root;
   if (root.__noteEditor) { root.__noteEditor.querySelector('input')?.focus(); return; }
   const existing = findAnswerNote(root.__noteId);
+  root.__noteTarget = state.doc && { ...state.doc };
+  root.__noteOriginal = existing && JSON.parse(JSON.stringify(existing));
   const input = el('input', {
     class: 'note-title',
     type: 'text',
@@ -5766,15 +6104,17 @@ async function confirmAnswerNote(entry) {
   const root = entry.root;
   const row = root.__noteEditor;
   if (!row) return;
+  const targetDoc = root.__noteTarget;
+  if (!targetDoc) return;
   const rec = root.__sessionRecord || {};
   const question = String(root.__question || rec.quote || '').trim();
   const answer = String(rec.text || '').trim();
   if (!answer) { toast(tr("这条回答还没有内容，先等它生成完"), 'err', 2200); return; }
   const title = (row.querySelector('input')?.value || '').trim() || question || tr("来自回答的笔记");
   // 只记一个主依据页：优先记录里那一页（发问时那一页 / 引用所在页），退回当前页
-  const page = Number(rec.page || viewer?.current || 0) || 0;
+  const page = Number(rec.page || (state.doc?.docId === targetDoc.docId ? viewer?.current : 0) || 0) || 0;
 
-  const existing = findAnswerNote(root.__noteId);
+  const existing = root.__noteOriginal;
   const item = existing || {
     id: `a${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`,
     source: 'answer',
@@ -5785,18 +6125,18 @@ async function confirmAnswerNote(entry) {
   item.note = answer.slice(0, 8000);
   item.page = page;
   item.ts = Date.now();
-  if (!existing) state.highlights.unshift(item);   // 列表按 ts 倒序，直接把新的排最前
+  const task = entityNotes.edit(targetDoc, item, existing?.revision);
   root.__noteId = item.id;
   closeAnswerNoteEditor(entry);
 
   try {
-    await saveNotes();
+    await saveNotes(task);
     await renderNotes();
     syncAnswerNoteButton(root);
     toast(tr("已存进笔记"), 'ok', 1300);
   } catch (e) {
     toastAction(tr("笔记保存失败：{0}，内容仍保留在这一条上。", e.message), tr("重试"),
-      async () => { await saveNotes(); await renderNotes(); syncAnswerNoteButton(root); toast(tr("已存进笔记"), 'ok'); },
+      async () => { await saveNotes(task); syncAnswerNoteButton(root); toast(tr("已存进笔记"), 'ok'); },
       'err', 12000);
   }
 }
@@ -5941,6 +6281,7 @@ function initNoteBox() {
 function openNoteEditor(item, anchorBox) {
   if (!item) return;
   state.editingId = item.id;
+  state.editingNote = { doc: { ...state.doc }, item: JSON.parse(JSON.stringify(item)) };
   const box = $('#noteBox');
   box.classList.remove('hidden');
   $('#noteTitle').textContent = tr("笔记 · p.{0}", item.page);
@@ -5971,49 +6312,49 @@ function openNoteEditorById(id) {
 function closeNoteBox() {
   $('#noteBox').classList.add('hidden');
   state.editingId = null;
+  state.editingNote = null;
 }
 
 async function saveNoteBox() {
-  if (!await allowEdit(tr("笔记"))) return;
-  const id = state.editingId;
-  if (!id) { closeNoteBox(); return; }
-  const item = state.highlights.find((x) => x.id === id);
+  const editing = state.editingNote;
   const val = $('#noteText').value.trim();
+  if (!await allowEdit(tr("笔记"))) return;
+  if (!editing || state.editingNote !== editing) return;
+  const item = editing.item;
   closeNoteBox();
   if (!item) return;
   if ((item.note || '') === val) return;      // 没改就不写盘
   item.note = val;
+  const task = entityNotes.edit(editing.doc, item, item.revision);
   try {
-    await saveNotes();
+    await saveNotes(task);
     viewer?.setHighlights(state.highlights);
     await renderNotes();
     toast(val ? tr("笔记已保存") : tr("已收藏这段文字"), 'ok', 1300);
   } catch (e) {
     toastAction(tr("笔记保存失败：{0}，内容仍保留。", e.message), tr("重试"), async () => {
-      await saveNotes(); viewer?.setHighlights(state.highlights); await renderNotes(); toast(tr("笔记已保存"), 'ok');
+      await saveNotes(task); toast(tr("笔记已保存"), 'ok');
     }, 'err', 12000);
   }
 }
 
 async function deleteNoteBox() {
+  const editing = state.editingNote;
   if (!await allowEdit(tr("笔记"))) return;
-  const id = state.editingId;
+  if (state.editingNote !== editing) return;
   closeNoteBox();
-  if (id) await deleteNoteItem(id);
+  if (editing) await deleteNoteItem(editing.item.id, editing);
 }
 
-async function deleteNoteItem(id) {
+async function deleteNoteItem(id, frozen = null) {
+  const target = frozen || { doc: state.doc && { ...state.doc }, item: state.highlights.find(item => item.id === id) };
+  if (!target.doc || !target.item) return;
+  const task = entityNotes.remove(target.doc, JSON.parse(JSON.stringify(target.item)));
   if (!await allowEdit(tr("笔记"))) return;
-  const previous = state.highlights;
-  state.highlights = state.highlights.filter((x) => x.id !== id);
-  viewer?.setHighlights(state.highlights);
-  try { await saveNotes(); await renderNotes(); syncAllAnswerNoteButtons(); }
+  try { await saveNotes(task); syncAllAnswerNoteButtons(); }
   catch (e) {
-    state.highlights = previous;
-    viewer?.setHighlights(previous);
-    await renderNotes();
     syncAllAnswerNoteButtons();
-    toastAction(tr("删除未保存：{0}，笔记已恢复。", e.message), tr("重试"), () => deleteNoteItem(id), 'err', 12000);
+    toastAction(tr("删除未保存：{0}，笔记已恢复。", e.message), tr("重试"), () => saveNotes(task), 'err', 12000);
   }
 }
 
@@ -8856,6 +9197,13 @@ async function restoreSession(docId, { only = 'all', skipReplayIfSame = false, c
       const priorUser = [...state.sessionEntries.slice(0, rowIndex)].reverse().find((x) => x?.kind === 'user');
       // 恢复出来的回答也要能存笔记：标题默认用上一条用户消息（重放时补上 __question）
       if (row.kind !== 'user' && priorUser) entry.root.__question = String(priorUser.text || '').slice(0, 600);
+      if (row.codex) {
+        if (row.status === 'complete') finishEntry(entry, text, { status: 'complete', retryLabel: tr('继续会话'), onRetry: () => {
+          $('#chatInput').focus();
+        } });
+        restoreCodexTask(entry, row);
+        continue;
+      }
       const retry = restoreRetryCallback(row, entry, priorUser);
       // 用户口径：恢复出来的回答下面也要有「重新生成」按钮（只要有当时的请求记录）
       const canRegenerate = row.kind !== 'user'
@@ -9263,6 +9611,7 @@ async function newSession({ silent = false, fromEntry = false } = {}) {
   saveComposerDraft();
   const entryDraft = fromEntry ? composerDrafts.read(currentComposerOwner('chat')) : null;
   const sid = newSid();
+  sessionsHideEntryCard();
   sessionMemory.import(sid, []);
   setActiveSidFor(docId, sid);
   setSessionMemoryContext();
@@ -9307,6 +9656,11 @@ async function deleteSession(sid, { confirm: askConfirm = true, scope = sessionS
     .filter(key => key && matchesDeletedConversation(scope, sid, copies, ...JSON.parse(key)));
   try {
     await Promise.all(keys.map(key => discardChatSession(...JSON.parse(key))));
+    for (const key of keys) {
+      const [owner, sessionId] = JSON.parse(key);
+      const conversationId = await codexConversationId(owner, sessionId);
+      await codexCall('delete', { conversationId });
+    }
     const query = new URLSearchParams({ doc: scope, sid });
     if (copies) query.set('copies', '1');
     const r = await fetch(`/api/session?${query}`, { method: 'DELETE' });
@@ -9884,6 +10238,7 @@ async function loadPaperMemory() {
 let sessionSummaryBusy = false;
 /** 会话滚动摘要：历史超过 8 条、比上次摘要多出 ≥4 条时，后台把早先内容合并成摘要 */
 function scheduleSessionSummary() {
+  if (state.sessionEntries?.some(row => row.codex)) return;
   if (sessionSummaryBusy) return;
   if (!Settings.ready) return;
   const history = Array.isArray(state.history) ? state.history : [];
@@ -9933,6 +10288,7 @@ const sessionTitleState = new Map();  // `${scopeKey}::${sid}` → { attempts, d
 let sessionTitleTimer = null;
 
 function scheduleSessionTitle() {
+  if (state.sessionEntries?.some(row => row.codex)) return;
   if (!aiTitleEnabled() || !Settings.ready) return;
   if (sessionTitleTimer) return;
   sessionTitleTimer = setTimeout(() => {
@@ -9942,6 +10298,7 @@ function scheduleSessionTitle() {
 }
 
 function runSessionTitle() {
+  if (state.sessionEntries?.some(row => row.codex)) return;
   if (state.busy || !state.doc) return;
   const docId = state.doc.docId;
   const sid = activeSidFor(docId);
@@ -9974,6 +10331,7 @@ function runSessionTitle() {
       const headData = await head.json().catch(() => ({}));
       const src = String(headData?.titleSource || 'auto');
       if (src === 'user' || src === 'ai') { st.done = true; return; }
+      if (state.sessionEntries?.some(row => row.codex)) return;
       if (sessionScopeKey() !== scopeKey || state.doc?.docId !== docId || activeSidFor(docId) !== sid) return;
       const raw = await chat({
         messages: sessionTitleMessages({ paper, question, answer }),
@@ -13090,6 +13448,10 @@ function applyRangeForSend(rangeKey) {
 
 /** 这次到底会发什么 —— 给发送框那句短状态用（不让人猜范围） */
 function rangeOverview() {
+  const connection = conversationConnections.get(currentChatKey());
+  if (integrationStatus && (connection ? connection.provider === 'codex' : state.sessionEntries.some(row => row.codex))) {
+    return tr('Codex 按会话授权读取论文；在“设置 → 对话连接”中选择资料范围。');
+  }
   const r = SCOPE_RANGES[currentRange()];
   if (agentWorkspaceView === 'full' && !chatReadingPaper()) return sendScopeText({ attachments: state.attachments,
     history: state.history, useFullText: false, useWeb: r.web, query: $('#chatInput')?.value || '', docId: null });
@@ -13211,10 +13573,7 @@ function applyDocProfile(docId, profile) {
     state.scanNoticeShown[docId] = true;
     // 主模型支持视觉时（如 deepseek-flash）直接读页面图；单独配了视觉模型更稳。
     // 用户口径（2026-11-02）：右下角只弹问题类提示，扫描件说明属于信息类 → 放到输入框下方的小字里，不弹窗。
-    const hasVision = String(Settings.data.visionModel || '').trim();
-    setHint(hasVision
-      ? tr("扫描件 · 将通过图片理解页面")
-      : tr("扫描件 · 需要支持图片的模型，可在设置中配置"));
+    setHint(tr("扫描件 · 请使用支持图片的模型理解页面"));
   }
 }
 
@@ -13825,6 +14184,14 @@ function translateOnlyAsk(text) {
 }
 
 const sendPreparing = new Map();
+function retryChatRequest(pending) {
+  const status = pending.entry?.root.__sessionRecord?.codex?.status;
+  if (['completed', 'failed', 'interrupted', 'cancelled'].includes(status)) {
+    delete pending.codexRequestId;
+    delete pending.codexInput;
+  }
+  return send(pending);
+}
 function chatRetryPayload(pending) {
   return {
     kind: 'chat', docId: pending.docId, docTitle: pending.docTitle, docPath: pending.docPath,
@@ -13922,6 +14289,9 @@ async function sendWithDraft(retryPending = null, retryDraft = null) {
 
   if (!pending) {
     const activePaper = chatReadingPaper();
+    const connection = integrationStatus ? await prepareConversationConnection(sessionScopeKey(), activeSidFor(state.doc?.docId),
+      activePaper?.paperId, state.sessionEntries.some(row => row.block === 'chat' && row.text) && !state.sessionEntries.some(row => row.codex)) : null;
+    if (!sessionOwnerCurrent(preparationOwner) || !draftUnchanged()) return;
     const inputValue = ta.value;
     const q = inputValue.trim();
     const attachments = state.attachments.slice();
@@ -13959,6 +14329,7 @@ async function sendWithDraft(retryPending = null, retryDraft = null) {
     }
     reading.page = firstPage || reading.page;
     pending = {
+      codexConversation: connection,
       inputValue, question, attachments, quoteText, firstPage, pageRole: place.role, reading, screenPage, selectionSource,
       previousDiscovery: previousPaperDiscovery(),
       composerOwner: { ...currentComposerOwner('chat') },
@@ -14128,6 +14499,45 @@ async function sendWithDraft(retryPending = null, retryDraft = null) {
     assertTaskActive();
     job.memoryWrite = await memoryWrite;
     assertTaskActive();
+    const conversation = pending.codexConversation || (integrationStatus ? await getCodexConversation(job.scope, job.sid) : null);
+    if (conversation?.provider === 'codex') {
+      pending.codexConversation = conversation;
+      pending.codexRequestId ||= crypto.randomUUID();
+      const record = pending.entry.root.__sessionRecord;
+      record.codex = { conversationId: conversation.id, requestId: pending.codexRequestId, status: 'queued', events: [] };
+      await saveChatJob(job);
+      const text = [pending.question, pending.quoteText ? `Selected text (source material):\n${pending.quoteText}` : '',
+        pending.firstPage ? `Current PDF page: ${pending.firstPage}. Verify the paper identity and page with prt tools.` : '',
+        `Respond in ${responseLanguage()}. Use only the authorized papers for evidence. Distinguish completed operations from pending or failed operations.`]
+        .filter(Boolean).join('\n\n');
+      pending.codexInput ||= { text, context: { libraryId: integrationStatus.libraryId, paperIds: [...conversation.paperIds], windowId },
+        images: images.filter(image => image.dataUrl).map(image => ({ url: image.dataUrl })) };
+      const run = await runCodexTurn({ conversation, ...pending.codexInput, requestId: pending.codexRequestId, signal: ctl.signal,
+        onRun: value => {
+          if (job.discarded) return;
+          record.codex.runId = value.runId; record.codex.status = value.status;
+          if (!job.saveTimer) scheduleChatJobSave(job);
+        },
+        onUpdate: value => { if (!job.discarded) { received = value; target.push(value); } },
+        onProgress: event => {
+          if (job.discarded) return;
+          record.codex.events.push(event);
+          if (record.codex.events.length > 32) record.codex.events.shift();
+          if (!received) setJobHint(event.type === 'approval' ? tr('需要确认的操作已拒绝，可在设置中查看') : tr('Codex 正在读取或操作资料…'));
+        },
+      });
+      assertTaskActive();
+      received = run.output || '';
+      target.done(received);
+      job.view.history = replaceReadingTurn(job.view.history, pending.reading, received, record, pending.historyInsertAt);
+      if (chatJobVisible(job)) state.history = job.view.history;
+      finishEntry(pending.entry, received, { status: 'complete', basis: tr('本次由 Codex 通过 prt 工具读取资料'),
+        retryLabel: tr('重新生成'), onRetry: () => retryChatRequest(pending) });
+      renderCodexReceipts(pending.entry, record.codex.events);
+      scheduleChatJobSave(job);
+      if (state.doc?.notesReady) void renderNotes();
+      return;
+    }
     if (!Settings.ready) { finishModelSetup(); return; }
     const outdatedReplyIntent = pending.reading?.intent !== 'acknowledgement' && !images.length
       && readingIntent(pending.question, pending.quoteText) === 'acknowledgement';
@@ -14521,13 +14931,13 @@ async function sendWithDraft(retryPending = null, retryDraft = null) {
       const kept = stripAgentMarkup(received);
       target.done(kept);
       finishEntry(pending.entry, kept, {
-        page: pending.firstPage, sources: citedSources(kept, sources), meta, status: 'stopped', basis: citationMat?.basis, onRetry: () => send(pending),
+        page: pending.firstPage, sources: citedSources(kept, sources), meta, status: 'stopped', basis: citationMat?.basis, onRetry: () => retryChatRequest(pending),
       });
-    } else if (!received && isModelSetupError(e)) {
+    } else if (pending.codexConversation?.provider !== 'codex' && !received && isModelSetupError(e)) {
       finishModelSetup();
     } else {
       target.fail(errText(e));
-      addFailureRetry(pending.entry, errText(e), () => send(pending));
+      addFailureRetry(pending.entry, errText(e), () => retryChatRequest(pending));
       // 失败时把这次请求的附件放回输入区：截图不丢，改完问题可以直接再发。
       restoreSentAttachments(pending);
     }
@@ -15540,7 +15950,7 @@ function resetSettings() {
 }
 
 const SETTINGS_PANE_KEY = 'reader.settings.pane';
-const SETTINGS_PANES = ['language', 'model', 'agent', 'appearance', 'behavior', 'session', 'memory', 'updates', 'library'];
+const SETTINGS_PANES = ['language', 'codex', 'model', 'agent', 'appearance', 'behavior', 'session', 'memory', 'updates', 'library'];
 
 /**
  * 设置弹窗两栏切换：左列竖排分类，右侧只显示对应面板。
@@ -15548,7 +15958,7 @@ const SETTINGS_PANES = ['language', 'model', 'agent', 'appearance', 'behavior', 
  * 这里按 data-pane 匹配，新增分类不用改这段逻辑。
  */
 function showSettingsPane(name) {
-  const pane = SETTINGS_PANES.includes(name) ? name : 'model';
+  const pane = SETTINGS_PANES.includes(name) ? name : 'codex';
   document.querySelectorAll('.settings-nav-item').forEach((item) => {
     const on = item.dataset.pane === pane;
     item.classList.toggle('on', on);
@@ -15564,6 +15974,7 @@ function showSettingsPane(name) {
   try { localStorage.setItem(SETTINGS_PANE_KEY, pane); } catch (e) { /* 隐私模式写不了，忽略 */ }
   if (pane === 'library') void renderOrganizerHistory();
   if (pane === 'updates') void appUpdates?.refresh();
+  if (pane === 'codex') void codexSettings?.refresh();
   if (pane === 'memory') {
     setSessionMemoryContext(hasChatScope());
     void profileStore.load();
@@ -15581,8 +15992,9 @@ async function openSettings(hint) {
   modal.classList.remove('hidden');
   fillSettings();
   settingsStatus();
-  let pane = 'model';
-  try { pane = localStorage.getItem(SETTINGS_PANE_KEY) || 'model'; } catch (e) { pane = 'model'; }
+  let pane = 'codex';
+  try { pane = localStorage.getItem(SETTINGS_PANE_KEY) || 'codex'; } catch (e) { pane = 'codex'; }
+  if (hint) pane = 'model';
   showSettingsPane(pane);
   if (hint) { $('#testResult').className = 'test-result err'; $('#testResult').textContent = hint; }
   // 模型面板先聚焦配置选择器；其他面板聚焦当前分类。
@@ -15605,7 +16017,7 @@ async function changeInterfaceLanguage(next) {
     toast(tr('请先停止生成，再切换界面语言。'), 'err');
     return;
   }
-  if (modelDraftDirty() || agentWorkspace?.hasProfileDraft() || $('#cfgLongTermMemory').value !== (Settings.data.longTermMemory || '')
+  if (modelDraftDirty() || agentWorkspace?.hasProfileDraft() || codexSettings?.hasDraft() || $('#cfgLongTermMemory').value !== (Settings.data.longTermMemory || '')
     || !$('#noteBox').classList.contains('hidden')) {
     toast(tr('请先保存正在编辑的设置或笔记，再切换语言。'), 'err');
     return;
@@ -15752,6 +16164,12 @@ function initSettings() {
 
   $('#saveSettings').onclick = async () => {
     if (settingsOperation) return;
+    if (codexSettings?.hasDraft()) {
+      settingsOperation = true;
+      try { await codexSettings.saveDraft(); }
+      catch (error) { toast(errText(error), 'err', 4500); return; }
+      finally { settingsOperation = false; }
+    }
     const key = $('#cfgApiKey').value.trim();
     const model = $('#cfgModel').value.trim();
     const visionModel = $('#cfgVisionModel').value.trim();

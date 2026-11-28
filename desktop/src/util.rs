@@ -135,8 +135,13 @@ fn looks_like_doc_id(s: &str) -> bool {
     (6..=10).contains(&hex.len()) && hex.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
+pub fn is_stable_paper_id(value: &str) -> bool {
+    value.strip_prefix("paper_").is_some_and(|hex| hex.len() == 32
+        && hex.bytes().all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte)))
+}
+
 pub fn doc_id_of(name: &str) -> String {
-    if looks_like_doc_id(name) {
+    if is_stable_paper_id(name) || looks_like_doc_id(name) {
         return name.to_string();
     }
     let mut h: u32 = 5381;
@@ -331,6 +336,42 @@ pub fn safe_join(base: &Path, rel: &str) -> Option<PathBuf> {
         return None;
     }
     Some(out)
+}
+
+pub fn is_reserved_paper_name(name: &str) -> bool {
+    name.trim_end_matches([' ', '.']).eq_ignore_ascii_case(".__prt_integration_trash")
+}
+
+pub fn is_link_metadata(metadata: &std::fs::Metadata) -> bool {
+    #[cfg(windows)] {
+        use std::os::windows::fs::MetadataExt;
+        metadata.file_attributes() & 0x400 != 0
+    }
+    #[cfg(not(windows))] { metadata.file_type().is_symlink() }
+}
+
+pub fn safe_paper_join(rel: &str) -> Option<PathBuf> {
+    let base = &dirs().papers;
+    let target = safe_join(base, rel)?;
+    let relative = target.strip_prefix(base).ok()?;
+    let canonical_root = base.canonicalize().ok()?;
+    let mut current = base.clone();
+    for component in relative.components() {
+        if is_reserved_paper_name(component.as_os_str().to_str()?) { return None; }
+        current.push(component);
+        match std::fs::symlink_metadata(&current) {
+            Ok(metadata) => {
+                if is_link_metadata(&metadata) { return None; }
+                let canonical = current.canonicalize().ok()?;
+                if canonical.strip_prefix(&canonical_root).ok()?.components().any(|part| {
+                    part.as_os_str().to_str().map_or(true, is_reserved_paper_name)
+                }) { return None; }
+            },
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {},
+            Err(_) => return None,
+        }
+    }
+    Some(target)
 }
 
 /// 静态资源：把已经 `decodeURIComponent` 过的路径变成 rust-embed 的 key。

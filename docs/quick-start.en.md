@@ -2,7 +2,11 @@
 
 [Home](../README.en.md) · [中文指南](使用说明书.md)
 
-This guide covers the current main branch (v1.4.4), including Windows installation, migration from portable copies, in-app updates, memory management, file locations, cross-file questions, and background generation. Available downloads are listed in [Releases](https://github.com/975952/prt/releases/latest).
+This guide covers the current v1.5.0 main branch. See the [Codex integration guide](codex-integration.md) for runtime connection, paper access, migration, receipts and recovery. Available downloads are listed in [Releases](https://github.com/975952/prt/releases/latest).
+
+The existing assistant, model profiles, persona settings and chats remain available. In a new empty chat, choose **Original model interface** or **Codex** under **Settings → Conversation connection**. Codex uses the local runtime and its account or existing provider without a second prt model. Choose papers before the first turn, or leave access empty for general chat. Stopping does not undo saved notes; use the operation history for conditional undo.
+
+Existing conversations keep their original connection; switching connection requires a new chat. Legacy prt memory is not copied into Codex threads automatically. Standalone translation and legacy classification still use their configured prt model.
 
 Name an imported file and page in your question to read it without opening it on screen. Comparisons can specify a different page for each file. “Next page” follows the previous source; “current page” refers to the visible file. Use a full path when names or editions are ambiguous. Page numbers initially refer to PDF positions; printed book numbers may require checking an offset. Stopping rejects late output, and regenerating replaces both the answer and its corresponding conversation history.
 
@@ -40,9 +44,9 @@ The import panel stays visible with queued, converting, completed and failed tas
 
 Choose **Open PDF / PPT**, or drop `.ppt` / `.pptx` files into the library or a folder. Multiple files are supported. Conversion uses Microsoft PowerPoint installed on Windows; complete Office first-run setup first. Files stay on your computer. The limit is 256 MB per source file, with a conversion timeout of about two minutes. The resulting PDF is added to the library and opens automatically for a single-file import. The original presentation is unchanged; only the PDF is stored in the library. Existing PDFs are preserved using numbered filenames. Animation and media become static pages; encrypted or damaged presentations may fail.
 
-## Connect an AI service
+## Connect the original AI service
 
-In **Settings → Model**, enter the service URL, model name, and API key. Save the profile and test the connection. Use a vision-capable model for screenshots and scanned pages. Keep the API key private.
+For standalone translation, legacy classification or original direct-model chats, use **Settings → Model connection** to enter the service URL, model name and API key. Save and test the profile. This is optional for Codex conversations. Use a vision-capable model for image questions and keep credentials private.
 
 Select text to translate (`T`), explain (`E`), or add it to a question (`Q`). Use screenshot selection (`R`) for figures or pages without a text layer. You can also paste text into Translation or type a question in Chat. Press Enter to send and Shift+Enter for a new line.
 

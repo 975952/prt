@@ -10,6 +10,96 @@ const { Readable } = require('stream');
 const sec = require('./security');
 const modelProfiles = require('./model-profiles');
 const { convertPowerPoint, conversionStatus } = require('./powerpoint');
+const { createAppService, sameOrigin } = require('./integration/app-service');
+const { downloadPublicPdf, MAX_REDIRECTS } = require('./integration/pdf-download');
+const { directory: trustedDirectory } = require('./integration/library-fs');
+let integrationApp = null;
+let integrationAliases = Object.create(null);
+const isStablePaperId = value => typeof value === 'string' && value.length === 38 && /^paper_[0-9a-f]{32}$/.test(value);
+
+async function decorateIntegrationPapers(body) {
+  if (!integrationApp) return body;
+  const status = await integrationApp.refresh();
+  integrationAliases = status.migrationEnabled ? status.aliasOwners || Object.create(null) : Object.create(null);
+  const listing = await integrationApp.library.call('prt_list_papers', { limit: 20000 }, integrationApp.localActor());
+  const mapped = new Map(listing.papers.map(paper => [paper.path, paper]));
+  for (const paper of body.papers) {
+    const record = mapped.get(paper.path);
+    if (!record) { paper.integrationUnavailable = true; continue; }
+    Object.assign(paper, { paperId: record.paperId, libraryId: record.libraryId, documentRevision: record.documentRevision,
+      locationRevision: record.locationRevision, legacyDocId: record.legacyDocId, notesReady: record.notesReady });
+    paper.url = `/api/pdf?paperId=${encodeURIComponent(record.paperId)}&documentRevision=${encodeURIComponent(record.documentRevision)}`;
+    if (status.migrationEnabled) paper.docId = record.paperId;
+  }
+  body.integration = { libraryId: status.libraryId, migrationEnabled: status.migrationEnabled };
+  return body;
+}
+
+const PROGRESS_TOMBSTONES = '_integrationProgressTombstones';
+let progressQueue = Promise.resolve();
+function queueProgress(task) {
+  const queued = progressQueue.then(task);
+  progressQueue = queued.catch(() => {});
+  return queued;
+}
+async function currentProgressAliases() {
+  const status = await integrationApp.refresh();
+  return status.migrationEnabled ? status.aliasOwners : {};
+}
+function progressTime(value) {
+  return Number.isSafeInteger(value?.ts) && value.ts >= 0 ? value.ts : 0;
+}
+function mapIntegrationProgress(value, aliases) {
+  const { [PROGRESS_TOMBSTONES]: deleted = {}, ...copy } = value;
+  if (!Object.keys(aliases).length && !Object.keys(deleted).length) return copy;
+  copy.docs = { ...value.docs };
+  for (const [legacy, paperId] of Object.entries(aliases)) {
+    if (!paperId) continue;
+    const floor = deleted[paperId];
+    if (floor !== undefined) {
+      delete copy.docs[legacy];
+      if (copy.lastDoc === legacy) Object.assign(copy, { lastDoc: null, lastUrl: null, lastName: null });
+      continue;
+    }
+    if (value.docs?.[legacy] && (!copy.docs[paperId] || progressTime(value.docs[legacy]) > progressTime(copy.docs[paperId]))) copy.docs[paperId] = value.docs[legacy];
+    if (copy.lastDoc === legacy) copy.lastDoc = paperId;
+  }
+  for (const [paperId, floor] of Object.entries(deleted)) {
+    if (progressTime(copy.docs[paperId]) > floor) continue;
+    delete copy.docs[paperId];
+    if (copy.lastDoc === paperId) Object.assign(copy, { lastDoc: null, lastUrl: null, lastName: null });
+  }
+  return copy;
+}
+
+async function applyTrustedLibraryChange(params, operationId = crypto.randomUUID()) {
+  const actor = integrationApp.localActor();
+  const plan = await integrationApp.library.call('prt_plan_library_change', params, actor);
+  await integrationApp.library.call('approve_library_change', { planId: plan.planId, digest: plan.digest }, actor);
+  return integrationApp.dispatch('prt_apply_library_change', { planId: plan.planId, digest: plan.digest, operationId }, actor);
+}
+
+async function moveStablePaper(from, destinationPath, action = 'move') {
+  const paper = await integrationApp.library.call('resolve_legacy', { path: from }, integrationApp.localActor());
+  return applyTrustedLibraryChange({ action, paperId: paper.paperId, documentRevision: paper.documentRevision,
+    locationRevision: paper.locationRevision, ...(destinationPath ? { destinationPath } : {}) });
+}
+
+async function importStablePaper(absDir, name, folder, bytes) {
+  for (let attempt = 0; attempt < 30; attempt++) {
+    const final = await uniquePdfNameInDir(absDir, name);
+    const destinationPath = folder ? `${folder}/${final}` : final;
+    try {
+      const paper = await integrationApp.library.importPdf({ destinationPath, bytes, operationId: crypto.randomUUID() }, integrationApp.localActor());
+      integrationApp.markChanged('library');
+      const stat = await fsp.stat(path.join(absDir, final));
+      return { ...paper, ok: true, name: final, folder, path: destinationPath, size: stat.size, mtime: stat.mtimeMs,
+        docId: integrationApp.status.migrationEnabled ? paper.paperId : docIdOf(final),
+        url: `/api/pdf?paperId=${encodeURIComponent(paper.paperId)}&documentRevision=${encodeURIComponent(paper.documentRevision)}` };
+    } catch (error) { if (error.code !== 'PATH_CONFLICT') throw error; }
+  }
+  throw Object.assign(new Error('Too many simultaneous imports'), { code: 'PATH_CONFLICT' });
+}
 
 const ROOT = __dirname;
 const PUBLIC_DIR = path.join(ROOT, 'public');
@@ -116,6 +206,7 @@ async function readJsonBodyOrReq(req, res, limit) {
 function safeJoin(base, rel) {
   const cleaned = String(rel || '').replace(/\\/g, '/').replace(/^\/+/, '');
   if (!cleaned || cleaned.includes('\0')) return null;
+  if (base === PAPERS_DIR && cleaned.split('/').some(part => part.toLowerCase() === '.__prt_integration_trash')) return null;
   const abs = path.resolve(base, cleaned);
   const relToBase = path.relative(base, abs);
   if (relToBase.startsWith('..') || path.isAbsolute(relToBase)) return null;
@@ -125,6 +216,7 @@ function safeJoin(base, rel) {
 const DOC_ID_RE = /^(.{1,64})-([0-9a-f]{6,10})$/;
 function docIdOf(name) {
   const s = String(name);
+  if (isStablePaperId(s)) return s;
   if (DOC_ID_RE.test(s)) return s;          // 已经是 docId → 幂等返回
   let h = 5381;
   for (let i = 0; i < s.length; i++) h = ((h * 33) ^ s.charCodeAt(i)) >>> 0;
@@ -133,6 +225,10 @@ function docIdOf(name) {
 }
 
 function docKeyCandidates(doc) {
+  if (isStablePaperId(doc)) {
+    const aliases = Object.entries(integrationAliases).filter(([, owner]) => owner === doc).map(([alias]) => alias);
+    return [...new Set([doc, ...aliases.flatMap(alias => docKeyCandidates(alias))])];
+  }
   const out = [];
   const push = (v) => { if (v && !out.includes(v)) out.push(v); };
   // ① 新键：幂等 docIdOf（传 docId 会原样返回，传文件名会哈希）
@@ -623,6 +719,7 @@ async function listPapers() {
     const items = [];
     for (const e of entries) {
       if (/[\\/\u0000]/.test(e.name)) continue;
+      if (e.name.toLowerCase() === '.__prt_integration_trash' || e.isSymbolicLink()) continue;
       const childRel = rel ? `${rel}/${e.name}` : e.name;
       const st = await fsp.stat(path.join(absDir, e.name)).catch(() => null);
       if (!st) continue;
@@ -685,7 +782,7 @@ async function listPapers() {
   return { folders, papers };
 }
 
-/** 在指定目录里找不重名的 PDF 文件名（重名加 (2)(3)）；size 同则视为同一份直接复用 */
+/** Never identify duplicate papers from a filename or byte length. */
 async function uniquePdfNameInDir(absDir, base, size) {
   const ext = path.extname(base);
   const stem = base.slice(0, base.length - ext.length);
@@ -694,7 +791,7 @@ async function uniquePdfNameInDir(absDir, base, size) {
     const abs = path.join(absDir, candidate);
     try {
       const st = await fsp.stat(abs);
-      if (size != null && st.size === size) return candidate;
+      void st;
     } catch {
       return candidate;
     }
@@ -796,7 +893,8 @@ async function handleDeletePaper(req, res, url) {
     return sendJson(res, 500, { error: { message: '读取文件失败，请重试' } });
   }
   try {
-    await fsp.unlink(abs);
+    if (integrationApp) await moveStablePaper(rel, null, 'remove');
+    else await fsp.unlink(abs);
   } catch (e) {
     sec.diag(`删除 papers/ 文件失败: ${e && e.message}`);
     return sendJson(res, 500, { error: { message: '删除失败：文件可能正被其它程序占用' } });
@@ -824,6 +922,7 @@ async function handleCreateFolder(req, res, url) {
     return sendJson(res, 404, { error: { message: '父文件夹不存在' } });
   }
   try {
+    await trustedDirectory(absParent, true);
     const final = await uniqueFolderName(absParent, name);
     await fsp.mkdir(path.join(absParent, final));
     const rel = parent ? `${parent}/${final}` : final;
@@ -855,7 +954,9 @@ async function handleRenameFolder(req, res, url) {
     return sendJson(res, 409, { error: { message: `已存在同名文件夹「${to}」` } });
   } catch { /* 无冲突，可用 */ }
   try {
-    await fsp.rename(absFrom, absTo);
+    if (integrationApp) await applyTrustedLibraryChange({ action: 'rename_folder', sourcePath: from,
+      destinationPath: path.posix.join(path.posix.dirname(from), to) });
+    else await fsp.rename(absFrom, absTo);
   } catch (e) {
     sec.diag(`重命名文件夹失败: ${e && e.message}`);
     return sendJson(res, 500, { error: { message: '重命名失败：文件夹可能正被其它程序占用' } });
@@ -909,6 +1010,16 @@ async function handleDeleteFolder(req, res, url) {
   }
   await collect(abs, rel);
   try {
+    if (integrationApp) {
+      if (mode === 'recursive') await applyTrustedLibraryChange({ action: 'remove_folder', sourcePath: rel });
+      else {
+        for (const paper of pdfs) {
+          const final = await uniquePdfNameInDir(PAPERS_DIR, path.basename(paper.abs));
+          await moveStablePaper(paper.rel, final);
+        }
+        await deleteEmptyFolderTree(rel);
+      }
+    } else {
     if (mode === 'to-root') {
       // PDF 移到根（同名自动加后缀），再删空文件夹树
       for (const p of pdfs) {
@@ -922,6 +1033,7 @@ async function handleDeleteFolder(req, res, url) {
       }
     }
     await fsp.rm(abs, { recursive: true, force: true });
+    }
   } catch (e) {
     sec.diag(`删除文件夹失败: ${e && e.message}`);
     return sendJson(res, 500, { error: { message: '删除文件夹失败：文件夹可能正被其它程序占用' } });
@@ -1069,6 +1181,14 @@ async function organizeMovePdf(raw) {
   const destinationDirectory = await organizerDirectory(root, to, true);
   if (sourceDirectory === destinationDirectory) return { ok: true, from, to: from, name, moved: false };
   const destination = path.join(destinationDirectory, name);
+  if (integrationApp) {
+    const newRel = to ? `${to}/${name}` : name;
+    try {
+      await moveStablePaper(from, newRel);
+      await updatePaperOrderAfterMove(from, newRel);
+      return { ok: true, from, to: newRel, name, moved: true };
+    } catch (error) { throw organizerMoveError(409, error.code || '书架已改变，请刷新后重试'); }
+  }
   // link is an atomic no-clobber operation. Never infer duplicate contents from
   // equal sizes, and never rename a PDF whose name owns its notes and progress.
   try { await fsp.link(source, destination); }
@@ -1138,14 +1258,6 @@ async function handleMove(req, res, url) {
     const tst = await fsp.stat(targetAbs);
     if (isFolder) {
       finalName = await uniqueFolderName(absToDir, finalName);
-    } else if (tst.size === st.size) {
-      // 目标已有同一份文件（同名同 size）→ 直接删源，等效移动完成
-      await fsp.unlink(absFrom);
-      const newRel = to ? `${to}/${finalName}` : finalName;
-      const order = (await readPaperOrder()).filter((n) => n !== from);
-      await writePaperOrder(order);
-      console.log(`[move] ${from} -> ${newRel} (去重)`);
-      return sendJson(res, 200, { ok: true, from, to: newRel, name: finalName, moved: true });
     } else {
       finalName = await uniquePdfNameInDir(absToDir, finalName);
     }
@@ -1153,7 +1265,10 @@ async function handleMove(req, res, url) {
 
   const absNew = path.join(absToDir, finalName);
   try {
-    await fsp.rename(absFrom, absNew);
+    if (integrationApp) {
+      if (isFolder) await applyTrustedLibraryChange({ action: 'move_folder', sourcePath: from, destinationPath: to ? `${to}/${finalName}` : finalName });
+      else await moveStablePaper(from, to ? `${to}/${finalName}` : finalName);
+    } else await fsp.rename(absFrom, absNew);
   } catch (e) {
     sec.diag(`移动失败: ${e && e.message}`);
     return sendJson(res, 500, { error: { message: '移动失败：文件可能正被其它程序占用' } });
@@ -1868,78 +1983,6 @@ function checkFetchUrl(raw, checkPrivate = true) {
 }
 
 /** 重定向跳数上限（审计 §P1：例如最多 3 跳） */
-const MAX_REDIRECTS = 3;
-
-/** ReadableStream → Buffer，边读边计数，超过 max 立刻取消（避免超大响应吃内存） */
-async function readCapped(body, max) {
-  if (!body) return { buffer: Buffer.alloc(0) };
-  const chunks = [];
-  let size = 0;
-  const reader = body.getReader();
-  try {
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      if (!value || !value.length) continue;
-      size += value.length;
-      if (size > max) {
-        await reader.cancel().catch(() => {});
-        return { over: size };
-      }
-      chunks.push(Buffer.from(value));
-    }
-  } catch (e) {
-    try { await reader.cancel(); } catch { /* ignore */ }
-    return { error: e };
-  }
-  return { buffer: Buffer.concat(chunks) };
-}
-
-async function fetchWithSafety(rawTarget, { headers, timeoutMs = 60000, checkPrivateOnFirstHop = true } = {}) {
-  let current = rawTarget;
-  for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
-    const checkPrivate = hop === 0 ? checkPrivateOnFirstHop : true;
-    const checked = checkFetchUrl(current, checkPrivate);
-    if (checked.error) return { error: checked.error, status: 400 };
-    const ctl = new AbortController();
-    const timer = setTimeout(() => ctl.abort(), timeoutMs);
-    let resp;
-    try {
-      resp = await fetch(checked.url.href, {
-        redirect: 'manual',
-        signal: ctl.signal,
-        headers,
-      });
-    } catch (e) {
-      return { error: `下载失败：${sec.sanitizeMessage(e && e.message, '网络请求失败')}`, status: 502 };
-    } finally {
-      clearTimeout(timer);
-    }
-
-    // fetch 的 redirect:'manual' 在浏览器里返回 opaque-redirect，在 Node 里就是普通 3xx 响应
-    const loc = resp.status >= 300 && resp.status < 400 ? resp.headers.get('location') : null;
-    if (!loc) {
-      if (resp.status >= 300 && resp.status < 400) {
-        return { error: '对方返回了一个没有 Location 的跳转', status: 502 };
-      }
-      return { resp, finalUrl: checked.url.href };
-    }
-    // 3xx：先丢掉这次响应体，再重新走一遍协议/主机检查
-    try { await resp.body?.cancel(); } catch { /* ignore */ }
-    let next;
-    try {
-      next = new URL(loc, checked.url).href;   // 相对 Location 也要支持
-    } catch {
-      return { error: '对方返回的跳转地址不合法', status: 502 };
-    }
-    if (hop === MAX_REDIRECTS) {
-      return { error: `跳转次数过多（超过 ${MAX_REDIRECTS} 次），已停止`, status: 502 };
-    }
-    sec.diag(`/api/import-pdf 跟随跳转 → ${next}`);
-    current = next;
-  }
-  return { error: '跳转次数过多，已停止', status: 502 };
-}
 
 /** 从 URL 或 Content-Disposition 里猜一个像样的文件名 */
 function guessPdfName(finalUrl, disposition) {
@@ -1975,65 +2018,35 @@ async function handleImportPdf(res, url) {
   if (!target) return sendJson(res, 400, { error: { message: '缺少 url' } });
   if (target.length > 2000) return sendJson(res, 400, { error: { message: 'url 过长' } });
 
-  // 初始 URL 先检查一次（错误码/文案与从前一致），随后每一跳都会再检查一次。
-  // 这里直连就已经挡掉内网地址（不发出任何请求）；重定向目标由 fetchWithSafety
-  // 逐跳检查 —— 所以把「第一跳已检查过」透传下去，避免直连日志里出现两条同样的判定。
-  const first = checkFetchUrl(target);
-  if (first.error) return sendJson(res, 400, { error: { message: first.error } });
-
-  const got = await fetchWithSafety(target, {
-    checkPrivateOnFirstHop: false,
-    headers: {
-      'User-Agent': SEARCH_UA,
-      Accept: 'application/pdf,*/*;q=0.8',
-    },
-  });
-  if (got.error) {
-    if (got.status && got.status !== 502) return sendJson(res, got.status, { error: { message: got.error } });
-    sec.diag(`/api/import-pdf 失败 target=${sec.scrubText(target)} err=${got.error}`);
-    return sendJson(res, 502, { error: { message: got.error } });
+  const checked = checkFetchUrl(target);
+  if (checked.error) return sendJson(res, 400, { error: { message: checked.error } });
+  let downloaded;
+  try { downloaded = await downloadPublicPdf(target, { maxBytes: MAX_IMPORT }); }
+  catch (error) {
+    const errors = {
+      IMPORT_URL_INVALID: [400, '链接格式无效'],
+      IMPORT_ADDRESS_DENIED: [400, '内网地址不允许导入'],
+      FILE_TOO_LARGE: [413, 'PDF 文件超过大小限制'],
+      INVALID_PDF: [400, '这个链接不是 PDF，请检查 PDF 直链'],
+    };
+    const [status, message] = errors[error.code] || [502, '下载 PDF 失败，请检查链接后重试'];
+    return sendJson(res, status, { error: { code: error.code || 'IMPORT_DOWNLOAD_FAILED', message } });
   }
-  const resp = got.resp;
-
-  if (!resp.ok) {
-    return sendJson(res, 502, { error: { message: `对方返回 ${resp.status}，没能拿到 PDF` } });
-  }
-  const declared = Number(resp.headers.get('content-length') || 0);
-  if (declared > MAX_IMPORT) {
-    return sendJson(res, 413, { error: { message: `文件太大（${Math.round(declared / 1048576)}MB）` } });
-  }
-
-  // 边读边计数：没有 Content-Length（chunked）时也不能让内存无上限地涨
-  const read = await readCapped(resp.body, MAX_IMPORT);
-  if (read.over) {
-    return sendJson(res, 413, { error: { message: `文件太大（超过 ${Math.round(MAX_IMPORT / 1048576)}MB）` } });
-  }
-  if (read.error) {
-    sec.diag(`/api/import-pdf 读取内容失败: ${read.error && read.error.message}`);
-    return sendJson(res, 502, { error: { message: `读取内容失败：${sec.sanitizeMessage(read.error && read.error.message, '网络中断')}` } });
-  }
-  const body = read.buffer;
-  if (body.length > MAX_IMPORT) {
-    return sendJson(res, 413, { error: { message: `文件太大（${Math.round(body.length / 1048576)}MB）` } });
-  }
-  if (!body.length) return sendJson(res, 400, { error: { message: '下回来的是空文件' } });
-  if (body.subarray(0, 5).toString('latin1') !== '%PDF-') {
-    return sendJson(res, 400, { error: { message: '这个链接不是 PDF（可能是个网页，试着直接找 PDF 直链）' } });
-  }
-
-  const wanted = sanitizePdfName(url.searchParams.get('name') || guessPdfName(resp.url || got.finalUrl || target, resp.headers.get('content-disposition')));
+  const { bytes: body, finalUrl, disposition } = downloaded;
+  const wanted = sanitizePdfName(url.searchParams.get('name') || guessPdfName(finalUrl, disposition));
   const name = sanitizePdfName(wanted) || 'imported.pdf';
   const folderRel = normalizeRel(url.searchParams.get('folder'));
   const absDir = await resolveTargetDir(folderRel);
   if (!absDir) return sendJson(res, 400, { error: { message: '目标文件夹不存在或不可写' } });
 
   try {
+    if (integrationApp) return sendJson(res, 200, await importStablePaper(absDir, name, folderRel, body));
     const final = await uniquePdfNameInDir(absDir, name, body.length);
     await fsp.writeFile(path.join(absDir, final), body);
     const st = await fsp.stat(path.join(absDir, final));
     const rel = folderRel ? `${folderRel}/${final}` : final;
     // 日志里不打印完整 URL 的查询串（可能带 token / 签名），只留主机 + 文件名
-    console.log(`[import] ${rel} (${Math.round(body.length / 1024)}KB) <- ${hostLabel(got.finalUrl || target)}`);
+    console.log(`[import] ${rel} (${Math.round(body.length / 1024)}KB) <- ${hostLabel(finalUrl)}`);
     return sendJson(res, 200, {
       ok: true,
       name: final,
@@ -2107,6 +2120,7 @@ async function handleUpload(req, res, url) {
   }
 
   try {
+    if (integrationApp) return sendJson(res, 200, await importStablePaper(absDir, name, folderRel, body));
     let final = await uniquePdfNameInDir(absDir, name, isPresentation ? -1 : body.length);
     if (isPresentation) {
       // Publish a complete PDF atomically; never reuse an unrelated same-size PDF.
@@ -2531,6 +2545,12 @@ async function handle(req, res) {
   const url = new URL(req.url, `http://${req.headers.host || HOST}`);
   const pathname = decodeURIComponent(url.pathname);
 
+  if (pathname.startsWith('/api/') && !sameOrigin(req, PORT)) {
+    return sendJson(res, 403, { error: { code: 'CROSS_ORIGIN_DENIED', message: '拒绝其他来源的请求' } });
+  }
+  const integrationRoute = pathname.startsWith('/api/integration/') || pathname === '/api/codex/call';
+  if (integrationRoute && !sec.authorized(req, pathname)) return sec.unauthorized(res, sendJson);
+
   if (pathname.startsWith('/api/') && sec.isEnforced()) {
     if (!sec.authorized(req, pathname)) {
       return sec.unauthorized(res, sendJson);
@@ -2541,6 +2561,8 @@ async function handle(req, res) {
     }
   }
 
+  if (integrationApp && await integrationApp.route(req, res, url)) return;
+
   // ---- AI 代理
   if (pathname === '/api/chat') {
     if (req.method !== 'POST') return send(res, 405, 'Method Not Allowed');
@@ -2550,7 +2572,7 @@ async function handle(req, res) {
   // ---- 论文目录 / 文件夹 / 排序 / 删除 / 移动
   if (pathname === '/api/papers') {
     if (req.method === 'GET') {
-      const body = await listPapers();
+      const body = await decorateIntegrationPapers(await listPapers());
       // 审计 §P2：默认不返回本机绝对路径；只有显式开启诊断才给
       if (DIAGNOSTICS) body.dir = PAPERS_DIR;
       return sendJson(res, 200, body);
@@ -2604,6 +2626,20 @@ async function handle(req, res) {
   }
 
   if (pathname === '/api/pdf') {
+    if (integrationApp && url.searchParams.has('paperId')) {
+      try {
+        const { bytes } = await integrationApp.library.pinPdf({ paperId: url.searchParams.get('paperId'), documentRevision: url.searchParams.get('documentRevision') }, integrationApp.localActor());
+        let start = 0, end = bytes.length - 1, code = 200;
+        const headers = { 'Content-Type': 'application/pdf', 'Accept-Ranges': 'bytes' };
+        if (req.headers.range) {
+          const match = /^bytes=(\d+)-(\d*)$/.exec(req.headers.range);
+          if (!match || (start = Number(match[1])) >= bytes.length || (end = match[2] ? Number(match[2]) : end) < start || end >= bytes.length) return send(res, 416, '', { 'Content-Range': `bytes */${bytes.length}` });
+          code = 206; headers['Content-Range'] = `bytes ${start}-${end}/${bytes.length}`;
+        }
+        headers['Content-Length'] = end - start + 1;
+        return send(res, code, req.method === 'HEAD' ? '' : bytes.subarray(start, end + 1), headers);
+      } catch (error) { return sendJson(res, 409, { error: { code: error.code || 'DOCUMENT_CHANGED', message: 'PDF 已更新，请刷新书架后重新打开。' } }); }
+    }
     const hasPath = url.searchParams.has('path');
     const rel = normalizeRel(hasPath ? url.searchParams.get('path') : url.searchParams.get('name'));
     const abs = await resolvePdfPath(rel, !hasPath);
@@ -2735,29 +2771,57 @@ async function handle(req, res) {
 
   // ---- 阅读进度 / 上次打开的文件
   if (pathname === '/api/state') {
-    if (req.method === 'GET') return sendJson(res, 200, await readDataFile('state.json', {}));
+    if (req.method === 'GET') {
+      const value = await queueProgress(async () => mapIntegrationProgress(await readDataFile('state.json', {}), await currentProgressAliases()));
+      return sendJson(res, 200, value);
+    }
     if (req.method === 'POST') {
       // 审计 §P1：state < 1MB；超限 413，旧的 state.json 原样保留
       const patch = await readJsonBodyOrReq(req, res, sec.BODY_LIMITS.state);
       if (patch === null) return undefined;
-      const cur = await readDataFile('state.json', {});
-      await writeDataFile('state.json', { ...cur, ...patch });
+      await queueProgress(async () => {
+        const cur = await readDataFile('state.json', {});
+        const incoming = { ...patch };
+        delete incoming[PROGRESS_TOMBSTONES];
+        const next = { ...cur, ...incoming };
+        const deleted = cur[PROGRESS_TOMBSTONES] || {};
+        if (incoming.docs && typeof incoming.docs === 'object') {
+          next.docs = { ...incoming.docs };
+          const aliases = await currentProgressAliases();
+          for (const [legacy, paperId] of Object.entries(aliases)) {
+            if (!paperId || !Object.hasOwn(deleted, paperId)) continue;
+            if (Object.hasOwn(cur.docs || {}, legacy)) next.docs[legacy] = cur.docs[legacy];
+            else delete next.docs[legacy];
+          }
+          for (const [paperId, floor] of Object.entries(deleted)) {
+            if (progressTime(next.docs[paperId]) <= floor) delete next.docs[paperId];
+          }
+        }
+        await writeDataFile('state.json', next);
+      });
       return sendJson(res, 200, { ok: true });
     }
     if (req.method === 'DELETE') {
       const doc = url.searchParams.get('doc') || '';
       if (!doc) return sendJson(res, 400, { error: { message: '缺少 doc' } });
-      const cur = await readDataFile('state.json', {});
-      const docs = { ...(cur.docs || {}) };
-      const existed = Object.prototype.hasOwnProperty.call(docs, doc);
-      delete docs[doc];
-      const next = { ...cur, docs };
-      if (cur.lastDoc === doc) {
-        next.lastDoc = null;
-        next.lastUrl = null;
-        next.lastName = null;
-      }
-      await writeDataFile('state.json', next);
+      const existed = await queueProgress(async () => {
+        const cur = await readDataFile('state.json', {});
+        const aliases = await currentProgressAliases();
+        const paperId = isStablePaperId(doc) ? doc : aliases[doc];
+        const key = paperId || doc;
+        const before = mapIntegrationProgress(cur, aliases);
+        const docs = { ...cur.docs };
+        delete docs[key];
+        const next = { ...cur, docs };
+        if (paperId) {
+          const deleted = { ...cur[PROGRESS_TOMBSTONES] };
+          deleted[paperId] = Math.max(Date.now(), progressTime(before.docs?.[paperId]), deleted[paperId] || 0);
+          next[PROGRESS_TOMBSTONES] = deleted;
+        }
+        if (before.lastDoc === key) Object.assign(next, { lastDoc: null, lastUrl: null, lastName: null });
+        await writeDataFile('state.json', next);
+        return Object.hasOwn(before.docs || {}, key);
+      });
       return sendJson(res, 200, { ok: true, removed: existed });
     }
     return send(res, 405, 'Method Not Allowed');
@@ -2766,27 +2830,25 @@ async function handle(req, res) {
   // ---- 高亮 / 笔记（按文档存）
   if (pathname === '/api/notes') {
     const doc = url.searchParams.get('doc') || 'default';
-    const file = `notes-${docIdOf(doc)}.json`;
-    if (req.method === 'GET') return sendJson(res, 200, { items: await readDataFile(file, []) });
-    if (req.method === 'POST') {
-      // 审计 §P1：条目数 + 总字符数 + 请求体三重上限
+    const action = { GET: 'read', POST: 'write', DELETE: 'delete' }[req.method];
+    if (!action) return send(res, 405, 'Method Not Allowed');
+    const params = { legacyDocId: docIdOf(doc), action };
+    if (isStablePaperId(doc)) params.paperId = doc;
+    if (action === 'write') {
       const payload = await readJsonBodyOrReq(req, res, sec.BODY_LIMITS.notes);
       if (payload === null) return undefined;
-      const items = Array.isArray(payload.items) ? payload.items : [];
-      const bad = sec.checkNotes(items);
+      params.items = Array.isArray(payload.items) ? payload.items : [];
+      const bad = sec.checkNotes(params.items);
       if (bad) return sendJson(res, 413, { error: { message: bad } });
-      await writeDataFile(file, items);
-      return sendJson(res, 200, { ok: true });
     }
-    if (req.method === 'DELETE') {
-      try { await fsp.rm(path.join(DATA_DIR, file), { force: true }); }
-      catch (e) {
-        sec.diag(`删除阅读会话失败: ${e && e.message}`);
-        return sendJson(res, 500, { error: { message: '删除阅读会话失败，请重试' } });
-      }
-      return sendJson(res, 200, { ok: true });
+    try {
+      return sendJson(res, 200, await integrationApp.library.legacyNotes(params, integrationApp.localActor()));
+    } catch (error) {
+      const code = error.code || 'NOTES_UNAVAILABLE';
+      const message = code === 'ENTITY_WRITE_REQUIRED' ? '笔记已启用版本保护，请刷新后使用逐条保存。'
+        : code === 'AMBIGUOUS_LEGACY_ID' ? '同名资料需要先核对归属。' : '笔记资料库暂不可用，请重试。';
+      return sendJson(res, code === 'INVALID_ARGUMENT' ? 400 : /IO_ERROR|UNAVAILABLE/.test(code) ? 500 : 409, { error: { code, message } });
     }
-    return send(res, 405, 'Method Not Allowed');
   }
 
   if (pathname === '/api/session') {
@@ -3298,6 +3360,8 @@ function openBrowser(url) {
 
 async function main() {
   await ensureDirs();
+  integrationApp = await createAppService({ dataDir: DATA_DIR, papersDir: PAPERS_DIR, publicDir: PUBLIC_DIR });
+  integrationAliases = integrationApp.status.migrationEnabled ? integrationApp.status.aliasOwners || Object.create(null) : Object.create(null);
   await loadLegacyGlobalDeletes();
   const server = http.createServer((req, res) => {
     handle(req, res).catch((e) => {
@@ -3307,6 +3371,17 @@ async function main() {
       else res.end();
     });
   });
+  let stopping = false;
+  const shutdown = async () => {
+    if (stopping) return;
+    stopping = true;
+    server.closeAllConnections();
+    server.close();
+    await integrationApp.close().catch(() => {});
+    process.exit(0);
+  };
+  process.once('SIGINT', shutdown);
+  process.once('SIGTERM', shutdown);
   // 兜底：任何漏网的异常都不该让本地服务直接退出
   process.on('uncaughtException', (e) => sec.diag(`uncaughtException: ${e && e.stack ? e.stack : e}`));
   process.on('unhandledRejection', (e) => sec.diag(`unhandledRejection: ${e && e.stack ? e.stack : e}`));
@@ -3352,11 +3427,10 @@ async function main() {
  * require 一下就会打印「端口 8787 已经被占用了」，等于平白去撞用户的线上实例。
  */
 if (require.main === module) {
-  main();
+  main().catch(error => { console.error('prt 启动失败：' + (error.code || 'STARTUP_FAILED')); process.exitCode = 1; });
 }
 
 /**
  * 自检出口：给 test/artifacts 下的单元脚本用。
- * 放在文件末尾，避免在 `const MAX_REDIRECTS` 初始化之前取它的值。
  */
 module.exports.__test = { isPrivateHost, isPrivateIPv4, checkFetchUrl, MAX_REDIRECTS, mergeSessionPayload };

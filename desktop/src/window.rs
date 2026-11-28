@@ -40,6 +40,7 @@ const CLOSE_ACK_TIMEOUT: Duration = Duration::from_secs(35);
 /// `{type:"fullscreen", on?:boolean}`（不传 on 就切换；Esc 由页面发 on=false）。
 #[derive(Debug, Clone)]
 enum WindowAction {
+    IntegrationBackground(bool),
     RelaunchSetting(Option<bool>),
     Drag,
     Resize(ResizeDirection),
@@ -63,6 +64,7 @@ enum WindowAction {
 #[derive(Debug, Clone)]
 enum WindowMessage {
     IconLaunch,
+    IntegrationWatchdog,
     ShellPdf(String),
     FromWindow { source: WindowId, action: WindowAction },
 }
@@ -74,6 +76,7 @@ fn valid_key(s: &str) -> bool {
 fn parse_action(msg: &str) -> Option<WindowAction> {
     let v: serde_json::Value = serde_json::from_str(msg).ok()?;
     match v.get("type").and_then(|x| x.as_str())? {
+        "integration-background" => Some(WindowAction::IntegrationBackground(v.get("on")?.as_bool()?)),
         "relaunch-get" => Some(WindowAction::RelaunchSetting(None)),
         "relaunch-set" => Some(WindowAction::RelaunchSetting(Some(v.get("focusExisting")?.as_bool()?))),
         "drag" => Some(WindowAction::Drag),
@@ -359,6 +362,29 @@ struct ReaderWindow {
     pending: Option<(WindowId, String, String)>,
 }
 
+// An independent origin and WebView profile carry no reader API token or IPC.
+// Keep this resource alive explicitly when the user elects background work.
+struct IntegrationWorker {
+    _webview: wry::WebView,
+    _window: Window,
+    _context: WebContext,
+}
+fn create_integration_worker(target: &EventLoopWindowTarget<WindowMessage>) -> Result<IntegrationWorker, String> {
+    let url = crate::integration::worker_url().ok_or("PDF service unavailable")?;
+    let origin = url::Url::parse(&url).map_err(|e| e.to_string())?.origin().ascii_serialization();
+    let mut builder = WindowBuilder::new().with_title("prt PDF service").with_visible(false)
+        .with_inner_size(LogicalSize::new(640.0, 480.0));
+    #[cfg(windows)] { builder = builder.with_skip_taskbar(true); }
+    let window = builder.build(target).map_err(|e| e.to_string())?;
+    let mut context = WebContext::new(Some(util::dirs().data.join("webview2-integration")));
+    let webview = WebViewBuilder::new_with_web_context(&mut context)
+        .with_url(&url)
+        .with_navigation_handler(move |target| is_local_target(&origin, &target))
+        .with_new_window_req_handler(|_, _| NewWindowResponse::Deny)
+        .build(&window).map_err(|e| e.to_string())?;
+    Ok(IntegrationWorker { _webview: webview, _window: window, _context: context })
+}
+
 fn emit(reader: &ReaderWindow, value: serde_json::Value) {
     try_emit(reader, value);
 }
@@ -464,6 +490,11 @@ pub fn run(url: String, background: bool, shell_launch: bool) -> ! {
     let webview_dir = util::dirs().data.join("webview2");
     let _ = std::fs::create_dir_all(&webview_dir);
     let mut context = WebContext::new(Some(webview_dir));
+    let mut integration_worker = match create_integration_worker(&event_loop) {
+        Ok(worker) => Some(worker),
+        Err(error) => { crate::log_line(&format!("[integration] PDF service view failed: {error}")); None },
+    };
+    let mut keep_integration_alive = false;
     let saved = store::read_json("reader-windows.json", json!({}));
     let mut rows = saved["windows"].as_array().cloned().unwrap_or_default();
     rows.retain(|r| r["key"].as_str().map(valid_key).unwrap_or(false));
@@ -492,6 +523,7 @@ pub fn run(url: String, background: bool, shell_launch: bool) -> ! {
     std::thread::spawn(move || {
         loop {
             std::thread::sleep(std::time::Duration::from_millis(700));
+            if shell_proxy.send_event(WindowMessage::IntegrationWatchdog).is_err() { break; }
             match crate::shell_pdf::next(util::dirs()) {
                 Ok(Some(path)) => if shell_proxy.send_event(WindowMessage::ShellPdf(path)).is_err() { break; },
                 Ok(None) => {}
@@ -509,6 +541,14 @@ pub fn run(url: String, background: bool, shell_launch: bool) -> ! {
         }
         *control_flow = updating.deadline().map(ControlFlow::WaitUntil).unwrap_or(ControlFlow::Wait);
         match event {
+            Event::UserEvent(WindowMessage::IntegrationWatchdog) => {
+                if (integration_worker.is_none() || crate::integration::worker_unhealthy()) && crate::integration::worker_url().is_some() {
+                    // Tear down the dedicated WebView before the broker releases its running job.
+                    drop(integration_worker.take());
+                    crate::integration::worker_closed();
+                    integration_worker = create_integration_worker(target).ok();
+                }
+            }
             Event::WindowEvent { window_id, event: WindowEvent::Focused(true), .. } => {
                 last_focused = window_id;
             }
@@ -543,6 +583,9 @@ pub fn run(url: String, background: bool, shell_launch: bool) -> ! {
             Event::UserEvent(WindowMessage::FromWindow { source, action }) => {
                 if !windows.contains_key(&source) { return; }
                 match action {
+                    WindowAction::IntegrationBackground(on) => {
+                        keep_integration_alive = on && integration_worker.is_some();
+                    }
                     WindowAction::RelaunchSetting(requested) => {
                         let mut saved = true;
                         if let Some(value) = requested {
@@ -679,7 +722,7 @@ pub fn run(url: String, background: bool, shell_launch: bool) -> ! {
                         }
                         if windows.len() == 1 && !quitting { save_windows(&windows); }
                         windows.remove(&source);
-                        if windows.is_empty() { *control_flow = ControlFlow::Exit; }
+                        if windows.is_empty() && (quitting || !keep_integration_alive) { *control_flow = ControlFlow::Exit; }
                         else if !quitting { save_windows(&windows); }
                     },
                     WindowAction::CancelClose(request) => {
@@ -722,6 +765,11 @@ pub fn run(url: String, background: bool, shell_launch: bool) -> ! {
                 if !quitting && last_save.elapsed() > Duration::from_millis(700) {
                     save_windows(&windows); last_save = Instant::now();
                 }
+            },
+            Event::LoopDestroyed => {
+                drop(integration_worker.take());
+                crate::integration::worker_closed();
+                crate::integration::shutdown();
             },
             _ => {},
         }

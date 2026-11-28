@@ -101,6 +101,7 @@
 <link rel="stylesheet" href="/immersive-reading.css" />
 <link rel="stylesheet" href="/reader-library.css" />
 <link rel="stylesheet" href="/css/session-memory.css" />
+<link rel="stylesheet" href="/css/codex-integration.css" />
 <!-- 公式渲染：本地内置 KaTeX，不联网 -->
 <link rel="stylesheet" href="/vendor/katex/katex.min.css" />
 <link rel="icon" type="image/svg+xml" href="/icon.svg" />
@@ -124,8 +125,8 @@
   <span class="doc-name" id="docName" data-wry-drag-region>Library</span>
   <nav class="workspace-nav" id="workspaceNav" aria-label="工作区切换" data-no-drag>
     <button class="tbtn" id="homeBtn" type="button" title="书架" aria-label="书架"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M4 19.2V5.2A2.2 2.2 0 0 1 6.2 3H20v14.6H6.2A2.2 2.2 0 0 0 4 19.8z"/><path d="M4 19.2a2.2 2.2 0 0 0 2.2 2.2H20v-3.8"/></svg><span>书架</span></button>
-    <button class="tbtn agent-open" id="homeAgent" type="button" title="打开Alina" aria-label="打开Alina"><span class="agent-icon" data-agent-icon="alina" aria-hidden="true"></span><span data-agent-name>Alina</span></button>
-    <button class="tbtn agent-open" id="agentBtn" type="button" title="打开Alina" aria-label="打开Alina" aria-expanded="false"><span class="agent-icon" data-agent-icon="alina" aria-hidden="true"></span><span data-agent-name>Alina</span></button>
+    <button class="tbtn agent-open" id="homeAgent" type="button" title="助手" aria-label="助手"><span class="agent-icon" data-agent-icon="alina" aria-hidden="true"></span><span data-agent-name>Alina</span></button>
+    <button class="tbtn agent-open" id="agentBtn" type="button" title="助手" aria-label="助手" aria-expanded="false"><span class="agent-icon" data-agent-icon="alina" aria-hidden="true"></span><span data-agent-name>Alina</span></button>
   </nav>
   <div id="tabBarMount"></div>
   <span class="spacer" data-wry-drag-region></span>
@@ -336,7 +337,7 @@
     <header class="agent-identity" id="agentIdentity" hidden>
       <div class="agent-heading">
         <span class="agent-mark" data-agent-icon="alina" aria-hidden="true"></span>
-        <span class="agent-name-display" id="agentNameDisplay" data-agent-name>Alina</span>
+        <span class="agent-name-display" id="agentNameDisplay" data-agent-name>Codex</span>
       </div>
       <div class="agent-identity-actions">
         <button class="agent-action agent-landing-back" id="agentLandingBack" type="button"><span data-agent-icon="chevron-left" aria-hidden="true"></span><span>起始页</span></button>
@@ -344,7 +345,7 @@
       </div>
     </header>
     <section class="agent-landing-hero" id="agentLanding" aria-labelledby="agentLandingName" hidden>
-      <h1 id="agentLandingName" data-agent-name>Alina</h1>
+      <h1 id="agentLandingName" data-agent-name>Codex</h1>
       <p>今天想读什么？</p>
     </section>
     <section class="agent-paper-picker" id="agentPaperPicker" aria-label="选择论文" hidden>
@@ -529,7 +530,8 @@
     <div class="settings-body">
       <nav class="settings-nav" role="tablist" aria-label="设置分类" aria-orientation="vertical">
         <button type="button" class="settings-nav-item" id="settingsNavLanguage" data-pane="language" role="tab" aria-selected="false" aria-controls="settingsPaneLanguage">语言 / Language</button>
-        <button type="button" class="settings-nav-item on" id="settingsNavModel" data-pane="model" role="tab" aria-selected="true" aria-controls="settingsPaneModel">模型连接</button>
+        <button type="button" class="settings-nav-item on" id="settingsNavCodex" data-pane="codex" role="tab" aria-selected="true" aria-controls="settingsPaneCodex">对话连接</button>
+        <button type="button" class="settings-nav-item" id="settingsNavModel" data-pane="model" role="tab" aria-selected="false" aria-controls="settingsPaneModel">模型连接</button>
         <button type="button" class="settings-nav-item" id="settingsNavAgent" data-pane="agent" role="tab" aria-selected="false" aria-controls="settingsPaneAgent">智能体</button>
         <button type="button" class="settings-nav-item" id="settingsNavAppearance" data-pane="appearance" role="tab" aria-selected="false" aria-controls="settingsPaneAppearance">阅读外观</button>
         <button type="button" class="settings-nav-item" id="settingsNavBehavior" data-pane="behavior" role="tab" aria-selected="false" aria-controls="settingsPaneBehavior">阅读与问答</button>
@@ -539,6 +541,7 @@
         <button type="button" class="settings-nav-item" id="settingsNavLibrary" data-pane="library" role="tab" aria-selected="false" aria-controls="settingsPaneLibrary">PDF 整理</button>
       </nav>
       <div class="settings-panes">
+        <section class="settings-pane" id="settingsPaneCodex" data-pane="codex" role="tabpanel" aria-labelledby="settingsNavCodex"></section>
         <section class="settings-pane hidden" id="settingsPaneUpdates" data-pane="updates" role="tabpanel" aria-labelledby="settingsNavUpdates">
           <div class="settings-pane-title">应用更新</div>
           <div class="settings-pane-sub">自动检查新版本，一键更新并重启，保留论文、记忆和设置。</div>
@@ -565,9 +568,9 @@
           <div class="modal-note">保存阅读位置与草稿后刷新界面。</div>
           <label class="field"><span>回答语言</span><select id="answerLanguage"><option value="auto">跟随界面</option><option value="zh-CN">简体中文</option><option value="en">English</option><option value="fil">Filipino</option><option value="de">Deutsch</option></select></label>
         </section>
-        <section class="settings-pane" id="settingsPaneModel" data-pane="model" role="tabpanel" aria-labelledby="settingsNavModel">
+        <section class="settings-pane hidden" id="settingsPaneModel" data-pane="model" role="tabpanel" aria-labelledby="settingsNavModel">
           <div class="settings-pane-title">模型连接</div>
-          <div class="settings-pane-sub">连接你使用的 AI 服务。密钥保存在本机，请求发送到你配置的服务。</div>
+          <div class="settings-pane-sub">用于原有模型接口、独立翻译和 AI 分类。Codex 对话无需配置此页。</div>
     <div class="model-profile-toolbar">
       <label class="field"><span>模型配置</span><select id="cfgProfile" aria-label="已保存的模型配置"></select></label>
       <button type="button" class="model-profile-button" id="newProfile">新增</button>
@@ -601,7 +604,7 @@
         </section>
         <section class="settings-pane hidden" id="settingsPaneAgent" data-pane="agent" role="tabpanel" aria-labelledby="settingsNavAgent">
           <div class="settings-pane-title">智能体</div>
-          <div class="settings-pane-sub">为每一次对话，添一点你喜欢的个性。</div>
+          <div class="settings-pane-sub">原有模型接口使用的助手身份和交流习惯；Codex 使用自身会话。</div>
           <form id="agentProfileForm" class="agent-settings-form">
             <label class="agent-mode-card" id="agentModeCard">
               <span class="agent-mode-symbol" aria-hidden="true">✦</span>
@@ -647,7 +650,7 @@
             </section>
             <section class="agent-detail-card agent-card-editor" id="agentCardEditor" hidden>
               <div class="agent-card-topline"><button type="button" class="agent-text-button" id="agentEditorBack">返回概览</button><span class="agent-state-badge">可直接编辑</span></div>
-              <h2>我的角色卡</h2><p class="agent-card-help">写下你喜欢的人物设定，保存后用于所有对话。</p>
+              <h2>我的角色卡</h2><p class="agent-card-help">保存后用于原有模型接口的对话。</p>
               <div class="agent-editor-identity">
             <label class="field" for="agentNameInput"><span>助手的名字</span><textarea id="agentNameInput" rows="1" maxlength="32" autocomplete="off"></textarea></label>
             <p class="modal-note" id="agentNameAlias" hidden>中文称呼：Alina</p>

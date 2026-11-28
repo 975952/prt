@@ -149,7 +149,7 @@ async function closeWindow(message) {
   const acknowledgement = request === null ? {} : { request };
   try {
     await Promise.race([
-      Promise.resolve().then(() => hooks.close?.({ signal: attempt.controller.signal })),
+      Promise.resolve().then(() => hooks.close?.({ signal: attempt.controller.signal, updating: message?.updating === true })),
       new Promise((_, reject) => {
         attempt.timer = setTimeout(() => {
           reject(new Error(tr("保存耗时过长，请稍后重试关闭窗口。")));

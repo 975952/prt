@@ -137,6 +137,15 @@ fn validate_entity(value: &Value) -> Result<()> {
     if integer(field(value, "revision")?, MAX_INTEGER)? < 1 || !value["deleted"].is_boolean() { return Err(error("INVALID_ARGUMENT")); }
     Ok(())
 }
+pub fn validate_legacy_items(value: &Value) -> Result<()> {
+    let items = value.as_array().filter(|items| items.len() <= MAX_ITEMS).ok_or(error("INVALID_ARGUMENT"))?;
+    let mut ids = std::collections::HashSet::new();
+    for item in items {
+        validate_item(item)?;
+        if !ids.insert(id(&item["id"])?) { return Err(error("INVALID_ARGUMENT")); }
+    }
+    Ok(())
+}
 fn validate_snapshot(value: &Value, paper_id: &str) -> Result<()> {
     let validate = || -> Result<()> {
         object(value, &["format", "paperId", "documentRevision", "revision", "entities", "operations"])?;
@@ -227,7 +236,7 @@ impl NoteStore {
         let value: Value = serde_json::from_slice(&bytes).map_err(|_| error("STORE_CORRUPT"))?;
         validate_snapshot(&value, paper_id)?; Ok(value)
     }
-    fn commit(&self, file: &Path, snapshot: &Value, scope: &Value) -> Result<()> {
+    fn commit(&self, file: &Path, snapshot: &Value, scope: &Value, check: &dyn Fn() -> Result<()>) -> Result<()> {
         let bytes = serde_json::to_vec(snapshot).map_err(|_| error("INVALID_ARGUMENT"))?;
         if bytes.len() > MAX_BYTES { return Err(error("STORE_CAPACITY")); }
         let sequence = TEMP_SEQUENCE.fetch_add(1, Ordering::Relaxed);
@@ -238,6 +247,7 @@ impl NoteStore {
             io(handle.write_all(&bytes))?; io(handle.sync_all())?; drop(handle);
             authorize(scope, string(&snapshot["paperId"])?, "notes:write", (self.clock)())?;
             reject_links(file)?;
+            check()?;
             io(fs::rename(&tmp, file)) // Never delete the previous snapshot first.
         };
         let result = commit();
@@ -251,6 +261,9 @@ impl NoteStore {
         })
     }
     pub fn initialize(&self, input: &Value, scope: &Value) -> Result<Value> {
+        self.initialize_checked(input, scope, &|| Ok(()))
+    }
+    pub fn initialize_checked(&self, input: &Value, scope: &Value, check: &dyn Fn() -> Result<()>) -> Result<Value> {
         object(input, &["paperId", "documentRevision", "legacyItems"])?;
         let paper_id = id(&input["paperId"])?; version(&input["documentRevision"])?;
         authorize(scope, paper_id, "notes:write", (self.clock)())?;
@@ -273,7 +286,7 @@ impl NoteStore {
             Err(_) => return Err(error("STORE_IO_ERROR")),
         }
         let snapshot = json!({"format":1,"paperId":paper_id,"documentRevision":input["documentRevision"],"revision":0,"entities":entities,"operations":{}});
-        self.commit(&file, &snapshot, scope)?;
+        self.commit(&file, &snapshot, scope, check)?;
         self.authorize_committed_result(scope, paper_id)?;
         Ok(public_snapshot(&snapshot))
     }
@@ -294,6 +307,14 @@ impl NoteStore {
         snapshot["operations"].get(key).map(|receipt| receipt["result"].clone()).ok_or(error("OPERATION_NOT_FOUND"))
     }
     pub fn apply(&self, paper_id: &str, input: &Value, scope: &Value) -> Result<Value> {
+        self.apply_checked(paper_id, input, scope, &|| Ok(()))
+    }
+    pub fn apply_checked(&self, paper_id: &str, input: &Value, scope: &Value, check: &dyn Fn() -> Result<()>) -> Result<Value> {
+        self.apply_checked_with_undo_scope(paper_id, input, scope, check, None)
+    }
+    pub fn apply_checked_with_undo_scope(&self, paper_id: &str, input: &Value, scope: &Value, check: &dyn Fn() -> Result<()>,
+        target_scope: Option<&str>) -> Result<Value>
+    {
         if !valid_id(paper_id) { return Err(error("INVALID_ARGUMENT")); }
         validate_request(input)?; authorize(scope, paper_id, "notes:write", (self.clock)())?;
         let _guard = STORE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
@@ -301,6 +322,8 @@ impl NoteStore {
         let file = self.file(paper_id)?; let mut snapshot = self.load(&file, paper_id)?;
         let fingerprint = hash(canonical(input)?.as_bytes());
         let scope_id = string(&scope["scopeId"])?; let operation_id = string(&input["operationId"])?;
+        let target_scope = target_scope.unwrap_or(scope_id);
+        if !valid_id(target_scope) { return Err(error("INVALID_ARGUMENT")); }
         let key = receipt_key(scope_id, operation_id);
         if let Some(receipt) = snapshot["operations"].get(&key) {
             authorize(scope, paper_id, "notes:write", (self.clock)())?;
@@ -322,7 +345,7 @@ impl NoteStore {
             if revision != integer(&input["expectedRevision"], MAX_INTEGER)? { return Err(error("REVISION_CONFLICT")); }
             if revision == MAX_INTEGER { return Err(error("STORE_CAPACITY")); }
             if action == "undo" {
-                let target = receipt_key(scope_id, string(&input["targetOperationId"])?);
+                let target = receipt_key(target_scope, string(&input["targetOperationId"])?);
                 let original = snapshot["operations"].get(target).ok_or(error("OPERATION_NOT_FOUND"))?;
                 if original["result"]["entity"]["item"]["id"] != note_id || canonical(&original["result"]["entity"])? != canonical(&before)? { return Err(error("REVISION_CONFLICT")); }
                 let mut restored = if original["before"].is_null() { let mut deleted = before.clone(); deleted["deleted"] = json!(true); deleted } else { original["before"].clone() };
@@ -336,7 +359,7 @@ impl NoteStore {
         snapshot["entities"][note_id] = after.clone();
         let result = json!({"status":"applied","operationId":operation_id,"paperId":paper_id,"documentRevision":snapshot["documentRevision"],"storeRevision":store_revision+1,"entity":after});
         snapshot["operations"][&key] = json!({"scopeId":scope_id,"operationId":operation_id,"fingerprint":fingerprint,"result":result,"before":before});
-        self.commit(&file, &snapshot, scope)?;
+        self.commit(&file, &snapshot, scope, check)?;
         self.authorize_committed_result(scope, paper_id)?;
         Ok(result)
     }

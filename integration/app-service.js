@@ -1,0 +1,278 @@
+'use strict';
+
+const http = require('node:http');
+const fs = require('node:fs/promises');
+const path = require('node:path');
+const crypto = require('node:crypto');
+const { IntegrationLibrary, lockLibrary } = require('./library-service');
+const { OperationBroker, BROKER_METHODS } = require('./operation-broker');
+const { startConnectionService, TOOL_DEFINITIONS } = require('./connection-service');
+const { CodexRuntime } = require('./codex-runtime');
+const { writeJson, readJson, ensureSubdirectory, rootPath } = require('./library-fs');
+
+const LOCAL_METHODS = new Set(['status', 'preview_migration', 'enable_migration', 'resolve_legacy', 'assign_legacy', 'approve_library_change', 'list_library_plans', 'list_operations', 'get_operation', 'undo_operation']);
+const CAPABILITIES = ['read', 'notes:write', 'annotations:write', 'library:write', 'window:control'];
+const NOTE_WRITES = new Set(['prt_create_note', 'prt_update_note', 'prt_delete_note', 'prt_create_annotation', 'prt_update_annotation', 'prt_delete_annotation', 'prt_undo_operation', 'undo_operation']);
+const LIBRARY_WRITES = new Set(['prt_apply_library_change', 'enable_migration', 'assign_legacy']);
+const error = code => Object.assign(new Error(code), { code });
+const stableId = id => typeof id === 'string' && /^paper_[0-9a-f]{32}$/.test(id) && id.length === 38;
+function localActor() {
+  return { scopeId: 'local-ui', localAdmin: true, paperIds: '*', capabilities: CAPABILITIES, expiresAt: Date.now() + 5 * 60 * 1000 };
+}
+function send(res, status, value, headers = {}) {
+  res.writeHead(status, { 'Cache-Control': 'no-store', 'Content-Type': 'application/json; charset=utf-8', 'X-Content-Type-Options': 'nosniff', ...headers });
+  res.end(Buffer.isBuffer(value) ? value : JSON.stringify(value));
+}
+async function body(req, limit = 512 * 1024) {
+  let size = 0;
+  const parts = [];
+  for await (const chunk of req) {
+    size += chunk.length;
+    if (size > limit) throw error('PAYLOAD_TOO_LARGE');
+    parts.push(chunk);
+  }
+  let value;
+  try { value = JSON.parse(Buffer.concat(parts).toString('utf8') || '{}'); } catch { throw error('INVALID_ARGUMENT'); }
+  if (!value || typeof value !== 'object' || Array.isArray(value)) throw error('INVALID_ARGUMENT');
+  return value;
+}
+function report(res, failure) {
+  const code = /^[a-zA-Z_]{1,80}$/.test(failure?.code || '') ? failure.code : 'INTEGRATION_FAILED';
+  send(res, code === 'PAYLOAD_TOO_LARGE' ? 413 : /conflict|changed|stale/i.test(code) ? 409 : /denied|revoked|expired/i.test(code) ? 403 : 400,
+    { error: { code, message: code } });
+}
+function sameOrigin(req, port) {
+  const expected = new Set([`http://127.0.0.1:${port}`, `http://localhost:${port}`, `http://[::1]:${port}`]);
+  if (req.headers.origin && !expected.has(req.headers.origin)) return false;
+  if (req.headers.referer) {
+    try { if (!expected.has(new URL(req.headers.referer).origin)) return false; } catch { return false; }
+  }
+  return true;
+}
+
+async function createAppService({ dataDir, papersDir, publicDir, settingsDir, codexExecutable, codexArgs = [] }) {
+  dataDir = await rootPath(dataDir);
+  papersDir = await rootPath(papersDir);
+  const guard = await lockLibrary(dataDir, papersDir);
+  let workerServer, connections, runtime;
+  try {
+    const library = new IntegrationLibrary({ dataDir, papersDir });
+    let status = await library.call('status', {}, localActor());
+    const changeEpoch = crypto.randomBytes(12).toString('hex');
+    let changeRevision = 0, libraryRevision = 0, notesRevision = 0;
+    function markChanged(kind = 'library') {
+      changeRevision++;
+      if (kind === 'notes') notesRevision = changeRevision;
+      else libraryRevision = changeRevision;
+    }
+    function changesSince(seen) {
+      const revision = seen?.epoch === changeEpoch && Number.isSafeInteger(seen.revision) ? seen.revision : -1;
+      if (revision === changeRevision) return null;
+      return { epoch: changeEpoch, revision: changeRevision, library: libraryRevision > revision, notes: notesRevision > revision };
+    }
+    const broker = new OperationBroker({
+      stateDir: path.join(dataDir, 'codex-integration-v1', 'jobs'),
+      getPaper: (params, actor) => library.call('prt_get_paper', { paperId: params.paperId, documentRevision: params.documentRevision }, actor),
+      pinPdf: (params, actor) => library.pinPdf(params, actor),
+    });
+    const dispatch = async (method, params, actor) => {
+      if (method === 'prt_get_status') return { libraryId: status.libraryId, connected: true,
+        migrationEnabled: status.migrationEnabled, reader: 'browser', backgroundWithoutWindows: false };
+      if (BROKER_METHODS.has(method)) return broker.call(method, params, actor);
+      const result = await library.call(method, params, actor);
+      if (NOTE_WRITES.has(method)) markChanged('notes');
+      if (LIBRARY_WRITES.has(method)) markChanged('library');
+      return result;
+    };
+    connections = await startConnectionService({ libraryId: status.libraryId, dispatch,
+      command: process.execPath, argsPrefix: [path.join(__dirname, 'mcp-bridge.js')], settingsDir,
+      supportedTools: TOOL_DEFINITIONS.map(row => row[0]),
+      hasPaper: async paperId => { try { await library.call('prt_get_paper', { paperId }, localActor()); return true; } catch { return false; } },
+    });
+    const workingDir = path.join(dataDir, 'codex-integration-v1', 'runtime-work');
+    await fs.mkdir(workingDir, { recursive: true });
+    runtime = new CodexRuntime({ storeDir: path.join(dataDir, 'codex-integration-v1', 'conversations'), workingDir,
+      ...(codexExecutable ? { executable: codexExecutable, executableArgs: codexArgs } : {}) });
+    const conversationGrants = new Map();
+    const conversationChains = new Map();
+    function serializeConversation(id, work) {
+      const action = (conversationChains.get(id) || Promise.resolve()).then(work);
+      const tail = action.catch(() => {});
+      conversationChains.set(id, tail);
+      void tail.then(() => { if (conversationChains.get(id) === tail) conversationChains.delete(id); });
+      return action;
+    }
+    const metadataDir = await ensureSubdirectory(path.join(dataDir, 'codex-integration-v1'), 'conversation-settings');
+    const validConversation = value => typeof value === 'string' && /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,191}$/.test(value) && !/[\r\n]/.test(value);
+    async function readConversation(conversationId) {
+      if (!validConversation(conversationId)) throw error('INVALID_ARGUMENT');
+      const file = path.join(metadataDir, crypto.createHash('sha256').update(conversationId).digest('hex') + '.json');
+      try {
+        const { value } = await readJson(file);
+        if (value.conversationId !== conversationId || !['local', 'codex'].includes(value.provider) || !Array.isArray(value.paperIds)
+          || !Number.isSafeInteger(value.revision)) throw error('STORE_CORRUPT');
+        return { file, value };
+      } catch (failure) {
+        if (failure.code !== 'ENOENT' && failure.code !== 'FILE_NOT_FOUND') throw failure;
+        return { file, value: { conversationId, provider: 'local', model: '', paperIds: [], revision: 0 } };
+      }
+    }
+    async function conversation(value) {
+      if (!validConversation(value.conversationId)) throw error('INVALID_ARGUMENT');
+      return serializeConversation(value.conversationId, async () => {
+        const saved = await readConversation(value.conversationId);
+        if (value.action === 'get') return saved.value;
+        if (value.action !== 'configure' || saved.value.deleted) throw error('CONVERSATION_DELETED');
+        if (!['local', 'codex'].includes(value.provider) || typeof value.model !== 'string' || value.model.length > 200
+          || value.expectedRevision !== saved.value.revision || !Array.isArray(value.paperIds) || value.paperIds.length > 100
+          || !value.paperIds.every(stableId)) throw error('REVISION_CONFLICT');
+        const events = await runtime.call('events', { conversationId: value.conversationId });
+        if (events.deleted) throw error('CONVERSATION_DELETED');
+        if (events.run && ['queued', 'starting', 'running', 'cancelling'].includes(events.run.status)) throw error('TASK_RUNNING');
+        const paperIds = [...new Set(value.paperIds)].sort();
+        for (const paperId of paperIds) await library.call('prt_get_paper', { paperId }, localActor());
+        if (events.run && (saved.value.provider !== value.provider || JSON.stringify(saved.value.paperIds) !== JSON.stringify(paperIds))) throw error('CONVERSATION_SCOPE_CHANGED');
+        const next = { conversationId: value.conversationId, provider: value.provider, model: value.model, paperIds, revision: saved.value.revision + 1 };
+        await writeJson(saved.file, next);
+        return next;
+      });
+    }
+    async function runtimeCall(method, params) {
+      if (!['start', 'resume', 'delete'].includes(method)) return runtime.call(method, params);
+      const conversationId = params.conversationId;
+      if (!validConversation(conversationId)) throw error('INVALID_ARGUMENT');
+      return serializeConversation(conversationId, async () => {
+        if (method === 'delete') {
+          const result = await runtime.call(method, params);
+          const grant = conversationGrants.get(conversationId);
+          if (grant) { await connections.revoke({ connectionId: grant.connectionId }); conversationGrants.delete(conversationId); }
+          const saved = await readConversation(conversationId);
+          if (!saved.value.deleted) await writeJson(saved.file, { ...saved.value, deleted: true, revision: saved.value.revision + 1 });
+          return result;
+        }
+        const configured = (await readConversation(conversationId)).value;
+        if (configured.deleted || configured.provider !== 'codex') throw error('CODEX_NOT_SELECTED');
+        if (!params.context || params.context.libraryId !== status.libraryId || !Array.isArray(params.context.paperIds)
+          || params.context.paperIds.length > 100 || !params.context.paperIds.every(stableId)) throw error('INVALID_SCOPE');
+        const paperIds = [...new Set(params.context.paperIds)].sort();
+        if (JSON.stringify(paperIds) !== JSON.stringify(configured.paperIds)) throw error('CONVERSATION_SCOPE_CHANGED');
+        const windowId = params.context.windowId || null;
+        const scoped = { ...params, model: configured.model || undefined, context: { libraryId: status.libraryId, paperIds, windowId } };
+        const current = await runtime.call('events', { conversationId });
+        if (current.deleted) throw error('CONVERSATION_DELETED');
+        // The runtime checks the durable request receipt before its busy check.
+        if (current.run && ['queued', 'starting', 'running', 'cancelling'].includes(current.run.status)) {
+          return runtime.call(method, scoped);
+        }
+        for (const paperId of paperIds) await library.call('prt_get_paper', { paperId }, localActor());
+        const fingerprint = JSON.stringify([paperIds, windowId]);
+        let grant = conversationGrants.get(conversationId);
+        if (!grant || grant.fingerprint !== fingerprint || grant.expiresAt < Date.now() + 60000) {
+          if (grant) {
+            await connections.revoke({ connectionId: grant.connectionId });
+            conversationGrants.delete(conversationId);
+          }
+          grant = { ...await connections.pairInternal({ paperIds, windowId, conversationId, capabilities: ['read', 'notes:write', 'annotations:write', 'window:control'],
+            expiresAt: Date.now() + 24 * 60 * 60 * 1000 }), fingerprint };
+          conversationGrants.set(conversationId, grant);
+        }
+        const env = settingsDir || process.env.PRT_INTEGRATION_SETTINGS_DIR
+          ? { PRT_INTEGRATION_SETTINGS_DIR: path.resolve(settingsDir || process.env.PRT_INTEGRATION_SETTINGS_DIR) } : {};
+        await runtime.setBridgeConfig(conversationId, { command: grant.command, args: grant.args, cwd: workingDir, env });
+        return runtime.call(method, scoped);
+      });
+    }
+    const workerToken = crypto.randomBytes(32).toString('hex');
+    let workerPort = 0;
+    workerServer = http.createServer(async (req, res) => {
+      try {
+        if (req.headers.host !== `127.0.0.1:${workerPort}` || !sameOrigin(req, workerPort)) throw error('PERMISSION_DENIED');
+        const url = new URL(req.url, `http://127.0.0.1:${workerPort}`);
+        if (url.pathname.startsWith('/api/')) {
+          const supplied = req.headers['x-prt-worker'];
+          if (typeof supplied !== 'string' || supplied.length !== workerToken.length
+            || !crypto.timingSafeEqual(Buffer.from(supplied), Buffer.from(workerToken))) throw error('PERMISSION_DENIED');
+          if (url.pathname === '/api/integration/worker/pdf' && ['GET', 'HEAD'].includes(req.method)) {
+            const bytes = broker.workerRange(url.searchParams.get('workerId'), url.searchParams.get('ticket'));
+            const headers = { 'Content-Type': 'application/pdf', 'Accept-Ranges': 'bytes', 'Cross-Origin-Resource-Policy': 'same-origin' };
+            let start = 0, end = bytes.length - 1, code = 200;
+            if (req.headers.range) {
+              const match = /^bytes=(\d+)-(\d*)$/.exec(req.headers.range);
+              if (!match || (start = Number(match[1])) >= bytes.length || (end = match[2] ? Number(match[2]) : end) < start || end >= bytes.length) {
+                return send(res, 416, {}, { 'Content-Range': `bytes */${bytes.length}` });
+              }
+              code = 206; headers['Content-Range'] = `bytes ${start}-${end}/${bytes.length}`;
+            }
+            headers['Content-Length'] = end - start + 1;
+            return send(res, code, req.method === 'HEAD' ? Buffer.alloc(0) : bytes.subarray(start, end + 1), headers);
+          }
+          if (req.method !== 'POST') throw error('METHOD_NOT_ALLOWED');
+          const value = await body(req, 6 * 1024 * 1024);
+          if (url.pathname === '/api/integration/worker/poll') return send(res, 200, await broker.workerPoll(value));
+          if (url.pathname === '/api/integration/worker/ack') return send(res, 200, await broker.workerAck(value));
+          throw error('METHOD_NOT_ALLOWED');
+        }
+        if (req.method !== 'GET' || !(url.pathname === '/integration-worker.html' || /^\/(?:js|vendor)\/[\w./-]+$/.test(url.pathname))
+          || url.pathname.split('/').includes('..')) throw error('NOT_FOUND');
+        const target = path.resolve(publicDir, '.' + url.pathname);
+        if (!target.startsWith(path.resolve(publicDir) + path.sep)) throw error('NOT_FOUND');
+        const data = await fs.readFile(target);
+        const mime = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.mjs': 'text/javascript; charset=utf-8', '.wasm': 'application/wasm', '.json': 'application/json' };
+        return send(res, 200, data, { 'Content-Type': mime[path.extname(target)] || 'application/octet-stream',
+          'Content-Security-Policy': "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self' blob:; connect-src 'self' blob:; img-src 'self' blob: data:; style-src 'unsafe-inline'; font-src 'self' blob: data:; base-uri 'none'; form-action 'none'",
+          'Referrer-Policy': 'no-referrer' });
+      } catch (failure) { if (!res.headersSent) report(res, failure); else res.end(); }
+    });
+    await new Promise((resolve, reject) => { workerServer.once('error', reject); workerServer.listen(0, '127.0.0.1', resolve); });
+    workerPort = workerServer.address().port;
+    return {
+      library, broker, connections, runtime, localActor, dispatch, markChanged,
+      async refresh() { status = await library.call('status', {}, localActor()); return status; },
+      get status() { return status; },
+      async route(req, res, url) {
+        const route = url.pathname;
+        if (!route.startsWith('/api/integration/') && route !== '/api/codex/call') return false;
+        try {
+          if (req.method !== 'POST') throw error('METHOD_NOT_ALLOWED');
+          const value = await body(req, route === '/api/codex/call' ? 12 * 1024 * 1024 : 512 * 1024);
+          if (route === '/api/codex/call' && !(['start', 'resume'].includes(value.method) && Array.isArray(value.params?.images))
+            && Buffer.byteLength(JSON.stringify(value)) > 512 * 1024) throw error('PAYLOAD_TOO_LARGE');
+          let result;
+          if (route === '/api/integration/call') {
+            if (typeof value.method !== 'string' || !value.params || typeof value.params !== 'object' || Array.isArray(value.params)) throw error('INVALID_ARGUMENT');
+            result = await dispatch(value.method, value.params, localActor());
+            if (LOCAL_METHODS.has(value.method)) await this.refresh();
+          } else if (route === '/api/integration/window/poll') result = { ...broker.windowPoll(value), changed: changesSince(value.seenChange) };
+          else if (route === '/api/integration/conversation') result = await conversation(value);
+          else if (route === '/api/integration/window/authorize') result = await broker.windowAuthorize(value);
+          else if (route === '/api/integration/window/ack') result = broker.windowAck(value);
+          else if (route === '/api/integration/connections/pair') result = await connections.pair(value);
+          else if (route === '/api/integration/connections/list') result = connections.list();
+          else if (route === '/api/integration/connections/revoke') result = await connections.revoke(value);
+          else if (route === '/api/integration/worker/bootstrap') {
+            const workerId = 'worker_' + crypto.randomBytes(16).toString('hex');
+            result = { url: `http://127.0.0.1:${workerPort}/integration-worker.html#token=${workerToken}&workerId=${workerId}`, workerId, native: false };
+          } else if (route === '/api/codex/call') result = await runtimeCall(value.method, value.params || {});
+          else throw error('METHOD_NOT_ALLOWED');
+          send(res, 200, result);
+        } catch (failure) { report(res, failure); }
+        return true;
+      },
+      async close() {
+        await runtime.close();
+        await connections.close();
+        workerServer.closeAllConnections();
+        await new Promise(resolve => workerServer.close(resolve));
+        await guard.close();
+      },
+    };
+  } catch (failure) {
+    if (runtime) await runtime.close().catch(() => {});
+    if (connections) await connections.close().catch(() => {});
+    workerServer?.close();
+    await guard.close();
+    throw failure;
+  }
+}
+
+module.exports = { createAppService, localActor, sameOrigin };

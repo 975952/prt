@@ -12,7 +12,14 @@ mod api;
 mod assets;
 mod auth;
 mod chat;
+mod codex_runtime;
 mod icon_geometry;
+mod integration;
+mod integration_broker;
+mod integration_library;
+mod integration_notes;
+mod integration_registry;
+mod integration_transport;
 mod limits;
 mod model_profiles;
 mod migration;
@@ -100,6 +107,9 @@ fn parse_port(args: &[String]) -> Option<u16> {
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().is_some_and(|arg| arg == "--mcp") {
+        std::process::exit(integration_transport::run_mcp_mode(&args));
+    }
     // The update helper must not open the library, acquire its lock, or start UI.
     if let Some(code) = updater::handle_cli(&args) { std::process::exit(code); }
     let want_help = args.iter().any(|a| a == "--help" || a == "-h");
@@ -161,6 +171,15 @@ fn main() {
             }
         }
     }
+    let _library_guard: Option<integration_library::LibraryLock> = if want_help { None } else {
+        match integration_library::lock_library(&dirs.data, &dirs.papers) {
+            Ok(guard) => Some(guard),
+            Err(error) => {
+                let _ = writeln!(std::io::stderr(), "prt library unavailable ({})", error.code);
+                std::process::exit(4);
+            }
+        }
+    };
     // 兜底：任何线程 panic 都只记一条日志，不打断进程
     std::panic::set_hook(Box::new(|info| {
         log_line(&format!("[panic] {}", info));
@@ -169,6 +188,11 @@ fn main() {
     // 审计 §P0：per-boot 随机 token。必须在起 HTTP 服务之前生成，
     // 保证「注入页面的 token」和「校验用的 token」是同一个。
     auth::init();
+    if !want_help {
+        if let Err(error) = integration::init(&dirs.data, &dirs.papers) {
+            log_line(&format!("[integration] unavailable ({})", error.code));
+        }
+    }
 
     if console {
         log_line("");

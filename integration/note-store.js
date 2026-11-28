@@ -251,9 +251,10 @@ class NoteStore {
       return clone(receipt.result);
     });
   }
-  async apply(paperId, input, scope) {
+  async apply(paperId, input, scope, targetScopeId) {
     const req = request(input);
     authorize(scope, id(paperId), 'notes:write', this.now());
+    const undoScopeId = id(targetScopeId ?? scope.scopeId);
     const frozenScope = clone(scope);
     return this.queued(paperId, async file => {
       authorize(frozenScope, paperId, 'notes:write', this.now());
@@ -279,7 +280,7 @@ class NoteStore {
         if (before.revision !== req.expectedRevision) fail('REVISION_CONFLICT', 'The note was changed after it was read.');
         if (before.revision === Number.MAX_SAFE_INTEGER) fail('STORE_CAPACITY');
         if (req.action === 'undo') {
-          const original = snapshot.operations[receiptKey(frozenScope.scopeId, req.targetOperationId)];
+          const original = snapshot.operations[receiptKey(undoScopeId, req.targetOperationId)];
           if (!original) fail('OPERATION_NOT_FOUND', 'The original receipt is not available in this scope.');
           if (original.result.entity.item.id !== req.noteId || canonical(original.result.entity) !== canonical(before)) fail('REVISION_CONFLICT', 'Undo would replace a later change.');
           after = original.before ? { ...clone(original.before), revision: before.revision + 1 }
@@ -300,4 +301,14 @@ class NoteStore {
   }
 }
 
-module.exports = { NoteStore, NoteStoreError, LIMITS };
+function validateLegacyItems(values) {
+  if (!Array.isArray(values) || values.length > LIMITS.items) fail('INVALID_ARGUMENT');
+  const ids = new Set();
+  for (const value of values) {
+    const validated = item(value);
+    if (ids.has(validated.id)) fail('INVALID_ARGUMENT');
+    ids.add(validated.id);
+  }
+}
+
+module.exports = { NoteStore, NoteStoreError, LIMITS, validateLegacyItems };

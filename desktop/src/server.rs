@@ -24,6 +24,8 @@ pub const MAX_UPLOAD: usize = 256 * 1024 * 1024;
 
 /// 按接口的请求体上限（审计 §P1，与 server.js 的 BODY_LIMITS 一致）
 fn body_limit(path: &str) -> usize {
+    if path == "/api/codex/call" { return crate::integration::MAX_CODEX_BODY; }
+    if crate::integration::is_route(path) { return 512 * 1024; }
     match path {
         "/api/upload" => MAX_UPLOAD,
         "/api/config" => limits::BODY_CONFIG,
@@ -139,7 +141,13 @@ fn handle(mut rq: Request, ctx: &Ctx) {
     }
 
     let is_get_or_head = matches!(method, Method::Get | Method::Head);
-    if path.starts_with("/api/") && auth::enforced() {
+    let integration_route = crate::integration::is_route(&path);
+    if path.starts_with("/api/") {
+        if !crate::integration::matching_origin(&rq, &host) {
+            return auth::forbidden(rq);
+        }
+    }
+    if path.starts_with("/api/") && (auth::enforced() || integration_route) {
         if !auth::authorized(&rq, &path, is_get_or_head) {
             return auth::unauthorized(rq);
         }
@@ -168,6 +176,8 @@ fn handle(mut rq: Request, ctx: &Ctx) {
             }
         }
     }
+
+    if integration_route { return crate::integration::route(rq, &path, &body); }
 
     match path.as_str() {
         "/api/update" | "/api/update/check" | "/api/update/download" => {

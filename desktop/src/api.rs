@@ -5,7 +5,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::fs::File;
-use std::io::{empty, Read, Seek, SeekFrom};
+use std::io::{empty, Cursor, Read, Seek, SeekFrom};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
@@ -131,26 +131,65 @@ fn now_millis() -> u64 {
         .unwrap_or(0)
 }
 
-/// 在指定目录里找不重名的 PDF 文件名（重名加 (2)(3)）；size 同则视为同一份直接复用
-fn unique_pdf_name_in_dir(dir: &std::path::Path, base: &str, size: u64) -> String {
+fn pdf_candidate(base: &str, index: u32) -> String {
     let stem = base
         .strip_suffix(".pdf")
         .or_else(|| base.strip_suffix(".PDF"))
         .unwrap_or(base);
-    for i in 1..200u32 {
-        let candidate = if i == 1 {
-            base.to_string()
-        } else {
-            format!("{} ({}).pdf", stem, i)
-        };
-        let abs = dir.join(&candidate);
-        match std::fs::metadata(&abs) {
-            Ok(m) if m.len() == size => return candidate, // 同一份文件，不重复存
-            Ok(_) => continue,                            // 同名不同大小，换个名字
-            Err(_) => return candidate,                   // 不存在，就用它
+    if index == 1 { base.to_owned() } else { format!("{stem} ({index}).pdf") }
+}
+
+fn library_change_error(code: &str) -> OrganizerMoveError {
+    match code {
+        "PAPER_NOT_FOUND" => (404, "资料不存在或无法读取"),
+        "UNSAFE_PATH" | "INVALID_ARGUMENT" => (400, "文件路径无效"),
+        "PATH_CONFLICT" => (409, "目标路径已有资料，请选用其他位置"),
+        "DOCUMENT_CHANGED" | "FILE_CHANGED" | "FOLDER_CHANGED" | "LOCATION_CONFLICT" | "NEEDS_RECONCILIATION" => (409, "资料已发生变化，请刷新书架后重试"),
+        "CROSS_VOLUME_MOVE" => (409, "不能跨磁盘移动资料，源文件已保留"),
+        "RECOVERY_REQUIRED" => (409, "资料操作需要恢复，请保留源文件与目标目录"),
+        _ => (500, "无法提交资料操作，请检查文件占用或磁盘空间"),
+    }
+}
+
+fn interactive_operation_id() -> String {
+    static SEQUENCE: AtomicU64 = AtomicU64::new(0);
+    format!("native-{}-{}-{}", std::process::id(), now_millis(), SEQUENCE.fetch_add(1, Ordering::Relaxed))
+}
+
+fn library_change(params: &Value) -> Result<Value, OrganizerMoveError> {
+    let plan = crate::integration::local_call("prt_plan_library_change", params).map_err(|error| library_change_error(error.code))?;
+    let mut approval = json!({"planId": plan["planId"], "digest": plan["digest"]});
+    crate::integration::local_call("approve_library_change", &approval).map_err(|error| library_change_error(error.code))?;
+    approval["operationId"] = json!(interactive_operation_id());
+    crate::integration::local_call("prt_apply_library_change", &approval).map_err(|error| library_change_error(error.code))
+}
+
+fn library_paper_change(source: &str, destination: Option<&str>) -> Result<Value, OrganizerMoveError> {
+    let paper = crate::integration::local_call("resolve_legacy", &json!({"path": source})).map_err(|error| library_change_error(error.code))?;
+    let mut plan = json!({"action": if destination.is_some() { "move" } else { "remove" },
+        "paperId": paper["paperId"], "documentRevision": paper["documentRevision"], "locationRevision": paper["locationRevision"]});
+    if let Some(destination) = destination { plan["destinationPath"] = json!(destination); }
+    library_change(&plan)
+}
+
+fn import_pdf_bytes(folder: &str, base: &str, bytes: &[u8]) -> Result<Value, OrganizerMoveError> {
+    for index in 1..=200 {
+        let name = pdf_candidate(base, index);
+        let relative = if folder.is_empty() { name.clone() } else { format!("{folder}/{name}") };
+        match crate::integration::import_pdf(&relative, bytes, &interactive_operation_id()) {
+            Ok(paper) => {
+                let stable = paper["notesReady"] == true;
+                return Ok(json!({"ok":true, "name":name, "folder":folder, "path":relative, "size":bytes.len(),
+                    "docId":if stable { paper["paperId"].clone() } else { json!(doc_id_of(&name)) },
+                    "paperId":paper["paperId"], "libraryId":paper["libraryId"], "documentRevision":paper["documentRevision"],
+                    "locationRevision":paper["locationRevision"], "legacyDocId":paper["legacyDocId"], "notesReady":paper["notesReady"],
+                    "url":format!("/api/pdf?paperId={}&documentRevision={}", paper["paperId"].as_str().unwrap(), paper["documentRevision"].as_str().unwrap())}));
+            },
+            Err(error) if error.code == "PATH_CONFLICT" => {},
+            Err(error) => return Err(library_change_error(error.code)),
         }
     }
-    format!("{}-{}.pdf", stem, now_millis())
+    Err(library_change_error("PATH_CONFLICT"))
 }
 
 /// 解析目标文件夹：''=根；非空必须是存在的文件夹（不存在则尝试创建，供导入用）
@@ -158,7 +197,7 @@ fn resolve_target_dir(folder_rel: &str) -> Option<std::path::PathBuf> {
     if folder_rel.is_empty() {
         return Some(dirs().papers.clone());
     }
-    let abs = safe_join(&dirs().papers, folder_rel)?;
+    let abs = safe_paper_join(folder_rel)?;
     match std::fs::metadata(&abs) {
         Ok(m) if m.is_dir() => Some(abs),
         Ok(_) => None,
@@ -174,7 +213,10 @@ fn find_pdf_by_basename(dir: &std::path::Path, base: &str) -> Option<std::path::
     if let Ok(rd) = std::fs::read_dir(dir) {
         for entry in rd.flatten() {
             let p = entry.path();
-            if p.is_dir() {
+            if entry.file_name().to_str().map_or(true, is_reserved_paper_name) { continue; }
+            let Ok(metadata) = std::fs::symlink_metadata(&p) else { continue; };
+            if is_link_metadata(&metadata) { continue; }
+            if metadata.is_dir() {
                 if let Some(hit) = find_pdf_by_basename(&p, base) {
                     return Some(hit);
                 }
@@ -219,7 +261,7 @@ fn papers_list(rq: Request) {
         if let Ok(rd) = std::fs::read_dir(dir) {
             for entry in rd.flatten() {
                 let name = entry.file_name().to_string_lossy().into_owned();
-                if name.contains('\\') || name.contains('/') || name.contains('\0') {
+                if name.contains(['\\', '/', '\0']) || is_reserved_paper_name(&name) {
                     continue;
                 }
                 let child_rel = if rel.is_empty() {
@@ -231,6 +273,7 @@ fn papers_list(rq: Request) {
                     Ok(m) => m,
                     Err(_) => continue,
                 };
+                if is_link_metadata(&md) { continue; }
                 if md.is_dir() {
                     let mtime = md
                         .modified()
@@ -293,6 +336,20 @@ fn papers_list(rq: Request) {
     let mut folders: Vec<Value> = Vec::new();
     let mut papers: Vec<Value> = Vec::new();
     collect_tree(dir, "", &rank, &mut folders, &mut papers);
+    let identity = crate::integration::local_call("prt_list_papers", &json!({"limit": 20000})).ok();
+    if let Some(identity) = &identity {
+        let mapped: HashMap<_, _> = identity["papers"].as_array().into_iter().flatten()
+            .filter_map(|paper| Some((paper["path"].as_str()?, paper))).collect();
+        for paper in &mut papers {
+            let Some(record) = paper["path"].as_str().and_then(|path| mapped.get(path)).copied() else { continue; };
+            for field in ["paperId", "libraryId", "documentRevision", "locationRevision", "legacyDocId", "notesReady"] {
+                paper[field] = record[field].clone();
+            }
+            if identity["migrationEnabled"] == true { paper["docId"] = record["paperId"].clone(); }
+            paper["url"] = json!(format!("/api/pdf?paperId={}&documentRevision={}",
+                record["paperId"].as_str().unwrap(), record["documentRevision"].as_str().unwrap()));
+        }
+    }
 
     // 「不做自动排序」：把这次看到的完整顺序冻结进 order 文件（已有条目保持原顺序，
     // 新出现的按显示位置追加），之后只有用户手动拖拽才会改变顺序。
@@ -334,6 +391,9 @@ fn papers_list(rq: Request) {
     let mut payload = Map::new();
     payload.insert("folders".to_string(), Value::Array(folders));
     payload.insert("papers".to_string(), Value::Array(papers));
+    if let Some(identity) = identity {
+        payload.insert("integration".to_string(), json!({"libraryId": identity["libraryId"], "migrationEnabled": identity["migrationEnabled"]}));
+    }
     if diagnostics() {
         payload.insert(
             "dir".to_string(),
@@ -347,7 +407,7 @@ fn papers_list(rq: Request) {
 /// 只删 papers/ 里的 PDF，data/ 里按 docId 存的笔记 / 会话 / 进度保留。
 fn papers_delete(rq: Request, raw_query: &str) {
     let rel = normalize_rel(&query_get(raw_query, "path").or_else(|| query_get(raw_query, "name")).unwrap_or_default());
-    let abs = match safe_join(&dirs().papers, &rel) {
+    let abs = match safe_paper_join(&rel) {
         Some(p) => p,
         None => return send_json(rq, 400, &err_json("非法文件名")),
     };
@@ -363,9 +423,8 @@ fn papers_delete(rq: Request, raw_query: &str) {
         Ok(m) if m.is_file() => {}
         _ => return send_json(rq, 404, &err_json("文件不存在（可能已被手动删除）")),
     }
-    if let Err(e) = std::fs::remove_file(&abs) {
-        store::log_line(&format!("[delete] {} 失败: {}", rel, e));
-        return send_json(rq, 500, &err_json("删除失败：文件可能正被其它程序占用"));
+    if let Err((status, message)) = library_paper_change(&rel, None) {
+        return send_json(rq, status, &err_json(message));
     }
     let mut order = paper_order();
     order.retain(|n| n != &rel);
@@ -379,14 +438,14 @@ fn papers_delete(rq: Request, raw_query: &str) {
 /// POST /api/folders?name=xxx —— 根下新建文件夹（重名自动加 (2)）
 pub fn folders_create(rq: Request, raw_query: &str) {
     let name = match sanitize_folder_name(&query_get(raw_query, "name").unwrap_or_default()) {
-        Some(n) => n,
-        None => return send_json(rq, 400, &err_json("文件夹名不合法")),
+        Some(n) if !is_reserved_paper_name(&n) => n,
+        _ => return send_json(rq, 400, &err_json("文件夹名不合法")),
     };
     let parent = normalize_rel(&query_get(raw_query, "parent").unwrap_or_default()); // '' = 根
     let abs_parent = if parent.is_empty() {
         dirs().papers.clone()
     } else {
-        match safe_join(&dirs().papers, &parent) {
+        match safe_paper_join(&parent) {
             Some(p) if p != dirs().papers.as_path() => p,
             _ => return send_json(rq, 400, &err_json("父文件夹路径不合法")),
         }
@@ -431,7 +490,7 @@ pub fn folders_rename(rq: Request, body: &[u8]) {
     if from.is_empty() {
         return send_json(rq, 400, &err_json("参数不合法"));
     }
-    let abs_from = match safe_join(&dirs().papers, &from) {
+    let abs_from = match safe_paper_join(&from) {
         Some(p) if p != dirs().papers.as_path() => p,
         _ => return send_json(rq, 400, &err_json("非法路径")),
     };
@@ -443,14 +502,13 @@ pub fn folders_rename(rq: Request, body: &[u8]) {
     if std::fs::metadata(&abs_to).is_ok() {
         return send_json(rq, 409, &err_json(&format!("已存在同名文件夹「{}」", to)));
     }
-    if let Err(e) = std::fs::rename(&abs_from, &abs_to) {
-        store::log_line(&format!("[rename] {} -> {} 失败: {}", from, to, e));
-        return send_json(rq, 500, &err_json("重命名失败：文件夹可能正被其它程序占用"));
-    }
     let to_rel = match from.rfind('/') {
         Some(i) => format!("{}/{}", &from[..i], to),
         None => to.clone(),
     };
+    if let Err((status, message)) = library_change(&json!({"action":"rename_folder","sourcePath":from,"destinationPath":to_rel})) {
+        return send_json(rq, status, &err_json(message));
+    }
     let order: Vec<String> = paper_order()
         .into_iter()
         .map(|n| {
@@ -484,7 +542,7 @@ pub fn folders_delete(rq: Request, raw_query: &str) {
     if rel.is_empty() {
         return send_json(rq, 400, &err_json("缺少 path"));
     }
-    let abs = match safe_join(&dirs().papers, &rel) {
+    let abs = match safe_paper_join(&rel) {
         Some(p) if p != dirs().papers.as_path() => p,
         _ => return send_json(rq, 400, &err_json("非法路径")),
     };
@@ -498,7 +556,7 @@ pub fn folders_delete(rq: Request, raw_query: &str) {
         if let Ok(rd) = std::fs::read_dir(dir) {
             for entry in rd.flatten() {
                 let name = entry.file_name().to_string_lossy().into_owned();
-                if name.contains('\\') || name.contains('/') || name.contains('\0') {
+                if name.contains(['\\', '/', '\0']) || is_reserved_paper_name(&name) {
                     continue;
                 }
                 let child_rel = if rel.is_empty() {
@@ -507,7 +565,9 @@ pub fn folders_delete(rq: Request, raw_query: &str) {
                     format!("{}/{}", rel, name)
                 };
                 let p = entry.path();
-                if p.is_dir() {
+                let Ok(metadata) = std::fs::symlink_metadata(&p) else { continue; };
+                if is_link_metadata(&metadata) { continue; }
+                if metadata.is_dir() {
                     collect_pdfs(&p, &child_rel, out);
                 } else if p.is_file() && name.to_ascii_lowercase().ends_with(".pdf") {
                     out.push((child_rel, p));
@@ -518,22 +578,28 @@ pub fn folders_delete(rq: Request, raw_query: &str) {
     collect_pdfs(&abs, &rel, &mut pdfs);
 
     let n = pdfs.len();
-    if mode == "to-root" {
-        // PDF 移到根（同名自动加后缀），再删空文件夹树
-        for (_, p) in &pdfs {
-            let base = p.file_name().and_then(|s| s.to_str()).unwrap_or("").to_string();
-            let final_name = unique_pdf_name_in_dir(&dirs().papers, &base, u64::MAX);
-            let _ = std::fs::rename(p, dirs().papers.join(final_name));
+    if mode == "recursive" {
+        if let Err((status, message)) = library_change(&json!({"action":"remove_folder","sourcePath":rel})) {
+            return send_json(rq, status, &err_json(message));
         }
     } else {
-        // recursive：连同 PDF 一起删（data/ 里按 docId 的笔记/会话/进度保留）
-        for (_, p) in &pdfs {
-            let _ = std::fs::remove_file(p);
+        for (from, p) in &pdfs {
+            let base = p.file_name().and_then(|s| s.to_str()).unwrap_or("");
+            let mut moved = false;
+            for index in 1..=200 {
+                let name = pdf_candidate(base, index);
+                if std::fs::symlink_metadata(dirs().papers.join(&name)).is_ok() { continue; }
+                match library_paper_change(from, Some(&name)) {
+                    Ok(_) => { moved = true; break; },
+                    Err((409, "目标路径已有资料，请选用其他位置")) => continue,
+                    Err((status, message)) => return send_json(rq, status, &err_json(message)),
+                }
+            }
+            if !moved { return send_json(rq, 409, &err_json("没有可用的目标文件名，未移动的文件已保留")); }
         }
-    }
-    if let Err(e) = std::fs::remove_dir_all(&abs) {
-        store::log_line(&format!("[rmdir] {} 失败: {}", rel, e));
-        return send_json(rq, 500, &err_json("删除文件夹失败：文件夹可能正被其它程序占用"));
+        if let Err((status, message)) = delete_empty_folder_tree(&rel) {
+            return send_json(rq, status, &err_json(message));
+        }
     }
     let order: Vec<String> = paper_order()
         .into_iter()
@@ -599,6 +665,7 @@ fn organizer_is_link(metadata: &std::fs::Metadata) -> bool {
 fn organizer_directory(root: &std::path::Path, relative: &str, create: bool) -> Result<PathBuf, OrganizerMoveError> {
     let mut current = root.to_path_buf();
     for part in relative.split('/').filter(|part| !part.is_empty()) {
+        if is_reserved_paper_name(part) { return Err((400, "非法整理路径")); }
         current.push(part);
         let metadata = match std::fs::symlink_metadata(&current) {
             Ok(m) => m,
@@ -617,7 +684,9 @@ fn organizer_directory(root: &std::path::Path, relative: &str, create: bool) -> 
             return Err((400, "整理路径必须是本地普通文件夹"));
         }
         let resolved = std::fs::canonicalize(&current).map_err(|_| (500, "无法检查整理文件夹"))?;
-        if !resolved.starts_with(root) { return Err((400, "整理路径超出论文目录")); }
+        if resolved.strip_prefix(root).map_or(true, |relative| relative.components().any(|component| {
+            component.as_os_str().to_str().map_or(true, is_reserved_paper_name)
+        })) { return Err((400, "整理路径超出论文目录")); }
         current = resolved;
     }
     Ok(current)
@@ -677,20 +746,8 @@ fn organize_move_pdf(payload: &Value) -> Result<Value, OrganizerMoveError> {
     if source_directory == destination_directory {
         return Ok(json!({ "ok": true, "from": from, "to": from, "name": name, "moved": false }));
     }
-    let destination = destination_directory.join(name);
-    // Atomically claim an unused name. Equal size never proves equal contents;
-    // preserving the basename also preserves the document's notes/session key.
-    if let Err(error) = std::fs::hard_link(&source, &destination) {
-        if error.kind() == std::io::ErrorKind::AlreadyExists || std::fs::symlink_metadata(&destination).is_ok() {
-            return Err((409, "目标已有同名文件，请选择其他文件夹"));
-        }
-        return Err((500, "移动失败：无法安全创建目标文件，原文件已保留"));
-    }
-    if std::fs::remove_file(&source).is_err() {
-        let _ = std::fs::remove_file(&destination);
-        return Err((500, "移动失败：原文件可能被占用，原文件已保留"));
-    }
     let new_rel = if to.is_empty() { name.to_string() } else { format!("{}/{}", to, name) };
+    library_paper_change(&from, Some(&new_rel))?;
     if !update_paper_order_after_move(&from, &new_rel, false) { store::log_line("[organize] 文件已移动，排序保存失败"); }
     Ok(json!({ "ok": true, "from": from, "to": new_rel, "name": name, "moved": true }))
 }
@@ -722,7 +779,7 @@ pub fn move_item(rq: Request, body: &[u8]) {
     if from.is_empty() {
         return send_json(rq, 400, &err_json("缺少 from"));
     }
-    let abs_from = match safe_join(&dirs().papers, &from) {
+    let abs_from = match safe_paper_join(&from) {
         Some(p) => p,
         None => return send_json(rq, 400, &err_json("非法路径")),
     };
@@ -735,7 +792,7 @@ pub fn move_item(rq: Request, body: &[u8]) {
     let abs_to_dir = if to.is_empty() {
         dirs().papers.clone()
     } else {
-        match safe_join(&dirs().papers, &to) {
+        match safe_paper_join(&to) {
             Some(p) => match std::fs::metadata(&p) {
                 Ok(m) if m.is_dir() => p,
                 Ok(_) => return send_json(rq, 400, &err_json("目标不是文件夹")),
@@ -767,30 +824,27 @@ pub fn move_item(rq: Request, body: &[u8]) {
         .and_then(|s| s.to_str())
         .unwrap_or("")
         .to_string();
-    let target_abs = abs_to_dir.join(&base);
-    let final_name = match std::fs::metadata(&target_abs) {
-        Ok(_) if is_folder => unique_folder_name(&abs_to_dir, &base),
-        Ok(tm) if tm.len() == md.len() => {
-            // 目标已有同一份文件（同名同 size）→ 直接删源，等效移动完成
-            let _ = std::fs::remove_file(&abs_from);
-            let new_rel = if to.is_empty() { base.clone() } else { format!("{}/{}", to, base) };
-            let order: Vec<String> = paper_order().into_iter().filter(|n| n != &from).collect();
-            let _ = write_paper_order(&order);
-            store::log_line(&format!("[move] {} -> {} (去重)", from, new_rel));
-            return send_json(rq, 200, &json!({ "ok": true, "from": from, "to": new_rel, "name": base, "moved": true }));
+    let (final_name, new_rel) = if is_folder {
+        let name = unique_folder_name(&abs_to_dir, &base);
+        let relative = if to.is_empty() { name.clone() } else { format!("{to}/{name}") };
+        if let Err((status, message)) = library_change(&json!({"action":"move_folder","sourcePath":from,"destinationPath":relative})) {
+            return send_json(rq, status, &err_json(message));
         }
-        Ok(_) => unique_pdf_name_in_dir(&abs_to_dir, &base, md.len()),
-        Err(_) => base.clone(),
-    };
-    let abs_new = abs_to_dir.join(&final_name);
-    if let Err(e) = std::fs::rename(&abs_from, &abs_new) {
-        store::log_line(&format!("[move] {} -> {} 失败: {}", from, final_name, e));
-        return send_json(rq, 500, &err_json("移动失败：文件可能正被其它程序占用"));
-    }
-    let new_rel = if to.is_empty() {
-        final_name.clone()
+        (name, relative)
     } else {
-        format!("{}/{}", to, final_name)
+        let mut moved = None;
+        for index in 1..=200 {
+            let name = pdf_candidate(&base, index);
+            let relative = if to.is_empty() { name.clone() } else { format!("{to}/{name}") };
+            if std::fs::symlink_metadata(abs_to_dir.join(&name)).is_ok() { continue; }
+            match library_paper_change(&from, Some(&relative)) {
+                Ok(_) => { moved = Some((name, relative)); break; },
+                Err((409, "目标路径已有资料，请选用其他位置")) => continue,
+                Err((status, message)) => return send_json(rq, status, &err_json(message)),
+            }
+        }
+        let Some(moved) = moved else { return send_json(rq, 409, &err_json("没有可用的目标文件名")); };
+        moved
     };
     // order 前缀替换 + 去重
     let _ = update_paper_order_after_move(&from, &new_rel, is_folder);
@@ -883,13 +937,29 @@ fn header_of(rq: &Request, name: &'static str) -> Option<String> {
 }
 
 pub fn pdf(rq: Request, raw_query: &str, method: &Method) {
+    if let Some(paper_id) = query_get(raw_query, "paperId") {
+        let revision = query_get(raw_query, "documentRevision").unwrap_or_default();
+        let params = json!({"paperId": paper_id, "documentRevision": revision});
+        return match crate::integration::pin_pdf(&params) {
+            Ok(bytes) => send_pinned_pdf(rq, method, bytes),
+            Err(error) => {
+                let status = match error.code {
+                    "DOCUMENT_CHANGED" | "FILE_CHANGED" | "NEEDS_RECONCILIATION" => 409,
+                    "PAPER_NOT_FOUND" => 404,
+                    "PERMISSION_DENIED" => 403,
+                    _ => 400,
+                };
+                send_json(rq, status, &json!({"error":{"code":error.code,"message":error.code}}));
+            },
+        };
+    }
     let has_path = query_get(raw_query, "path").is_some();
     let rel = normalize_rel(
         &query_get(raw_query, "path")
             .or_else(|| query_get(raw_query, "name"))
             .unwrap_or_default(),
     );
-    let abs = match safe_join(&dirs().papers, &rel) {
+    let abs = match safe_paper_join(&rel) {
         Some(p) => p,
         None => return send_text(rq, 400, "非法文件名"),
     };
@@ -972,6 +1042,32 @@ pub fn pdf(rq: Request, raw_query: &str, method: &Method) {
             }
         }
     }
+}
+
+fn send_pinned_pdf(rq: Request, method: &Method, bytes: Vec<u8>) {
+    let total = bytes.len() as u64;
+    let range = header_of(&rq, "range");
+    let parsed = range.as_deref().map(|range| parse_range(range, total));
+    let mut content_range = String::new();
+    let (status, start, length) = match parsed {
+        Some(RangeSpec::Ok(start, end)) => {
+            content_range = format!("bytes {start}-{end}/{total}");
+            (206, start, end - start + 1)
+        },
+        Some(RangeSpec::Bad) => {
+            content_range = format!("bytes */{total}");
+            return send_raw(rq, 416, None, Vec::new(), &[("Content-Range", content_range.as_str())]);
+        },
+        _ => (200, 0, total),
+    };
+    let mut headers = vec![("Accept-Ranges", "bytes"), ("Cache-Control", "no-cache")];
+    if !content_range.is_empty() { headers.push(("Content-Range", &content_range)); }
+    if *method == Method::Head {
+        return send_reader(rq, status, "application/pdf", &headers, empty(), length as usize);
+    }
+    let mut reader = Cursor::new(bytes);
+    reader.set_position(start);
+    send_reader(rq, status, "application/pdf", &headers, reader.take(length), length as usize);
 }
 
 /* --------------------------------------------------------------- 配置 */
@@ -1161,21 +1257,73 @@ pub fn organizer_history(rq: Request, method: &Method, body: &[u8]) {
     send_json(rq, 200, &json!({"ok": true, "revision": revision}));
 }
 
+const PROGRESS_TOMBSTONES: &str = "_integrationProgressTombstones";
+
+fn progress_time(value: &Value) -> u64 {
+    value["ts"].as_u64().filter(|ts| *ts <= 9_007_199_254_740_991).unwrap_or_default()
+}
+
+fn clear_last_progress(value: &mut Value) {
+    for field in ["lastDoc", "lastUrl", "lastName"] { value[field] = Value::Null; }
+}
+
+fn map_progress(mut value: Value, aliases: &Map<String, Value>) -> Value {
+    if !value.is_object() { return json!({}); }
+    let deleted = value.as_object_mut().unwrap().remove(PROGRESS_TOMBSTONES)
+        .and_then(|value| value.as_object().cloned()).unwrap_or_default();
+    if aliases.is_empty() && deleted.is_empty() { return value; }
+    let mut docs = value["docs"].as_object().cloned().unwrap_or_default();
+    for (legacy, owner) in aliases {
+        let Some(paper_id) = owner.as_str() else { continue; };
+        if deleted.contains_key(paper_id) {
+            docs.remove(legacy);
+            if value["lastDoc"] == legacy.as_str() { clear_last_progress(&mut value); }
+            continue;
+        }
+        if let Some(old) = docs.get(legacy) {
+            if docs.get(paper_id).map_or(true, |saved| progress_time(old) > progress_time(saved)) {
+                docs.insert(paper_id.to_owned(), old.clone());
+            }
+        }
+        if value["lastDoc"] == legacy.as_str() { value["lastDoc"] = json!(paper_id); }
+    }
+    for (paper_id, floor) in deleted {
+        if docs.get(&paper_id).map_or(0, progress_time) > floor.as_u64().unwrap_or_default() { continue; }
+        docs.remove(&paper_id);
+        if value["lastDoc"] == paper_id { clear_last_progress(&mut value); }
+    }
+    value["docs"] = Value::Object(docs);
+    value
+}
+
 pub fn state(rq: Request, method: &Method, raw_query: &str, body: &[u8]) {
     static STATE_LOCK: Mutex<()> = Mutex::new(());
     let _guard = STATE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     match method {
         Method::Get => {
             let cur = store::read_json("state.json", json!({}));
-            send_json(rq, 200, &cur);
+            send_json(rq, 200, &map_progress(cur, &integration_aliases().unwrap_or_default()));
         }
         Method::Post => {
-            let patch = match parse_json(body) {
+            let mut patch = match parse_json(body) {
                 Ok(v) => v,
                 Err(e) => return send_json(rq, 500, &err_json(&e)),
             };
+            let Some(fields) = patch.as_object_mut() else { return send_json(rq, 400, &err_json("请求体不是对象")); };
+            fields.remove(PROGRESS_TOMBSTONES);
             let cur = store::read_json("state.json", json!({}));
-            let next = store::merge(&cur, &patch);
+            let mut next = store::merge(&cur, &patch);
+            if let (Some(deleted), Some(docs)) = (cur[PROGRESS_TOMBSTONES].as_object(), next["docs"].as_object_mut()) {
+                let aliases = integration_aliases().unwrap_or_default();
+                for (legacy, owner) in aliases {
+                    if !owner.as_str().is_some_and(|paper_id| deleted.contains_key(paper_id)) { continue; }
+                    if let Some(saved) = cur["docs"].get(&legacy) { docs.insert(legacy, saved.clone()); }
+                    else { docs.remove(&legacy); }
+                }
+                for (paper_id, floor) in deleted {
+                    if docs.get(paper_id).map_or(0, progress_time) <= floor.as_u64().unwrap_or_default() { docs.remove(paper_id); }
+                }
+            }
             if !store::write_json("state.json", &next) {
                 return send_json(rq, 500, &err_json("保存阅读进度失败，请重试"));
             }
@@ -1188,13 +1336,19 @@ pub fn state(rq: Request, method: &Method, raw_query: &str, body: &[u8]) {
             }
             let mut next = store::read_json("state.json", json!({}));
             if !next.is_object() { next = json!({}); }
-            let removed = next.get_mut("docs").and_then(Value::as_object_mut)
-                .and_then(|docs| docs.remove(&doc)).is_some();
-            if next.get("lastDoc").and_then(Value::as_str) == Some(doc.as_str()) {
-                next["lastDoc"] = Value::Null;
-                next["lastUrl"] = Value::Null;
-                next["lastName"] = Value::Null;
+            let aliases = integration_aliases().unwrap_or_default();
+            let paper_id = if is_stable_paper_id(&doc) { Some(doc.as_str()) } else { aliases.get(&doc).and_then(Value::as_str) };
+            let key = paper_id.unwrap_or(doc.as_str());
+            let before = map_progress(next.clone(), &aliases);
+            let removed = before["docs"].get(key).is_some();
+            if let Some(docs) = next["docs"].as_object_mut() { docs.remove(key); }
+            if let Some(paper_id) = paper_id {
+                if !next[PROGRESS_TOMBSTONES].is_object() { next[PROGRESS_TOMBSTONES] = json!({}); }
+                let deleted = next[PROGRESS_TOMBSTONES].as_object_mut().unwrap();
+                let floor = deleted.get(paper_id).and_then(Value::as_u64).unwrap_or_default();
+                deleted.insert(paper_id.to_owned(), json!(now_ms().max(progress_time(&before["docs"][paper_id])).max(floor)));
             }
+            if before["lastDoc"] == key { clear_last_progress(&mut next); }
             if !store::write_json("state.json", &next) {
                 return send_json(rq, 500, &err_json("保存阅读进度失败，请重试"));
             }
@@ -1252,34 +1406,34 @@ pub fn profile(rq: Request, method: &Method, body: &[u8]) {
 /* ---------------------------------------------------------------- 笔记 */
 
 pub fn notes(rq: Request, method: &Method, raw_query: &str, body: &[u8]) {
-    let doc = query_get(raw_query, "doc").unwrap_or_else(|| "default".to_string());
-    // 关键：docId 再过一次 docIdOf()，`doc=../../x` 也只会变成合法文件名
-    let file = format!("notes-{}.json", doc_id_of(&doc));
-
-    match method {
-        Method::Get => {
-            let items = store::read_json(&file, json!([]));
-            send_json(rq, 200, &json!({ "items": items }));
+    let doc = query_get(raw_query, "doc").unwrap_or_else(|| "default".to_owned());
+    let action = match method { Method::Get => "read", Method::Post => "write", Method::Delete => "delete",
+        _ => return send_text(rq, 405, "Method Not Allowed") };
+    let mut params = json!({"legacyDocId":doc_id_of(&doc),"action":action});
+    if is_stable_paper_id(&doc) { params["paperId"] = json!(doc); }
+    if action == "write" {
+        let payload = match parse_json(body) {
+            Ok(payload) => payload,
+            Err(message) => return send_json(rq, 400, &err_json(&message)),
+        };
+        if !payload["items"].is_array() { return send_json(rq, 400, &err_json("请求体缺少 items 数组")); }
+        if let Err(message) = limits::check_notes(&payload["items"]) {
+            return send_json(rq, 413, &err_json(&message));
         }
-        Method::Post => {
-            let payload = match parse_json(body) {
-                Ok(v) => v,
-                Err(e) => return send_json(rq, 400, &err_json(&e)),
+        params["items"] = payload["items"].clone();
+    }
+    match crate::integration::legacy_notes(&params) {
+        Ok(result) => send_json(rq, 200, &result),
+        Err(error) => {
+            let (status, message) = match error.code {
+                "ENTITY_WRITE_REQUIRED" => (409, "笔记已启用版本保护，请刷新后使用逐条保存。"),
+                "AMBIGUOUS_LEGACY_ID" => (409, "同名资料需要先核对归属。"),
+                "INVALID_ARGUMENT" => (400, "笔记请求无效。"),
+                "LIBRARY_IO_ERROR" | "INTEGRATION_UNAVAILABLE" => (500, "笔记资料库暂不可用，请重试。"),
+                _ => (409, "笔记资料库暂不可用，请重试。"),
             };
-            let items = match payload.get("items") {
-                Some(Value::Array(a)) => Value::Array(a.clone()),
-                _ => return send_json(rq, 400, &err_json("请求体缺少 items 数组")),
-            };
-            // 审计 §P1：条目数 + 总字符数（请求体字节上限在 server.rs 里）
-            if let Err(msg) = limits::check_notes(&items) {
-                return send_json(rq, 413, &err_json(&msg));
-            }
-            if !store::write_json(&file, &items) {
-                return send_json(rq, 500, &err_json("保存笔记失败，请重试"));
-            }
-            send_json(rq, 200, &json!({ "ok": true }));
-        }
-        _ => send_text(rq, 405, "Method Not Allowed"),
+            send_json(rq, status, &json!({"error":{"code":error.code,"message":message}}));
+        },
     }
 }
 
@@ -1371,7 +1525,29 @@ fn deleted_session_response() -> Value {
     json!({"code":"SESSION_DELETED", "error":{"code":"SESSION_DELETED", "message":"会话已删除，请新建会话后继续。"}})
 }
 
+fn integration_aliases() -> Option<Map<String, Value>> {
+    let status = crate::integration::local_call("status", &json!({})).ok()?;
+    if status["migrationEnabled"] == true { status["aliasOwners"].as_object().cloned() } else { None }
+}
+
 fn doc_key_candidates(doc: &str) -> Vec<String> {
+    if is_stable_paper_id(doc) {
+        let mut keys = vec![doc.to_owned()];
+        if let Some(aliases) = integration_aliases() {
+            for (legacy, owner) in aliases {
+                if owner == doc {
+                    for candidate in legacy_doc_key_candidates(&legacy) {
+                        if !keys.contains(&candidate) { keys.push(candidate); }
+                    }
+                }
+            }
+        }
+        return keys;
+    }
+    legacy_doc_key_candidates(doc)
+}
+
+fn legacy_doc_key_candidates(doc: &str) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     let mut push = |v: String| {
         if !v.is_empty() && !out.contains(&v) {
@@ -3131,10 +3307,9 @@ pub fn upload(rq: Request, method: &Method, raw_query: &str, body: &[u8]) {
         None => return send_json(rq, 400, &err_json("文件名不合法")),
     };
     let folder_rel = normalize_rel(&query_get(raw_query, "folder").unwrap_or_default());
-    let abs_dir = match resolve_target_dir(&folder_rel) {
-        Some(d) => d,
-        None => return send_json(rq, 400, &err_json("目标文件夹不存在或不可写")),
-    };
+    if resolve_target_dir(&folder_rel).is_none() {
+        return send_json(rq, 400, &err_json("目标文件夹不存在或不可写"));
+    }
     if body.is_empty() {
         return send_json(rq, 400, &err_json("空文件"));
     }
@@ -3150,76 +3325,13 @@ pub fn upload(rq: Request, method: &Method, raw_query: &str, body: &[u8]) {
         return send_json(rq, 400, &err_json("这不是一个 PDF 文件"));
     }
 
-    let mut final_name = unique_pdf_name_in_dir(&abs_dir, &name, if is_presentation { u64::MAX } else { body.len() as u64 });
-    let mut abs = abs_dir.join(&final_name);
-    // 拖进来的文件很多是「同一份 PDF 重复拖入」：unique_pdf_name_in_dir 已经把
-    // 同名同大小视为同一份并复用文件名，这里就不要再原地重写一遍。以前无脑
-    // fs::write 会在 19MB 文件上反复「截断→重写」，正好在打开这篇论文时就会让
-    // PDF.js 的 Range 请求读到写了一半的文件，报 `Unexpected server response`
-    // （这个报错是「服务端返回了非 200/206」，不是 PDF 损坏）。
-    let already_same = !is_presentation && std::fs::metadata(&abs)
-        .map(|m| m.len() == body.len() as u64)
-        .unwrap_or(false);
-    if !already_same {
-        // 先写同目录临时文件再原子替换：正在阅读这篇论文的窗口要么读旧文件、
-        // 要么读完整的新文件，不会读到写了一半的内容。
-        let stamp = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_nanos())
-            .unwrap_or(0);
-        let tmp = abs.with_extension(format!("upload-tmp-{}-{}", std::process::id(), stamp));
-        if let Err(e) = std::fs::write(&tmp, body) {
-            return send_json(rq, 500, &err_json(&format!("写入 papers/ 失败：{}", e)));
-        }
-        let published = if is_presentation {
-            loop {
-                let linked = std::fs::hard_link(&tmp, &abs).or_else(|e| {
-                    // FAT/exFAT portable drives cannot create hard links. Still never overwrite.
-                    if e.kind() != std::io::ErrorKind::Unsupported && !matches!(e.raw_os_error(), Some(1) | Some(50)) { return Err(e); }
-                    use std::io::Write;
-                    let mut file = std::fs::OpenOptions::new().write(true).create_new(true).open(&abs)?;
-                    let result = file.write_all(body);
-                    drop(file);
-                    if result.is_err() { let _ = std::fs::remove_file(&abs); }
-                    result
-                });
-                match linked {
-                    Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-                        final_name = unique_pdf_name_in_dir(&abs_dir, &name, u64::MAX);
-                        abs = abs_dir.join(&final_name);
-                    },
-                    result => { let _ = std::fs::remove_file(&tmp); break result; }
-                }
-            }
-        } else { std::fs::rename(&tmp, &abs) };
-        if let Err(e) = published {
-            let _ = std::fs::remove_file(&tmp);
-            return send_json(rq, 500, &err_json(&format!("写入 papers/ 失败：{}", e)));
-        }
+    match import_pdf_bytes(&folder_rel, &name, body) {
+        Ok(result) => {
+            store::log_line(&format!("[upload] {} ({}KB)", result["path"], body.len() / 1024));
+            send_json(rq, 200, &result);
+        },
+        Err((status, message)) => send_json(rq, status, &err_json(message)),
     }
-    // 同一份文件重复拖入：文件名和大小都没变，上面已经跳过重写（见注释）。
-    let size = std::fs::metadata(&abs).map(|m| m.len()).unwrap_or(body.len() as u64);
-    let rel = if folder_rel.is_empty() {
-        final_name.clone()
-    } else {
-        format!("{}/{}", folder_rel, final_name)
-    };
-    let note = if already_same { "，已存在且大小一致，跳过重写" } else { "" };
-    store::log_line(&format!("[upload] {} ({}KB){}", rel, body.len() / 1024, note));
-
-    send_json(
-        rq,
-        200,
-        &json!({
-            "ok": true,
-            "name": final_name,
-            "folder": folder_rel,
-            "path": rel,
-            "size": size,
-            "docId": doc_id_of(&final_name),
-            "url": format!("/api/pdf?path={}", encode_uri_component(&rel)),
-        }),
-    );
 }
 
 pub fn static_file(rq: Request, decoded_path: &str, is_head: bool) {
@@ -3789,9 +3901,6 @@ fn is_private_host(host: &str) -> bool {
     }
 }
 
-/// 重定向跳数上限（审计 §P1：例如最多 3 跳）
-const MAX_REDIRECTS: usize = 3;
-
 /// 解析一个「允许让本机去下载」的 URL：协议 + 凭证（+ 可选的内网检查）。
 /// 审计 §P1 要求重定向的每一跳都重新做检查。
 ///
@@ -3817,87 +3926,6 @@ fn check_fetch_url(raw: &str, check_private: bool) -> Result<String, String> {
     Ok(s.to_string())
 }
 
-/// 相对 Location 也要能解析：以当前 URL 为基准拼出绝对地址。
-/// （`rust_url` 依赖不在，这里只处理 http(s) 下最常见的三种形式。）
-fn resolve_redirect(base: &str, loc: &str) -> Option<String> {
-    let loc = loc.trim();
-    if loc.is_empty() {
-        return None;
-    }
-    if is_external_url(loc) {
-        return Some(loc.to_string());
-    }
-    if loc.starts_with("//") {
-        let scheme = base.split_once("://").map(|(s, _)| s).unwrap_or("https");
-        return Some(format!("{}:{}", scheme, loc));
-    }
-    let (scheme, rest) = base.split_once("://")?;
-    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
-    if loc.starts_with('/') {
-        return Some(format!("{}://{}{}", scheme, authority, loc));
-    }
-    // 相对路径：砍掉最后一段再拼
-    let path = &rest[authority.len()..];
-    let base_path = path.split(['?', '#']).next().unwrap_or("/");
-    let dir = match base_path.rfind('/') {
-        Some(i) => &base_path[..=i],
-        None => "/",
-    };
-    Some(format!("{}://{}{}{}", scheme, authority, dir, loc))
-}
-
-fn fetch_following_safely(
-    agent: &ureq::Agent,
-    target: &str,
-    check_private_on_first_hop: bool,
-) -> Result<ureq::Response, String> {
-    let mut current = target.to_string();
-    for hop in 0..=MAX_REDIRECTS {
-        let check_private = if hop == 0 { check_private_on_first_hop } else { true };
-        let checked = check_fetch_url(&current, check_private)?;
-        let resp = agent
-            .get(&checked)
-            .set("User-Agent", SEARCH_UA)
-            .set("Accept", "application/pdf,*/*;q=0.8")
-            .call()
-            .map_err(|e| format!("下载失败：{}", sanitize_transport(&e)))?;
-
-        let status = resp.status();
-        if !(300..400).contains(&status) {
-            return Ok(resp);
-        }
-        let loc = resp.header("Location").unwrap_or("").to_string();
-        if loc.is_empty() {
-            drop(resp);
-            return Err("对方返回了一个没有 Location 的跳转".to_string());
-        }
-        drop(resp); // 丢掉这次响应体，再重新检查下一跳
-        if hop == MAX_REDIRECTS {
-            return Err(format!("跳转次数过多（超过 {} 次），已停止", MAX_REDIRECTS));
-        }
-        let next = match resolve_redirect(&checked, &loc) {
-            Some(n) => n,
-            None => return Err("对方返回的跳转地址不合法".to_string()),
-        };
-        store::log_line(&format!("[diag] /api/import-pdf 跟随跳转 -> {}", host_of(&next)));
-        current = next;
-    }
-    Err("跳转次数过多，已停止".to_string())
-}
-
-/// 网络异常 → 用户可见文案（去掉底层细节里的本机信息）
-fn sanitize_transport(e: &ureq::Error) -> String {
-    let raw = match e {
-        ureq::Error::Transport(t) => t
-            .message()
-            .map(|m| m.to_string())
-            .unwrap_or_else(|| t.to_string()),
-        other => other.to_string(),
-    };
-    limits::sanitize_message(&raw, "网络请求失败")
-}
-
-/// 从 URL / Content-Disposition 里猜文件名
 fn guess_pdf_name(final_url: &str, disposition: &str) -> String {
     let mut raw = String::new();
     let lower = disposition.to_ascii_lowercase();
@@ -3953,124 +3981,44 @@ pub fn import_pdf(rq: Request, raw_query: &str) {
     if target.chars().count() > 2000 {
         return send_json(rq, 400, &err_json("url 过长"));
     }
-    // 初始 URL 先检查一次（错误码/文案与从前一致），随后每一跳都会再检查一次。
-    // 直连就已经挡掉内网地址（不发出任何请求）；重定向目标由 fetch_following_safely
-    // 逐跳检查 —— 所以透传「第一跳已检查过」。
-    if let Err(msg) = check_fetch_url(&target, true) {
-        return send_json(rq, 400, &err_json(&msg));
+    if let Err(message) = check_fetch_url(&target, true) {
+        return send_json(rq, 400, &err_json(&message));
     }
-
-    // 下载用更长的读超时；同样必须带 TLS
-    let agent = http_agent_with(15, 60);
-
-    // 手动跟随重定向：每一跳重新做协议 / 凭证 / 内网检查（审计 §P1）
-    let resp = match fetch_following_safely(&agent, &target, false) {
-        Ok(r) => r,
-        Err(msg) => {
-            store::log_line(&format!("[diag] /api/import-pdf 失败 host={} err={}", host_of(&target), msg));
-            return send_json(rq, 502, &err_json(&msg));
-        }
+    let downloaded = match crate::integration_library::download::download_public_pdf(&target, MAX_IMPORT as u64, &|| Ok(())) {
+        Ok(result) => result,
+        Err(error) => {
+            let (status, message) = match error.code {
+                "IMPORT_URL_INVALID" => (400, "链接格式无效"),
+                "IMPORT_ADDRESS_DENIED" => (400, "内网地址不允许导入"),
+                "FILE_TOO_LARGE" => (413, "PDF 文件超过大小限制"),
+                "INVALID_PDF" => (400, "这个链接不是 PDF，请检查 PDF 直链"),
+                _ => (502, "下载 PDF 失败，请检查链接后重试"),
+            };
+            return send_json(rq, status, &json!({"error":{"code":error.code,"message":message}}));
+        },
     };
-
-    let status = resp.status();
-    if !(200..300).contains(&status) {
-        return send_json(rq, 502, &err_json(&format!("对方返回 {}，没能拿到 PDF", status)));
-    }
-    let final_url = resp.get_url().to_string();
-    let disposition = resp.header("Content-Disposition").unwrap_or("").to_string();
-    let declared: u64 = resp
-        .header("Content-Length")
-        .and_then(|s| s.trim().parse().ok())
-        .unwrap_or(0);
-    if declared > MAX_IMPORT as u64 {
-        drop(resp);
-        return send_json(
-            rq,
-            413,
-            &err_json(&format!("文件太大（{}MB）", declared / 1048576)),
-        );
-    }
-
-    let mut body: Vec<u8> = Vec::new();
-    {
-        use std::io::Read;
-        // 边读边计数：没有 Content-Length（chunked）时也不能让内存无上限地涨
-        let mut limited = resp.into_reader().take((MAX_IMPORT + 1) as u64);
-        if let Err(e) = limited.read_to_end(&mut body) {
-            store::log_line(&format!("[diag] /api/import-pdf 读取内容失败: {}", e));
-            return send_json(
-                rq,
-                502,
-                &err_json(&format!(
-                    "读取内容失败：{}",
-                    limits::sanitize_message(&e.to_string(), "网络中断")
-                )),
-            );
-        }
-    }
-    if body.len() > MAX_IMPORT {
-        return send_json(
-            rq,
-            413,
-            &err_json(&format!("文件太大（超过 {}MB）", MAX_IMPORT / 1048576)),
-        );
-    }
-    if body.is_empty() {
-        return send_json(rq, 400, &err_json("下回来的是空文件"));
-    }
-    if !body.starts_with(b"%PDF-") {
-        return send_json(
-            rq,
-            400,
-            &err_json("这个链接不是 PDF（可能是个网页，试着直接找 PDF 直链）"),
-        );
-    }
+    let final_url = downloaded.final_url.as_str();
+    let disposition = &downloaded.disposition;
+    let body = downloaded.bytes;
 
     let wanted = query_get(raw_query, "name")
         .filter(|s| !s.trim().is_empty())
-        .unwrap_or_else(|| guess_pdf_name(&final_url, &disposition));
+        .unwrap_or_else(|| guess_pdf_name(final_url, disposition));
     let name = match sanitize_pdf_name(&wanted) {
         Some(n) => n,
         None => "imported.pdf".to_string(),
     };
     let folder_rel = normalize_rel(&query_get(raw_query, "folder").unwrap_or_default());
-    let abs_dir = match resolve_target_dir(&folder_rel) {
-        Some(d) => d,
-        None => return send_json(rq, 400, &err_json("目标文件夹不存在或不可写")),
-    };
-    let size = body.len() as u64;
-    let final_name = unique_pdf_name_in_dir(&abs_dir, &name, size);
-    let abs = abs_dir.join(&final_name);
-    if std::fs::write(&abs, &body).is_err() {
-        return send_json(rq, 500, &err_json("写入 papers/ 失败：请检查磁盘空间与目录权限"));
+    if resolve_target_dir(&folder_rel).is_none() {
+        return send_json(rq, 400, &err_json("目标文件夹不存在或不可写"));
     }
-    let real = std::fs::metadata(&abs).map(|m| m.len()).unwrap_or(size);
-    let rel = if folder_rel.is_empty() {
-        final_name.clone()
-    } else {
-        format!("{}/{}", folder_rel, final_name)
-    };
-    // 日志里不打印完整 URL 的查询串（可能带 token / 签名），只留主机名
-    store::log_line(&format!(
-        "[import] {} ({}KB) <- {}",
-        rel,
-        body.len() / 1024,
-        host_of(&final_url)
-    ));
-
-    send_json(
-        rq,
-        200,
-        &json!({
-            "ok": true,
-            "name": final_name,
-            "folder": folder_rel,
-            "path": rel,
-            "size": real,
-            "docId": doc_id_of(&final_name),
-            "url": format!("/api/pdf?path={}", encode_uri_component(&rel)),
-        }),
-    );
+    match import_pdf_bytes(&folder_rel, &name, &body) {
+        Ok(result) => {
+            store::log_line(&format!("[import] {} ({}KB) <- {}", result["path"], body.len() / 1024, host_of(final_url)));
+            send_json(rq, 200, &result);
+        },
+        Err((status, message)) => send_json(rq, status, &err_json(message)),
+    }
 }
 
 fn host_of(url: &str) -> String {

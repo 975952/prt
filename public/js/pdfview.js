@@ -2369,13 +2369,16 @@ export class PdfViewer {
     this._schedulePrefetch(120);
   }
 
-  async goToPage(n, { smooth = false } = {}) {
+  async goToPage(n, { smooth = false, isCurrent = () => true } = {}) {
+    const navigationGeneration = this._gen;
+    if (!isCurrent()) return;
     if (this._immersive) return this._goToImmersive(n);
     if (document.documentElement.dataset.motion === 'off' || window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) smooth = false;
     const target = clamp(Math.round(n), 1, this.numPages || 1);
     if (!this.pageEls[target]) return;
     // 大文件里目标页尺寸可能还没测过：先补目标附近，否则 scrollTop 会落错位置
     if (!this.baseSizes[target]) await this._ensureSizesAround(target, 2);
+    if (this._gen !== navigationGeneration || !isCurrent()) return;
     this._pendingScrollTo = target;
     this.container.scrollTo({ top: this.offsets[target] ?? 0, behavior: smooth ? 'smooth' : 'auto' });
     this.current = target;
@@ -2692,22 +2695,23 @@ export class PdfViewer {
    * 片段跨页时（换页处被切开）会把剩余部分接着画到后面几页（用户实测：之前只画第一页的）。
    * @returns {Promise<boolean>} 是否画出了高亮
    */
-  async highlightQuote(pageNum, fragment) {
+  async highlightQuote(pageNum, fragment, { isCurrent = () => true } = {}) {
+    if (!isCurrent()) return false;
     const target = clamp(Math.round(Number(pageNum) || 1), 1, this.numPages || 1);
     // 片段可能是一整句（比按钮 title 里显示的更长），高亮时尽量覆盖整句，不能只画开头几个字
     const text = String(fragment || '').replace(/\s+/g, ' ').trim().slice(0, 8000);
     const quote = this._quote = { page: target, fragment: text };
     // 即时跳页（behavior:auto），目标页没渲染好就等它的渲染任务；已渲染就直接用
-    await this.goToPage(target);
-    if (this._quote !== quote) return false;
+    await this.goToPage(target, { isCurrent });
+    if (this._quote !== quote || !isCurrent()) return false;
     // The textDiv exists before PDF.js has filled it; wait for its active render
     // rather than mistaking that empty host for a ready text layer.
     await this.renderTasks.get(target)?.catch?.(() => {});
-    if (this._quote !== quote) return false;
+    if (this._quote !== quote || !isCurrent()) return false;
     if (!this.rendered.get(target)?.textDiv) {
       // 兜底：仍没有文本层（极少见）才重建这一页
       await this.refreshPage(target);
-      if (this._quote !== quote) return false;
+      if (this._quote !== quote || !isCurrent()) return false;
     }
     const start = this._matchQuote(this._quoteSpans(target), text);
     let ok = false;
@@ -2716,7 +2720,7 @@ export class PdfViewer {
       ok = true;
       // 跨页片段：这一页没放完的部分，从下一页开头接着找
       const extra = await this._quoteExtraPages(target, start.consumed);
-      if (this._quote !== quote) return false;
+      if (this._quote !== quote || !isCurrent()) return false;
       if (Object.keys(extra).length) {
         quote.extra = extra;
         for (const p of Object.keys(extra)) {
