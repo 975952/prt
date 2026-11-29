@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import fs from 'node:fs/promises';
+import { readFileSync, appendFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import readline from 'node:readline';
@@ -32,6 +33,7 @@ async function fixture(args) {
     else config[key] = value;
   }
   const service = Object.keys(config.mcp_servers).find(key => key.startsWith('prt_task_'));
+  const scenario = process.env.PRT_FIXTURE_SCENARIO;
   const send = data => process.stdout.write(JSON.stringify(data) + '\n');
   const input = readline.createInterface({ input: process.stdin });
   const timers = new Set();
@@ -40,7 +42,7 @@ async function fixture(args) {
     timers.add(timer);
   };
   let turnId, threadId, started = false, signedIn = false, stopped = false, continued = false;
-  let loginSequence = 0;
+  let loginSequence = 0, threadCwd, resumeOptions, forked = false;
   const notification = (method, params = {}) => send({ method, params: { threadId, turnId, ...params } });
   const complete = status => notification('turn/completed', { turn: { id: turnId, status } });
   input.on('close', () => { for (const timer of timers) clearTimeout(timer); });
@@ -50,6 +52,8 @@ async function fixture(args) {
     const { id, method, params } = message;
     const reply = result => send({ id, result });
     const fail = (message, code = -32600) => send({ id, error: { code, message } });
+    if (scenario && service) appendFileSync(path.join(config.mcp_servers[service].cwd, scenario + '.rpc'), method + '\n');
+    if (scenario === 'fail_config' && method === 'config/read') return fail('private fixture config path');
     if (method === 'initialize') return reply({ userAgent: 'prt-test' });
     if (method === 'config/read') return reply({ config });
     if (method === 'account/read') return reply({ account: signedIn ? { type: 'chatgpt', email: 'never-return@example.test' } : null, requiresOpenaiAuth: false });
@@ -61,17 +65,39 @@ async function fixture(args) {
     }
     if (method === 'account/login/cancel') return reply({ status: 'cancelled' });
     if (method === 'model/list') return reply({ data: [
-      { id: 'model-id', model: 'fixture-model', isDefault: true },
+      { id: 'model-id', model: 'fixture-model', isDefault: true, supportedReasoningEfforts: [{ reasoningEffort: 'low' }] },
       { id: 'configured-model', model: 'configured-model', isDefault: false },
     ] });
-    if (method === 'thread/start' || method === 'thread/resume') {
+    if (method === 'thread/start' || method === 'thread/resume' || method === 'thread/fork') {
       assert(service);
       assert.equal(process.env.PRT_FIXTURE_GRANT, 'fixture-grant');
       assert.equal(config.mcp_servers.inherited.enabled, false);
-      assert.equal(params.sandbox, 'read-only');
+      assert.equal(params.sandbox, config.sandbox_mode);
+      assert.equal(config.features.shell_tool, params.sandbox === 'danger-full-access');
+      threadCwd = params.cwd;
+      assert.equal(path.resolve(threadCwd), params.sandbox === 'danger-full-access' ? os.homedir() : process.cwd());
       assert.equal(params.approvalPolicy, 'never');
+      assert.equal(params.config.web_search, config.web_search, 'thread start and resume use the current search switch');
       assert.equal(params.developerInstructions, runtimeModule.INSTRUCTIONS, 'both runtimes send the same turn instructions');
-      continued = method === 'thread/resume';
+      if (method === 'thread/resume' && scenario) {
+        resumeOptions = params;
+        if (scenario === 'missing') return fail('no rollout found for thread ' + params.threadId);
+        if (scenario === 'unknown') return fail('private fixture namespace and path');
+        if (scenario === 'other_writer') return fail('thread other_thread already has an active writer');
+        if (scenario === 'wrong_code') return fail('thread ' + params.threadId + ' already has an active writer', -32000);
+        if (['locked','fail_fork','same_fork','cancel_fork'].includes(scenario)) {
+          return fail('thread ' + params.threadId + ' already has an active writer');
+        }
+      }
+      continued = method !== 'thread/start';
+      if (method === 'thread/fork') {
+        assert.deepEqual(params, resumeOptions, 'fork preserves the original thread, model, permissions, tools and cwd');
+        assert.equal(forked, false);
+        forked = true;
+        if (scenario === 'fail_fork') return fail('private fixture fork path');
+        threadId = scenario === 'same_fork' ? params.threadId : 'thread_forked_' + process.pid;
+        return scenario === 'cancel_fork' ? later(300, () => reply({ thread: { id: threadId } })) : reply({ thread: { id: threadId } });
+      }
       threadId = continued ? params.threadId : 'thread_' + process.pid;
       return reply({ thread: { id: threadId } });
     }
@@ -90,6 +116,22 @@ async function fixture(args) {
     if (method === 'turn/start') {
       turnId = 'turn_' + process.pid;
       const text = params.input[0].text;
+      const full = text === 'verify full access' || scenario === 'locked';
+      if (scenario === 'locked' || scenario === 'follow_fork') {
+        assert.match(threadId, /^thread_forked_/);
+        const file = path.join(config.mcp_servers[service].cwd, 'store', digest('writer_recovery') + '.json');
+        assert.equal(JSON.parse(readFileSync(file, 'utf8')).threadId, threadId, 'durable mapping precedes turn submission');
+        assert(text.includes('paper_fixture'));
+        if (scenario === 'locked') assert.equal(config.web_search, 'live');
+      }
+      if (scenario === 'fail_submit') return fail('thread ' + threadId + ' already has an active writer');
+      assert.equal(params.sandboxPolicy.type, full ? 'dangerFullAccess' : 'readOnly');
+      assert.equal(config.features.shell_tool, full);
+      assert.equal(params.cwd, threadCwd);
+      if (text === 'request advertised low effort') assert.equal(params.effort, 'low');
+      if (text === 'use selected model' || text === 'no advertised low effort') assert.equal(params.effort, undefined);
+      if (text === 'timeline events') assert.equal(config.web_search, 'live');
+      if (text === 'follow up after timeline') assert.equal(config.web_search, 'disabled');
       const answer = continued ? 'continued' : 'first result';
       reply({ turn: { id: turnId, status: 'inProgress' } });
       later(text.startsWith('cancel before started') ? 650 : 25, () => {
@@ -125,6 +167,7 @@ async function fixture(args) {
             paperId: 'paper_fixture', documentRevision: 'rev_1', pageCount: 9, truncated: false,
             pages: [{ pdfPage: 3, text: 'never-retain-page-text' }, { pdfPage: 4, text: 'never-retain-page-text' }] } } } });
           const web = { id: 'call_web', type: 'mcpToolCall', server: service, tool: 'prt_search_web', arguments: { query: 'graphene' } };
+          notification('item/completed', { item: { type: 'webSearch', id: 'native_web', query: 'native lookup' } });
           notification('item/completed', { item: { ...web, status: 'completed', result: { content: [{ type: 'text', text: JSON.stringify({
             query: 'graphene', results: [{ title: 'Graphene', url: 'https://example.test/g', snippet: 'never-retain-snippet' },
               { title: 'Bad', url: 'javascript:alert(1)' }] }) }] } } });
@@ -193,8 +236,8 @@ async function suite(root, name, create) {
   const bridge = { command: process.execPath, args: [filename], cwd: root, env: { PRT_FIXTURE_GRANT: 'fixture-grant' } };
   let runtime = create();
   const params = (conversationId, details = {}) => ({ conversationId, ...details });
-  const start = async (conversationId, text, extra = {}) => {
-    await runtime.setBridgeConfig(conversationId, bridge);
+  const start = async (conversationId, text, extra = {}, scenario) => {
+    await runtime.setBridgeConfig(conversationId, scenario ? { ...bridge, env: { ...bridge.env, PRT_FIXTURE_SCENARIO: scenario } } : bridge);
     return runtime.call('start', params(conversationId, { text, ...extra }));
   };
   const events = conversationId => runtime.call('events', params(conversationId));
@@ -251,6 +294,68 @@ async function suite(root, name, create) {
     await start('explicit-model', 'use selected model', { model: 'fixture-model', requestId: 'explicit_model' });
     assert.equal((await hasStatus('explicit-model', 'completed')).run.model, 'fixture-model');
     await waitClosed();
+    await start('fast-model', 'request advertised low effort', { model: 'fixture-model', fastMode: true, requestId: 'fast_1' });
+    assert.equal((await hasStatus('fast-model', 'completed')).run.model, 'fixture-model');
+    await waitClosed();
+    await assert.rejects(start('fast-model', 'request advertised low effort', { model: 'fixture-model', fastMode: false, requestId: 'fast_1' }), { code: 'REQUEST_CONFLICT' });
+    await start('unsupported-fast', 'no advertised low effort', { fastMode: true });
+    assert.equal((await hasStatus('unsupported-fast', 'completed')).run.model, 'configured-model');
+    await waitClosed();
+    await assert.rejects(start('permissions', 'invalid mode', { accessMode: 'all' }), { code: 'INVALID_ARGUMENT' });
+    await start('permissions', 'start read only');
+    await hasStatus('permissions', 'completed');
+    await waitClosed();
+    await start('permissions', 'verify full access', { accessMode: 'full', requestId: 'full_1' });
+    const fullRun = (await hasStatus('permissions', 'completed')).run;
+    assert.equal(fullRun.output, 'continued');
+    assert.equal(fullRun.accessMode, 'full');
+    await waitClosed();
+    await assert.rejects(start('permissions', 'verify full access', { accessMode: 'read-only', requestId: 'full_1' }), { code: 'REQUEST_CONFLICT' });
+    await start('permissions', 'restore read only', { accessMode: 'read-only' });
+    assert.equal((await hasStatus('permissions', 'completed')).run.output, 'continued');
+    await waitClosed();
+
+    // Seed an existing Codex thread so only resume can hit the writer lock.
+    await start('writer_recovery', 'seed fixture history', { context });
+    await hasStatus('writer_recovery', 'completed');
+    await waitClosed();
+    const recover = { context, model: 'fixture-model', accessMode: 'full', webSearch: true, requestId: 'recover_writer' };
+    const submitted = await start('writer_recovery', 'recover my conversation', recover, 'locked');
+    const recovered = await hasStatus('writer_recovery', 'completed');
+    assert.equal(recovered.run.output, 'continued');
+    assert.equal(recovered.events.find(e => e.type === 'thread_recovered').reason, 'active_writer');
+    await waitClosed();
+    assert.equal((await start('writer_recovery', 'recover my conversation', recover)).runId, submitted.runId);
+    const trace = async scenario => (await fs.readFile(path.join(root, scenario + '.rpc'), 'utf8')).trim().split('\n');
+    const requests = await trace('locked');
+    for (const method of ['thread/resume', 'thread/fork', 'turn/start']) assert.equal(requests.filter(x => x === method).length, 1);
+    await start('writer_recovery', 'use recovered history', { context }, 'follow_fork');
+    await hasStatus('writer_recovery', 'completed');
+    await waitClosed();
+    assert(!(await trace('follow_fork')).includes('thread/fork'));
+    for (const [scenario, code, stage] of [
+      ['fail_config', 'RUNTIME_RPC_FAILED', 'config/read'], ['unknown', 'RUNTIME_RPC_FAILED', 'thread/resume'],
+      ['other_writer', 'RUNTIME_RPC_FAILED', 'thread/resume'], ['wrong_code', 'RUNTIME_RPC_FAILED', 'thread/resume'],
+      ['missing', 'THREAD_NOT_FOUND'], ['fail_submit', 'RUNTIME_RPC_FAILED', 'turn/start'],
+      ['fail_fork', 'RUNTIME_RPC_FAILED', 'thread/fork'], ['same_fork', 'INVALID_STDIO'],
+    ]) {
+      await start('writer_recovery', 'simulate failure', { context }, scenario);
+      const failed = await until(async () => { const s = await events('writer_recovery'); return s.run?.status === 'failed' && s; });
+      assert.equal(failed.run.error, code, scenario);
+      assert.equal(failed.run.rpcStage, stage, scenario);
+      assert.equal(failed.events.at(-1).rpcStage, stage, scenario);
+      assert(!JSON.stringify(failed).includes('private fixture'));
+      await waitClosed();
+      const methods = await trace(scenario);
+      assert.equal(methods.filter(x => x === 'thread/fork').length, ['fail_fork','same_fork'].includes(scenario) ? 1 : 0);
+      assert.equal(methods.filter(x => x === 'turn/start').length, scenario === 'fail_submit' ? 1 : 0);
+    }
+    const cancelling = await start('writer_recovery', 'stop during recovery', { context }, 'cancel_fork');
+    await until(async () => (await trace('cancel_fork').catch(() => [])).includes('thread/fork'));
+    await runtime.call('cancel', params('writer_recovery', { runId: cancelling.runId }));
+    await hasStatus('writer_recovery', 'interrupted');
+    await waitClosed();
+    assert(!(await trace('cancel_fork')).includes('turn/start'));
     await start('missing-model', 'never downgrade silently', { model: 'unavailable-model' });
     const refused = await until(async () => { const value = await events('missing-model'); return value.run?.status === 'failed' && value; });
     assert.equal(refused.run.error, 'MODEL_UNAVAILABLE');
@@ -274,8 +379,9 @@ async function suite(root, name, create) {
     assert.deepEqual(archivedImage.events.find(event => event.type === 'progress').data.receipt,
       { operationId: 'operation_1', paperId: 'paper_fixture', documentRevision: 'rev_1', noteId: 'note_1' });
 
-    await start('timeline', 'timeline events', { requestId: 'timeline_1' });
+    await start('timeline', 'timeline events', { requestId: 'timeline_1', webSearch: true });
     const timeline = await hasStatus('timeline', 'completed');
+    await assert.rejects(start('timeline', 'timeline events', { requestId: 'timeline_1', webSearch: false }), { code: 'REQUEST_CONFLICT' });
     const kinds = type => timeline.events.filter(event => event.type === type);
     assert.equal(kinds('reasoning').length, 1, name + ' reasoning is coalesced into one event per item');
     assert.deepEqual(kinds('reasoning')[0].data, { itemId: 'r1', text: 'final thought' });
@@ -284,20 +390,22 @@ async function suite(root, name, create) {
     const progress = kinds('progress').map(event => event.data);
     assert.deepEqual(progress.map(item => [item.tool, item.status, item.itemId]), [
       ['prt_read_pages', 'running', 'call_read'], ['prt_read_pages', 'completed', 'call_read'],
+      ['web_search', 'completed', 'native_web'],
       ['prt_search_web', 'completed', 'call_web'], ['prt_read_page_text', 'failed', 'call_fail']]);
     assert.deepEqual(progress[1].args, { paperId: 'paper_fixture', fromPage: 3, toPage: 4, query: 'q'.repeat(300), ids: ['a', 'b'] });
     assert.deepEqual(progress[1].summary, { count: 2, truncated: false, pages: [{ paperId: 'paper_fixture', pdfPage: 3 }, { paperId: 'paper_fixture', pdfPage: 4 }] });
-    assert.deepEqual(progress[2].summary, { count: 2, sources: [{ title: 'Graphene', url: 'https://example.test/g' }] });
-    assert.equal(progress[3].error, 'page_out_of_range');
-    assert.equal(progress[3].summary, undefined);
+    assert.deepEqual(progress[2].args, { query: 'native lookup' });
+    assert.deepEqual(progress[3].summary, { count: 2, sources: [{ title: 'Graphene', url: 'https://example.test/g' }] });
+    assert.equal(progress[4].error, 'page_out_of_range');
+    assert.equal(progress[4].summary, undefined);
     assert(!JSON.stringify(timeline).includes('never-retain'));
     await waitClosed();
-    await start('timeline', 'follow up after timeline');
+    await start('timeline', 'follow up after timeline', { webSearch: false });
     await hasStatus('timeline', 'completed');
     await waitClosed();
     const archivedTimeline = await runtime.call('events', params('timeline', { requestId: 'timeline_1' }));
     assert.deepEqual(archivedTimeline.events.map(event => event.type).sort(),
-      ['plan', 'progress', 'progress', 'progress', 'progress', 'reasoning'], name + ' archived run keeps timeline events');
+      ['plan', 'progress', 'progress', 'progress', 'progress', 'progress', 'reasoning'], name + ' archived run keeps timeline events');
 
     await start('cancel', 'cancel before started');
     await until(async () => (await events('cancel')).run?.turnId);

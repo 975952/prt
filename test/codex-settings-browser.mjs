@@ -99,6 +99,7 @@ try {
     const provider = selectByOption('codex');
     if (provider.value !== 'local' || settings.hasDraft()) throw new Error('The original connection is not selected by default');
     choose(provider, 'codex');
+    if (selectByOption('full').value !== 'read-only') throw new Error('A legacy conversation must initially be read-only');
     const convo = provider.closest('section');
     if (convo.querySelector('input[type=checkbox]') || !convo.textContent.includes('Codex can use the entire library.')) {
       throw new Error('A Codex conversation should offer full library access without a paper picker');
@@ -113,25 +114,34 @@ try {
     choose(refreshedProvider, 'codex');
     const refreshedModel = selectByOption('fixture-model');
     choose(refreshedModel, 'fixture-model');
+    const access = selectByOption('full');
+    choose(access, 'full');
+    if (saved.accessMode || !settings.hasDraft()) throw new Error('Selecting full access should be a draft until saved');
     let rejectSave;
     saveGate = new Promise((_, reject) => { rejectSave = reject; });
     const firstSave = settings.saveDraft().catch(error => error.message);
     await wait(() => saveAttempts === 1);
-    if (!refreshedProvider.disabled || !refreshedModel.disabled || !find('button', 'Save conversation settings').disabled) {
+    if (!refreshedProvider.disabled || !refreshedModel.disabled || !access.disabled || !find('button', 'Save conversation settings').disabled) {
       throw new Error('The connection draft can be edited while the settings footer is saving');
     }
     rejectSave(new Error('Save failed'));
     if (await firstSave !== 'Save failed' || !settings.hasDraft() || refreshedProvider.disabled || refreshedModel.disabled ||
-      refreshedProvider.value !== 'codex' || refreshedModel.value !== 'fixture-model') {
+      refreshedProvider.value !== 'codex' || refreshedModel.value !== 'fixture-model' || access.value !== 'full' || access.disabled) {
       throw new Error('Failed save did not restore the editable draft');
     }
     saveGate = null;
     await click('Save conversation settings');
     await wait(() => find('button', 'Stop task'));
     if (settings.hasDraft()) throw new Error('Successful save did not clear the committed draft');
+    if (selectByOption('full').value !== 'full' || saved.accessMode !== 'full') throw new Error('Full access did not survive reloading settings');
     await click('Stop task');
     await wait(() => root.textContent.includes('Task status: Stopping'));
     current = 'completed';
+    choose(selectByOption('full'), 'read-only');
+    await settings.saveDraft();
+    if (selectByOption('full').value !== 'read-only' || saved.accessMode !== 'read-only' || saved.id !== 'fixture') {
+      throw new Error('Existing conversation did not return to read-only in place');
+    }
     for (const [id, paperIds, status] of [
       ['legacy_chat_only', [], 'This conversation has no paper access yet.'],
       ['legacy_scoped', [paper.paperId], 'This conversation can access only its previously authorized papers.'],
@@ -172,10 +182,11 @@ try {
     return { mutations, injected, overflow: root.scrollWidth > root.clientWidth };
   });
   assert.deepEqual(result.mutations, [
-    ['provider', { conversationId: 'fixture', provider: 'codex', model: 'fixture-model', paperIds: '*', expectedRevision: 4 }],
+    ['provider', { conversationId: 'fixture', provider: 'codex', model: 'fixture-model', paperIds: '*', accessMode: 'full', expectedRevision: 4 }],
     ['cancel', 'run_1'],
-    ['provider', { conversationId: 'legacy_chat_only', provider: 'codex', model: 'legacy-model', paperIds: '*', expectedRevision: 7 }],
-    ['provider', { conversationId: 'legacy_scoped', provider: 'codex', model: 'legacy-model', paperIds: '*', expectedRevision: 7 }],
+    ['provider', { conversationId: 'fixture', provider: 'codex', model: 'fixture-model', paperIds: '*', accessMode: 'read-only', expectedRevision: 5 }],
+    ['provider', { conversationId: 'legacy_chat_only', provider: 'codex', model: 'legacy-model', paperIds: '*', accessMode: 'read-only', expectedRevision: 7 }],
+    ['provider', { conversationId: 'legacy_scoped', provider: 'codex', model: 'legacy-model', paperIds: '*', accessMode: 'read-only', expectedRevision: 7 }],
     ['migrate', 'frozen-migration'], ['migration-refreshed'], ['pair', ['paper_fixture']], ['revoke', 'conn_fixture'], ['pair', '*'], ['revoke', 'conn_fixture'],
     ['approve', { planId: 'plan_1', digest: 'frozen-plan' }],
     ['undo', { scopeId: 'conn_fixture', paperId: 'paper_fixture', documentRevision: 'rev_1', noteId: 'changed-note',

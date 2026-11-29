@@ -11,6 +11,8 @@
  *    state in the turn text, prt:open-paper-page, and the same rendering after restore.
  */
 import assert from 'node:assert/strict';
+import { writeFile } from 'node:fs/promises';
+import path from 'node:path';
 import { withChatHarness } from './_chat-harness.mjs';
 
 const A = 'paper_' + 'a'.repeat(32), B = 'paper_' + 'b'.repeat(32);
@@ -50,6 +52,9 @@ function fakeBackend({ A, B, quote }) {
   }
   window.fetch = async (input, init = {}) => {
     const url = new URL(typeof input === 'string' ? input : input.url, location.href);
+    if (url.pathname === '/api/attachment' && init.method === 'POST') {
+      return json({ id: crypto.randomUUID().replaceAll('-', '') });
+    }
     const body = init.body ? JSON.parse(init.body) : {};
     if (url.pathname === '/api/config') return json({ hasApiKey: true, model: 'synthetic', stream: true, autoTranslate: false, idleMs: 120000,
       longTermMemory: 'PREFERENCE_MARKER explain like a beginner' });
@@ -168,6 +173,8 @@ await withChatHarness({ tag: 'codex-app-tools', papers }, async h => {
   await page.evaluate(() => window.__codexSend);
   await h.idle();
   const start = await page.evaluate(() => __fake.starts[0]);
+  assert.equal(start.webSearch, true);
+  assert(!start.text.includes('prt_search_web'));
   assert.match(start.text, /web search allowed/); assert.match(start.text, /PREFERENCE_MARKER/);
   assert.match(start.text, new RegExp(`paperId=${A}`));
   pass('turn text carries reader state, web-search state and user preferences');
@@ -217,6 +224,7 @@ await withChatHarness({ tag: 'codex-app-tools', papers }, async h => {
     input.dispatchEvent(new Event('input', { bubbles: true })); return __ctx.send(); });
   await h.idle();
   assert.match(await page.evaluate(() => __fake.starts[1].text), /web search turned off/);
+  assert.equal(await page.evaluate(() => __fake.starts[1].webSearch), false);
   const internalOff = await run('prt_search_web', { query: 'analog' }, { paperIds: '*', capabilities: ['read'], internal: true, conversationId });
   assert.equal(internalOff.error?.code, 'web_search_off', JSON.stringify(internalOff));
   const onlineOff = await run('prt_discover_papers', { query: 'analog' }, { paperIds: '*', capabilities: ['read'], internal: true, conversationId });
@@ -243,4 +251,32 @@ await withChatHarness({ tag: 'codex-app-tools', papers }, async h => {
   assert.deepEqual(restored.refs, [false, true], JSON.stringify(restored)); assert.equal(restored.quotes, 1);
   assert.equal(restored.sources, 1); assert(restored.discovery); assert.equal(restored.timeline, 'false');
   pass('restored Codex answer keeps verification, sources, discovery and timeline');
+
+  const jpeg = await page.evaluate(() => document.createElement('canvas').toDataURL('image/jpeg'));
+  const selectedFile = path.join(h.scratch, 'sample.jpg');
+  await writeFile(selectedFile, Buffer.from(jpeg.split(',')[1], 'base64'));
+  const chooser = page.waitForFileChooser();
+  await page.click('#chatImageBtn');
+  await (await chooser).accept([selectedFile]);
+  await page.waitForFunction(() => __state.attachments.some(item => item.label === 'sample.jpg'));
+  assert.equal(await page.evaluate(() => __state.attachments.find(item => item.label === 'sample.jpg').dataUrl), jpeg);
+  await page.click('#attachRow .at-x');
+  pass('reader file picker attaches the original JPEG and the image can be removed');
+
+  await page.evaluate(() => __ctx.openAgentWorkspace({ landing: true }));
+  await page.waitForSelector('body.agent-full #chatImageBtn', { visible: true });
+  await page.evaluate(async () => {
+    const canvas = document.createElement('canvas');
+    window.__pastedImage = canvas.toDataURL('image/png');
+    const blob = await new Promise(resolve => canvas.toBlob(resolve));
+    const transfer = new DataTransfer();
+    transfer.items.add(new File([blob], 'clipboard.png', { type: 'image/png' }));
+    const input = document.querySelector('#chatInput');
+    input.value = 'Read this pasted image';
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    input.dispatchEvent(new ClipboardEvent('paste', { clipboardData: transfer, cancelable: true, bubbles: true }));
+    await __ctx.send();
+  });
+  assert.deepEqual(await page.evaluate(() => __fake.starts.at(-1).images), [{ url: await page.evaluate(() => __pastedImage) }]);
+  pass('full-screen paste followed immediately by Send passes the original PNG to Codex');
 });

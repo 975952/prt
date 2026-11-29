@@ -276,17 +276,21 @@ impl Hub {
     fn conversation_settings(&self, id: &str) -> Result<Value> {
         let path = self.conversation_path(id);
         match transport::read_json(&path, 32 * 1024) {
-            Ok(value) if value["conversationId"] == id && value["revision"].as_u64().is_some()
+            Ok(mut value) if value["conversationId"] == id && value["revision"].as_u64().is_some()
                 && matches!(value["provider"].as_str(), Some("local" | "codex"))
+                && (value.get("accessMode").is_none() || matches!(value["accessMode"].as_str(), Some("read-only" | "full")))
                 && value["model"].is_string()
                 && (value["paperIds"] == "*" || Self::scope_papers(&value["paperIds"]).is_ok())
-                && (value.get("scopePaperIds").is_none() || value["paperIds"] == "*" && Self::scope_papers(&value["scopePaperIds"]).is_ok()) => Ok(value),
+                && (value.get("scopePaperIds").is_none() || value["paperIds"] == "*" && Self::scope_papers(&value["scopePaperIds"]).is_ok()) => {
+                    if value.get("accessMode").is_none() { value["accessMode"] = json!("read-only"); }
+                    Ok(value)
+                }
             Ok(_) => Err(error("STORE_INVALID")),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
                 // A new conversation starts with the last connection and model the user chose.
                 let (provider, model) = self.preferred_connection();
                 let papers = if provider == "codex" { json!("*") } else { json!([]) };
-                Ok(json!({"conversationId":id,"provider":provider,"model":model,"paperIds":papers,"revision":0}))
+                Ok(json!({"conversationId":id,"provider":provider,"model":model,"paperIds":papers,"revision":0,"accessMode":"read-only"}))
             }
             Err(_) => Err(error("STORE_IO_ERROR")),
         }
@@ -308,6 +312,10 @@ impl Hub {
         let revision = current["revision"].as_u64().unwrap_or_default();
         if body["expectedRevision"].as_u64() != Some(revision) { return Err(error("REVISION_CONFLICT")); }
         let provider = body["provider"].as_str().filter(|value| matches!(*value, "local" | "codex")).ok_or(error("INVALID_ARGUMENT"))?;
+        let access_mode = match body.get("accessMode") {
+            Some(mode) => mode.as_str().filter(|mode| matches!(*mode, "read-only" | "full")).ok_or(error("INVALID_ARGUMENT"))?,
+            None => current["accessMode"].as_str().ok_or(error("STORE_INVALID"))?,
+        };
         let model = body["model"].as_str().unwrap_or_default();
         if !model.is_empty() && !conversation_id(model) { return Err(error("INVALID_ARGUMENT")); }
         let scope = if provider == "codex" && body["paperIds"] == "*" { json!("*") }
@@ -328,6 +336,7 @@ impl Hub {
         }
         let saved_papers = if preserve_local_scope { current["paperIds"].clone() } else { scope };
         let mut next = json!({"conversationId":id,"provider":provider,"model":model,"paperIds":saved_papers,
+            "accessMode":if provider == "codex" { access_mode } else { "read-only" },
             "revision":revision.checked_add(1).ok_or(error("STORE_INVALID"))?});
         if promotion { next["scopePaperIds"] = current["paperIds"].clone(); }
         else if next["paperIds"] == "*" && current["scopePaperIds"].is_array() { next["scopePaperIds"] = current["scopePaperIds"].clone(); }
@@ -374,6 +383,7 @@ impl Hub {
         }
         let settings = self.conversation_settings(conversation)?;
         if settings["provider"] != "codex" { return Err(error("PROVIDER_CONFLICT")); }
+        if params.get("accessMode").is_some_and(|mode| mode != &settings["accessMode"]) { return Err(error("PERMISSION_DENIED")); }
         let latest = self.runtime.call("events", json!({"conversationId":conversation}))?;
         if latest["deleted"] == true { return Err(error("CONVERSATION_DELETED")); }
         let context = &params["context"];
@@ -383,6 +393,7 @@ impl Hub {
         let replay_scope_only = settings["paperIds"] == "*" && prior_scope.is_array() && scope == *prior_scope;
         if !replay_scope_only && settings["paperIds"] != scope { return Err(error("CONVERSATION_SCOPE_CHANGED")); }
         let mut scoped = params.clone();
+        scoped["accessMode"] = settings["accessMode"].clone();
         scoped["context"] = json!({"libraryId":self.library_id,"paperIds":scope,"windowId":context["windowId"]});
         scoped["allowScopeExpansion"] = json!(scope == "*" && prior_scope.is_array());
         scoped["replayScopeOnly"] = json!(replay_scope_only);

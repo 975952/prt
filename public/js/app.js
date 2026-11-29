@@ -10,7 +10,7 @@ import { createAppUpdates } from './app-updates.js';
 import { integrationCall, integrationRequest, codexCall, createEntityNotes } from './integration-client.js';
 import { createIntegrationWindow } from './integration-window.js';
 import { createCodexSettings } from './codex-settings.js';
-import { getCodexConversation, codexConversationId, codexTurnText, runCodexTurn } from './codex-session.js';
+import { getCodexConversation, codexConversationId, codexTurnText, runCodexTurn, codexFastMode, CODEX_TIMELINE_TYPES, codexRunError } from './codex-session.js';
 import { renderCodexTimeline } from './codex-timeline.js';
 import { createAppToolExecutor } from './app-tools.js';
 import { createImportQueue } from './import-queue.js';
@@ -869,7 +869,6 @@ const conversationConnectionReads = new Set();
 const activeCodexTurns = new Map();
 let appTools = null;
 
-const CODEX_TIMELINE_TYPES = new Set(['progress', 'approval', 'reasoning', 'plan']);
 /** Runtime events re-arrive under new seqs: reasoning is replaced per item, plan as a whole. */
 function mergeCodexEvent(list, event) {
   const events = Array.isArray(list) ? list : [];
@@ -1072,7 +1071,7 @@ function restoreCodexTask(entry, record) {
       if (latest.deleted || latest.run?.runId !== codex.runId) { stopped = true; status.remove(); return; }
       const run = latest.run, active = ['queued', 'starting', 'running', 'cancelling'].includes(run.status);
       label.textContent = active ? tr('Codex 任务仍在进行') : run.status === 'interrupted' ? tr('任务已中断，可在输入框继续追问')
-        : run.status === 'completed' ? tr('Codex 任务已完成') : tr('任务未完成：{0}', run.error || run.status);
+        : run.status === 'completed' ? tr('Codex 任务已完成') : codexRunError(run);
       const output = typeof run.output === 'string' ? run.output : record.text;
       const events = mergeCodexEvents([...codex.events, ...(latest.events || [])]);
       const eventsChanged = JSON.stringify(events.map(row => [row.seq, row.type])) !== JSON.stringify(codex.events.map(row => [row.seq, row.type]));
@@ -1268,7 +1267,7 @@ async function initIntegration() {
       }
       const scope = sessionScopeKey(), sid = activeSidFor(state.doc?.docId);
       const result = await integrationRequest('conversation', { action: 'configure', conversationId: saved.id, expectedRevision,
-        provider: next.provider, model: next.model || '', paperIds: next.paperIds || [] });
+        provider: next.provider, model: next.model || '', paperIds: next.paperIds || [], accessMode: next.accessMode });
       rememberConversationConnection(scope, sid, { ...result, id: saved.id });
       updateComposerHint();
       if (started) toast(tr('已新建会话并切换为{0}', next.provider === 'codex' ? 'Codex' : tr('原有模型接口')), 'ok', 2600);
@@ -7625,6 +7624,57 @@ function changeDraftAttachments(owner, change) {
   }
 }
 
+const pendingImageImports = new WeakMap();
+const imageByteLimit = 8 * 1024 * 1024;
+function imageDataBytes(url) {
+  const start = url.indexOf(',') + 1;
+  return (url.length - start) / 4 * 3 - (url.endsWith('==') ? 2 : url.endsWith('=') ? 1 : 0);
+}
+
+async function readComposerImage(file) {
+  // Use the file signature. Clipboard and file picker MIME labels can be missing or wrong.
+  const header = new Uint8Array(await file.slice(0, 12).arrayBuffer());
+  const magic = String.fromCharCode(...header);
+  let type;
+  if (magic.startsWith('\x89PNG\r\n\x1a\n')) type = 'image/png';
+  else if (magic.startsWith('\xff\xd8\xff')) type = 'image/jpeg';
+  else if (magic.startsWith('RIFF') && magic.slice(8, 12) === 'WEBP') type = 'image/webp';
+  else throw new Error(tr('只支持 PNG / JPEG / WebP 截图'));
+  let bitmap;
+  try { bitmap = await createImageBitmap(file); }
+  catch { throw new Error(tr('读取图片失败')); }
+  const { width, height } = bitmap;
+  bitmap.close();
+  if (Math.max(width, height) > 8192 || width * height > 16000000) {
+    throw new Error(tr('图片尺寸超过限制（最长边 8192 像素，最多 1600 万像素）'));
+  }
+  return { id: uid(), kind: 'image', page: null, pages: 1, w: width, h: height,
+    dataUrl: await blobToDataUrl(file.slice(0, file.size, type)), label: file.name || tr('截图') };
+}
+
+function importComposerImages(files, owner, key) {
+  const current = () => owner && owner === composerOwner && key === currentChatKey() && !conversationMoveBusy;
+  if (!files.length || !current() || (state.busy && composerMode() !== 'translate')) return;
+  const checkBudget = (items) => {
+    const images = items.filter(item => item.kind === 'image');
+    const bytes = images.reduce((sum, item) => sum + imageDataBytes(item.dataUrl || ''), 0);
+    if (images.length + files.length > 4 || bytes + files.reduce((sum, file) => sum + file.size, 0) > imageByteLimit) {
+      throw new Error(tr('每次最多发送 4 张图片，合计不超过 8 MB'));
+    }
+  };
+  const task = (pendingImageImports.get(owner) || Promise.resolve()).then(async () => {
+    if (!current()) return false;
+    checkBudget(state.attachments);
+    const entries = await Promise.all(files.map(readComposerImage));
+    if (!current()) return false;
+    checkBudget(state.attachments);
+    changeDraftAttachments(owner, items => [...items, ...entries]);
+    return true;
+  }).catch(error => { if (current()) toast(error.message, 'err'); return false; });
+  pendingImageImports.set(owner, task);
+  void task.finally(() => { if (pendingImageImports.get(owner) === task) pendingImageImports.delete(owner); });
+}
+
 /** 划词、文本、截图翻译共用这一份目标语言；旧记录默认中文。 */
 function selectedTranslateTarget() {
   const v = $('#translateTargetLang')?.value;
@@ -12766,6 +12816,7 @@ function refreshBusyState(hint = '') {
   const translationInput = composerMode() === 'translate';
   $('#sendBtn').disabled = on && !translationInput;
   $('#clipBtn').disabled = on && !translationInput;
+  $('#chatImageBtn').disabled = on && !translationInput;
   if (on && hint) setHint(hint);
   else if (on && !primaryBusy) setHint(tr("翻译中…"));
   else updateComposerHint();
@@ -13619,6 +13670,18 @@ function initComposer() {
     abortStream('user', userStopScope()); setHint(tr("正在停止…"));
   };
   $('#clipBtn').onclick = () => state.startRegion?.(composerMode());
+  const picker = $('#chatImageFiles');
+  let pickerOwner, pickerChat;
+  $('#chatImageBtn').onclick = () => {
+    pickerOwner = composerOwner;
+    pickerChat = currentChatKey();
+    picker.click();
+  };
+  picker.addEventListener('change', () => {
+    const files = [...picker.files];
+    picker.value = '';
+    importComposerImages(files, pickerOwner, pickerChat);
+  });
   // 「清空会话」不再常驻在输入框下面，改挂在会话菜单里。
   // 这里的绑定用可选链，元素不在也不抛。
   const clearBtn = $('#clearSession');
@@ -13626,6 +13689,12 @@ function initComposer() {
   renderAttachments();
 
   const ta = $('#chatInput');
+  ta.addEventListener('paste', event => {
+    const files = [...(event.clipboardData?.files || [])].filter(file => file.type.startsWith('image/'));
+    if (!files.length || $('#chatImageBtn').disabled) return;
+    if (!event.clipboardData.getData('text/plain')) event.preventDefault();
+    importComposerImages(files, composerOwner, currentChatKey());
+  });
   ta.addEventListener('keydown', (e) => {
     if (e.isComposing || e.keyCode === 229) return;
     if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send(); }
@@ -13704,6 +13773,7 @@ function rangeOverview() {
 }
 
 function updateComposerHint() {
+  $('#chatImageBtn').disabled = conversationMoveBusy || (state.busy && composerMode() !== 'translate');
   if (conversationMoveBusy) {
     $('#sendBtn').disabled = true;
     $('#clipBtn').disabled = true;
@@ -14472,6 +14542,12 @@ async function sendWithDraft(retryPending = null, retryDraft = null) {
   if (conversationMoveBusy) return;
   let preparationOwner = captureSessionOwner();
   let sendingOwner = composerOwner;
+  if (!retryPending) {
+    let importing;
+    while ((importing = pendingImageImports.get(sendingOwner))) {
+      if (!await importing || sendingOwner !== composerOwner || !sessionOwnerCurrent(preparationOwner)) return;
+    }
+  }
   let sendingRevision = composerRevision;
   const draftUnchanged = () => sendingOwner === composerOwner && sendingRevision === composerRevision;
   // 恢复的请求可能先于 IndexedDB 草稿到达；先读取原草稿，避免迟到的读取复活已发送附件。
@@ -14766,10 +14842,14 @@ async function sendWithDraft(retryPending = null, retryDraft = null) {
       const text = codexTurnText({ question: pending.question, quoteText: pending.quoteText,
         paperId: pending.paperId, title: pending.docTitle, paperIds: conversation.paperIds, page: pending.firstPage, language: responseLanguage(),
         preferences: codexPreferences(job, pending), webSearch: web });
-      pending.codexInput ||= { text, context: { libraryId: integrationStatus.libraryId,
+      pending.codexInput ||= { text, webSearch: web !== 'off', context: { libraryId: integrationStatus.libraryId,
         paperIds: conversation.paperIds === '*' ? '*' : [...conversation.paperIds], windowId },
-        images: images.filter(image => image.dataUrl).map(image => ({ url: image.dataUrl })) };
-      const timeline = running => { if (!job.discarded && !pending.entry.root.__deleted) renderCodexTimeline(pending.entry.root, record.codex.events, { running }); };
+        fastMode: codexFastMode(conversation.id), images: images.filter(image => image.dataUrl).map(image => ({ url: image.dataUrl })) };
+      let submitted = false;
+      const timeline = running => {
+        if (!job.discarded && !pending.entry.root.__deleted) renderCodexTimeline(pending.entry.root, record.codex.events,
+          { running, waitLabel: received ? tr('正在回答…') : submitted ? tr('已提交，等待模型响应…') : tr('正在连接 Codex…') });
+      };
       const turn = { entry: pending.entry, job, web: web !== 'off' };
       activeCodexTurns.set(conversation.id, turn);
       pending.codexTurn = turn;
@@ -14778,9 +14858,16 @@ async function sendWithDraft(retryPending = null, retryDraft = null) {
         onRun: value => {
           if (job.discarded) return;
           record.codex.runId = value.runId; record.codex.status = value.status;
+          submitted = !!value.turnId || value.status === 'running';
+          timeline(true);
           if (!job.saveTimer) scheduleChatJobSave(job);
         },
-        onUpdate: value => { if (!job.discarded) { received = value; target.push(value); } },
+        onUpdate: value => {
+          if (job.discarded) return;
+          const hadOutput = !!received;
+          received = value; target.push(value);
+          if (!!value !== hadOutput) timeline(true);
+        },
         onProgress: event => {
           if (job.discarded) return;
           record.codex.events = mergeCodexEvent(record.codex.events, event);

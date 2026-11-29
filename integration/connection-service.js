@@ -198,11 +198,12 @@ async function startConnectionService({ libraryId, dispatch, command, argsPrefix
         };
         if (!crypto.timingSafeEqual(Buffer.from(request.secret), Buffer.from(grant.secret))) throw new TransportError('invalid_connection');
         assertActive();
+        const exposedToGrant = name => exposed.has(name) && !(grant.internal && name === 'prt_search_web');
         if (request.method === '$tools') {
-          response = { ok: true, value: [...exposed].filter(name => grant.capabilities.includes(TOOL_CAPABILITIES.get(name))) };
+          response = { ok: true, value: [...exposed].filter(name => exposedToGrant(name) && grant.capabilities.includes(TOOL_CAPABILITIES.get(name))) };
         } else {
           const capability = TOOL_CAPABILITIES.get(request.method);
-          if (!exposed.has(request.method) || !capability) throw new TransportError('unsupported_tool');
+          if (!exposedToGrant(request.method) || !capability) throw new TransportError('unsupported_tool');
           if (!grant.capabilities.includes(capability)) throw new TransportError('permission_denied');
           const params = request.params ?? {};
           if (!params || typeof params !== 'object' || Array.isArray(params)) throw new TransportError('invalid_arguments');

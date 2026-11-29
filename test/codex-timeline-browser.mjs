@@ -58,6 +58,7 @@ try {
   const result = await page.evaluate(async ({ running, finished }) => {
     window.__prtPaperTitle = id => id === 'paper_alpha' ? 'Attention Is All You Need' : null;
     const { renderCodexTimeline, toolLabel } = await import('/js/codex-timeline.js');
+    const { codexRunError, CODEX_TIMELINE_TYPES } = await import('/js/codex-session.js');
     const grid = document.getElementById('grid');
     const entry = (theme, label) => {
       const pane = document.createElement('div');
@@ -83,9 +84,20 @@ try {
     open.querySelector('.codex-step-page').click();
     const empty = entry('', 'empty');
     const none = renderCodexTimeline(empty, [], { running: false });
+    const recovered = entry('', 'recovered');
+    const recovery = [{ type: 'thread_recovered', reason: 'active_writer', seq: 1 }];
+    renderCodexTimeline(recovered, recovery, { running: true });
+    const recoveryLive = recovered.querySelector('.codex-task-status')?.textContent;
+    renderCodexTimeline(recovered, recovery, { running: false });
+    const recoverySaved = recovered.querySelector('.codex-task-status')?.textContent;
     const text = node => node.textContent.replace(/\s+/g, ' ').trim();
     const labels = node => [...node.querySelectorAll('.codex-step-label')].map(text);
     return {
+      recoveryLive, recoverySaved, recoveryTracked: CODEX_TIMELINE_TYPES.has('thread_recovered'),
+      recoveredSteps: recovered.querySelectorAll('.codex-step,.codex-timeline-toggle').length,
+      errorsByStage: ['thread/resume', 'thread/fork', 'turn/start', '<private>'].map(rpcStage => codexRunError({ error: 'RUNTIME_RPC_FAILED', rpcStage })),
+      missing: codexRunError({ error: 'THREAD_NOT_FOUND' }), busy: codexRunError({ error: 'THREAD_IN_USE' }),
+      unknown: codexRunError({ error: '<private details>' }),
       liveCount: live.querySelectorAll('.codex-timeline').length,
       liveBeforeBody: live.querySelector('.codex-timeline').nextElementSibling?.className,
       liveLabels: labels(live),
@@ -113,6 +125,15 @@ try {
   }, { running, finished });
 
   assert.deepEqual(errors, []);
+  assert.equal(result.recoveryLive, '原会话正在使用，Codex 已从其聊天记录继续。');
+  assert.equal(result.recoverySaved, result.recoveryLive);
+  assert.equal(result.recoveryTracked, true);
+  assert.equal(result.recoveredSteps, 0, 'Recovering history must never count as a tool call');
+  assert.deepEqual(result.errorsByStage, ['Codex 无法恢复原会话。请重试。', '原会话正在使用，Codex 无法从已有历史继续。请稍后重试。',
+    'Codex 未能启动本轮请求。请重试。', 'Codex 运行时请求失败。请重试。']);
+  assert.match(result.missing, /找不到原会话/);
+  assert.match(result.busy, /另一个 Codex 进程/);
+  assert.equal(result.unknown, 'Codex 任务失败，请重试。');
   assert.equal(result.liveCount, 1, 'one timeline container after repeated renders');
   assert.equal(result.liveBeforeBody, 'text', 'timeline sits before the answer body');
   assert.deepEqual(result.liveLabels, [

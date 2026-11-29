@@ -11,7 +11,7 @@
 > - 发送时只附一行 `[prt reader state …]`，内容是当前打开的文档、页码、是否有选区、联网开关。prt 不再预先塞正文，也不再替它选页码。
 > - 回答上方显示执行时间线，样式参照 Codex 桌面端：计划清单、可折叠的思考摘要、每一步的 ✓ 或 ✗，结束后折叠为“已执行 N 步”。
 > - 引用写成 `〔《paperId》p.N‖原文〕` 后会变成可点击标签。prt 按 Codex 实际读过的页逐条核对：没读过的页显示为“未核对”，越界页码不渲染。回答下方另有来源卡片和论文查找卡片，并且会提取学习记忆。
-> - 联网搜索在 Codex 会话中可用，由 prt 代为检索，并受输入框的联网开关控制。
+> - Codex 自行决定何时搜索公开网页。开启联网时，prt 为本轮启用 Codex 原生实时搜索；关闭联网时，本轮禁用原生搜索。继续已有会话也使用当前开关。使用 CC Switch 等自定义提供方时，请求继续走该提供方，实时搜索能力取决于其上游服务。
 > - 外部接入 **Claude Code**：在“设置 → 对话连接”点“为 Claude Code 创建连接”，复制命令到终端运行即可。实测 `claude mcp list` 显示 `✔ Connected`（`test/claude-code-connect.mjs`）。
 >
 > **工具清单（36 个）**
@@ -19,14 +19,14 @@
 > | 类别 | 工具 |
 > | --- | --- |
 > | 状态 | `prt_get_status` `prt_get_context` `prt_get_selection` |
-> | 查找 | `prt_list_papers` `prt_search_papers`（标题）`prt_search_library_text`（全库全文）`prt_search_in_paper`（单篇全文）`prt_discover_papers`（本地+学术来源，出卡片）`prt_search_web` |
+> | 查找 | `prt_list_papers` `prt_search_papers`（标题）`prt_search_library_text`（全库全文）`prt_search_in_paper`（单篇全文）`prt_discover_papers`（本地+学术来源，出卡片）`prt_search_web`（仅对外部配对客户端提供） |
 > | 阅读 | `prt_get_paper` `prt_get_outline` `prt_read_page_text` `prt_read_pages`（≤12 页连续）`prt_render_page_image`（原图）`prt_resolve_evidence` `prt_read_memory` |
 > | 窗口 | `prt_open_paper` `prt_navigate` `prt_locate_quote`（跳页并高亮原文） |
 > | 笔记批注 | `prt_list_notes` `prt_create_note` `prt_update_note` `prt_delete_note` `prt_list_annotations` `prt_create_annotation` `prt_update_annotation` `prt_delete_annotation` |
 > | 书架 | `prt_list_folders` `prt_create_folder` `prt_move_paper` `prt_plan_library_change` `prt_apply_library_change` |
 > | 记录 | `prt_get_operation` `prt_undo_operation` `prt_get_job` `prt_cancel_job` |
 >
-> 其中联网、查找卡片、全文检索、目录、选区、记忆、文件夹这几类工具由正在运行的 prt 窗口执行，沿用原有前端实现，所以使用时 prt 必须开着窗口。划词翻译和解释仍走原有模型接口：直连 API 比每次启动一轮 Codex 快。
+> 查找卡片、全文检索、目录、选区、记忆、文件夹及外部客户端调用的 `prt_search_web` 由正在运行的 prt 窗口执行。Codex 原生网页搜索由当前 Codex 提供方执行。划词翻译和解释沿用原有模型接口。
 
 prt 保留原助手工作区、模型接口、Alina／自定义名称、个性偏好和全部历史，新增 **Codex 可选连接**。用户在同一入口里选择“原有模型接口”或“Codex”，无需管理两个平级助手。原对话继续使用原连接，新空会话默认保持原有模型方式；使用 Codex 时明确选择连接及资料范围。
 
@@ -48,6 +48,8 @@ v1.5.1 修正 Windows 模型来源：优先使用已安装 Codex 桌面应用附
 3. 在首次发送前选择这段 Codex 会话允许访问的论文。多论文对照选多篇；不选论文也可以普通聊天。保存后，追问和恢复都沿用这段对话的连接与范围。
 4. 回答显示实际工具回执和来源。停止先请求中断，服务确认后才显示已停止；已经保存的笔记不会因此自动撤销。
 5. 从历史继续同一会话。需要换一组论文范围时新建会话，避免旧 thread 上下文悄悄扩大权限。
+
+需要 Codex 在本机创建文件或运行命令时，打开「设置 → 对话连接 → 当前会话」，把「Codex 访问权限」改为「完全访问」，再点「保存会话设置」。设置从当前会话的下一条消息生效。完全访问以当前系统用户的权限运行，默认工作目录为用户主目录；可以在问题里指定目标文件夹。要收回权限，在同一处切回「只读」并保存。其他会话保持各自的权限。
 
 已有内容的会话不会被切换连接。要从原接口转用 Codex，或从 Codex 转回原接口，新建会话即可；原对话保留。角色偏好仍用于原模型接口，Codex 使用自身会话，不强制创建另一身份。
 
@@ -96,7 +98,7 @@ Windows 发布程序自身支持 MCP stdio，无需额外安装 Node。Node 开�
 
 路径检查、文件身份与摘要复核用于拒绝冲突，不构成对同一系统用户恶意并发替换路径的完全隔离；文件系统路径操作仍存在检查到调用的时间窗口。尚未升级的旧程序不参与新的共同锁协议，升级前应关闭旧实例。
 
-内部 Codex 使用专用任务目录和连接，显式关闭无关 MCP、shell、浏览器、插件等能力。仅允许所选提供方声明的环境凭证，不传入 prt 配置或全部环境。这不是防御同一系统用户恶意进程的强隔离保证；外部 Codex 自己已有的权限也不会因 prt 配对而被撤销。
+内置 Codex 默认以只读模式运行，关闭本机命令工具。选择完全访问后，本机命令可以访问当前系统用户有权读写的文件，包括所选论文范围以外的文件。prt 的论文范围和书架审批继续约束 prt 连接提供的工具。外部 Codex 的本机权限由它自己的宿主管理。
 
 页图以 MCP 原生图片返回，PDF 页码从 1 开始。页面边长、像素、编码大小、文档大小与队列均有上限。不提供任意文件读写、脚本执行、API Key 读取或全配置导出工具。
 

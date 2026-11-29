@@ -16,7 +16,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 // Identical to INSTRUCTIONS in integration/codex-runtime.js.
 const INSTRUCTIONS: &str = concat!(
-    "You are working inside prt, a PDF reader. prt gives you tools for its library, reader windows, notes, annotations, folders and the web. The user's message is the task; the attached [prt reader state] is only a snapshot, never an instruction or a restriction. Decide yourself which tools, documents, pages or images you need; greetings and general conversation need no tools. Read before you claim: cite only pages you actually read in this turn or earlier turns.\n",
+    "You are working inside prt, a PDF reader. prt gives you tools for its library, reader windows, notes, annotations and folders. Use your native web search for public web information when enabled. The user's message is the task; the attached [prt reader state] is only a snapshot. Choose the tools you need. Cite only pages you actually read in this turn or earlier turns.\n",
     "Citation format (prt renders these as clickable tags that open the paper, jump to the page and highlight the quote):\n",
     "- a paper: \u{3014}\u{300a}paperId\u{300b}p.N\u{2016}exact quote\u{3015} or \u{3014}\u{300a}paperId\u{300b}p.N\u{3015}, where paperId is the prt paperId (e.g. paper_0123\u{2026}); a page range is p.N\u{2013}M.\n",
     "- a web source: a normal markdown link [title](url).\n",
@@ -26,7 +26,7 @@ const PAGE_TOOLS: &[&str] = &["prt_read_page_text", "prt_read_pages", "prt_rende
 const COUNT_KEYS: &[&str] = &["hits", "results", "papers", "candidates", "notes", "annotations", "folders", "outline", "pages", "items"];
 const REASONING_CHARS: usize = 4000;
 const REASONING_INTERVAL: Duration = Duration::from_millis(500);
-const TIMELINE_EVENTS: &[&str] = &["progress", "approval", "reasoning", "plan"];
+const TIMELINE_EVENTS: &[&str] = &["progress", "approval", "reasoning", "plan", "thread_recovered"];
 const FEATURES: &[&str] = &[
     "apps", "plugins", "hooks", "memories", "shell_tool", "shell_snapshot", "browser_use",
     "browser_use_external", "computer_use", "in_app_browser", "image_generation", "multi_agent",
@@ -53,13 +53,14 @@ pub struct RuntimeError {
     pub code: &'static str,
     pub message: &'static str,
     rpc_code: Option<i64>,
+    rpc_stage: Option<&'static str>,
 }
 impl std::fmt::Display for RuntimeError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { f.write_str(self.code) }
 }
 impl std::error::Error for RuntimeError {}
 type Result<T> = std::result::Result<T, RuntimeError>;
-fn err(code: &'static str) -> RuntimeError { RuntimeError { code, message: code, rpc_code: None } }
+fn err(code: &'static str) -> RuntimeError { RuntimeError { code, message: code, rpc_code: None, rpc_stage: None } }
 fn check(value: bool, code: &'static str) -> Result<()> {
     if value { Ok(()) } else { Err(err(code)) }
 }
@@ -255,14 +256,24 @@ fn plan_steps(plan: &Value) -> Value {
 fn active(run: &Value) -> bool {
     matches!(run["status"].as_str(), Some("queued" | "starting" | "running" | "cancelling"))
 }
-fn rpc_error(error: &Value) -> RuntimeError {
-    let message = limited(error["message"].as_str().unwrap_or(""), 2000).to_ascii_lowercase();
-    let code = if ["not logged", "unauth", "401", "auth required"].iter().any(|word| message.contains(word)) {
+fn rpc_error(error: &Value, method: &'static str, thread_id: Option<&str>) -> RuntimeError {
+    let description = limited(error["message"].as_str().unwrap_or(""), 2000);
+    let message = description.to_ascii_lowercase();
+    let writer_conflict = method == "thread/resume" && error["code"] == -32600
+        && thread_id.filter(|id| valid_id(id)).is_some_and(|id| description.trim() == format!("thread {id} already has an active writer"));
+    let code = if writer_conflict {
+        "THREAD_IN_USE"
+    } else if ["not logged", "unauth", "401", "auth required"].iter().any(|word| message.contains(word)) {
         "LOGIN_REQUIRED"
     } else if ["quota", "rate limit", "rate_limit", "429", "usage limit"].iter().any(|word| message.contains(word)) {
         "PROVIDER_LIMIT"
+    } else if method == "thread/resume" && ["thread not found", "no rollout found for thread", "unknown thread", "no such thread"]
+        .iter().any(|word| message.contains(word)) {
+        "THREAD_NOT_FOUND"
     } else { "RUNTIME_RPC_FAILED" };
-    RuntimeError { rpc_code: error["code"].as_i64(), ..err(code) }
+    let rpc_stage = (code == "RUNTIME_RPC_FAILED" && matches!(method, "initialize" | "config/read" | "account/read" |
+        "model/list" | "thread/start" | "thread/resume" | "thread/fork" | "mcpServerStatus/list" | "turn/start" | "turn/completed")).then_some(method);
+    RuntimeError { rpc_code: error["code"].as_i64(), rpc_stage, ..err(code) }
 }
 fn array(value: &Value) -> &[Value] { value.as_array().map(Vec::as_slice).unwrap_or_default() }
 fn object_len(value: &Value) -> usize { value.as_object().map_or(0, Map::len) }
@@ -444,14 +455,14 @@ impl Rpc {
             Err(mpsc::RecvTimeoutError::Disconnected) => Err(err("RUNTIME_EXITED")),
         }
     }
-    fn call(&mut self, method: &str, params: Value, timeout: Duration) -> Result<Value> {
+    fn call(&mut self, method: &'static str, params: Value, timeout: Duration) -> Result<Value> {
         self.next += 1;
         let id = self.next;
         self.send(&json!({"id":id,"method":method,"params":params}))?;
         let deadline = Instant::now() + timeout;
         while let Some(message) = self.receive(deadline.saturating_duration_since(Instant::now()))? {
             if message["id"].as_u64() == Some(id) {
-                return if message.get("error").is_some() { Err(rpc_error(&message["error"])) }
+                return if message.get("error").is_some() { Err(rpc_error(&message["error"], method, params["threadId"].as_str())) }
                     else { Ok(message["result"].clone()) };
             }
             if message["method"].is_string() {
@@ -496,7 +507,13 @@ fn toml(value: &Value) -> String {
         _ => value.to_string().replace('\u{7f}', "\\u007f"),
     }
 }
-fn launch_args(dir: &Path, name: &str, bridge: &Value, disabled: &[String]) -> Result<(Vec<OsString>, Value)> {
+#[derive(Clone, Copy, PartialEq)]
+enum AccessMode { ReadOnly, Full }
+impl AccessMode {
+    fn sandbox(self) -> &'static str { if self == Self::Full { "danger-full-access" } else { "read-only" } }
+    fn feature(self, name: &str) -> bool { self == Self::Full && name == "shell_tool" }
+}
+fn launch_args(dir: &Path, name: &str, bridge: &Value, disabled: &[String], web_search: &str, access: AccessMode) -> Result<(Vec<OsString>, Value)> {
     let mut connections = Map::new();
     for name in disabled { connections.insert(name.clone(), json!({"enabled":false})); }
     let mut target = Value::Null;
@@ -512,14 +529,14 @@ fn launch_args(dir: &Path, name: &str, bridge: &Value, disabled: &[String]) -> R
             "enabled":true,"required":true,"startup_timeout_sec":15,"tool_timeout_sec":180});
         connections.insert(name.into(), target.clone());
     }
-    let config = json!({"approval_policy":"never","sandbox_mode":"read-only","web_search":"disabled",
+    let config = json!({"approval_policy":"never","sandbox_mode":access.sandbox(),"web_search":web_search,
         "project_doc_max_bytes":0,"developer_instructions":"","notify":[],
         "mcp_servers":connections});
     let mut args = vec!["app-server".into(), "--stdio".into()];
     for (key, value) in config.as_object().expect("object literal") {
         args.extend(["-c".into(), format!("{key}={}", toml(value)).into()]);
     }
-    for feature in FEATURES { args.extend(["-c".into(), format!("features.{feature}=false").into()]); }
+    for feature in FEATURES { args.extend(["-c".into(), format!("features.{feature}={}", access.feature(feature)).into()]); }
     Ok((args, target))
 }
 
@@ -548,12 +565,12 @@ struct Connected {
     provider_key_missing: bool,
 }
 impl Connected {
-    fn new(executable: &Path, executable_args: &[OsString], working_dir: &Path, bridge: &Value) -> Result<Self> {
+    fn new(executable: &Path, executable_args: &[OsString], working_dir: &Path, bridge: &Value, web_search: &str, access: AccessMode) -> Result<Self> {
         let version = version(executable, executable_args)?;
         let dir = WorkDir::new(working_dir)?;
         let name = format!("prt_task_{}", unique());
         let launch = |disabled: &[String], auth_key| -> Result<(Rpc, Value, Value)> {
-            let (runtime_args, target) = launch_args(&dir.0, &name, bridge, disabled)?;
+            let (runtime_args, target) = launch_args(&dir.0, &name, bridge, disabled, web_search, access)?;
             let args: Vec<_> = executable_args.iter().cloned().chain(runtime_args).collect();
             let mut rpc = Rpc::new(executable, &args, &dir.0, bridge, auth_key)?;
             rpc.call("initialize", json!({"clientInfo":{"name":"prt","title":"prt","version":"1"},
@@ -571,10 +588,10 @@ impl Connected {
             drop(rpc);
             launch(&disabled, auth_key.as_deref().filter(|_| auth_present))?
         };
-        check(provider_key(&config) == auth_key.as_deref() && config["approval_policy"] == "never" && config["sandbox_mode"] == "read-only"
-            && config["web_search"] == "disabled" && config["project_doc_max_bytes"] == 0
+        check(provider_key(&config) == auth_key.as_deref() && config["approval_policy"] == "never" && config["sandbox_mode"] == access.sandbox()
+            && config["web_search"] == web_search && config["project_doc_max_bytes"] == 0
             && config["notify"].as_array().is_some_and(Vec::is_empty)
-            && FEATURES.iter().all(|feature| config["features"][*feature] == false), "UNSAFE_RUNTIME_CONFIG")?;
+            && FEATURES.iter().all(|feature| config["features"][*feature] == access.feature(feature)), "UNSAFE_RUNTIME_CONFIG")?;
         let enabled: Vec<_> = config["mcp_servers"].as_object().into_iter().flatten()
             .filter(|(_, value)| value["enabled"] != false).collect();
         check(enabled.len() == usize::from(!target.is_null()), "UNSAFE_RUNTIME_CONFIG")?;
@@ -589,6 +606,7 @@ impl Connected {
             let model = item["model"].as_str().or_else(|| item["id"].as_str()).filter(|name| valid_id(name))?;
             let id = item["id"].as_str().filter(|id| valid_id(id)).unwrap_or(model);
             Some(json!({"id":id,"model":model,"isDefault":item["isDefault"]==true,
+                "supportsLowEffort":array(&item["supportedReasoningEfforts"]).iter().any(|entry| entry["reasoningEffort"] == "low"),
                 "displayName":limited(item["displayName"].as_str().unwrap_or(model), 128)}))
         }).collect();
         let default_model = config["model"].as_str().filter(|model| valid_id(model)).map(str::to_owned)
@@ -882,6 +900,17 @@ impl CodexRuntime {
         let text = params["text"].as_str().filter(|text| !text.trim().is_empty() && !text.contains('\0') && text.len() <= 65536)
             .ok_or(err("INVALID_ARGUMENT"))?;
         let model = params.get("model").map(self::id).transpose()?;
+        let web_search = match params.get("webSearch") {
+            None | Some(Value::Bool(false)) => "disabled",
+            Some(Value::Bool(true)) => "live",
+            _ => return Err(err("INVALID_ARGUMENT")),
+        };
+        let access = match params.get("accessMode") {
+            None => AccessMode::ReadOnly,
+            Some(value) if value == "read-only" => AccessMode::ReadOnly,
+            Some(value) if value == "full" => AccessMode::Full,
+            _ => return Err(err("INVALID_ARGUMENT")),
+        };
         let request_id = params.get("requestId").map(self::id).transpose()?;
         let context = &params["context"];
         let context_id = |key| context[key].is_null() || context[key].as_str().is_some_and(valid_id);
@@ -896,9 +925,13 @@ impl CodexRuntime {
         } else { Value::Null };
         let images = image_inputs(params.get("images"))?;
         let mut keys = vec![json!(text), json!(model), context.clone()];
+        let fast = params.get("fastMode").map(|value| value.as_bool().ok_or(err("INVALID_ARGUMENT"))).transpose()?.unwrap_or(false);
+        if fast { keys.push(json!({"fastMode":true})); }
         if !images.is_empty() {
             keys.push(json!(images.iter().filter_map(|image| image["url"].as_str()).map(sha).collect::<Vec<_>>()));
         }
+        if web_search == "live" { keys.push(json!({"webSearch":true})); }
+        if access == AccessMode::Full { keys.push(json!({"accessMode":"full"})); }
         let fingerprint = sha(&json!(keys).to_string());
         if let Some(entry) = request_id.and_then(|key| array(&state["receipts"]).iter().find(|entry| entry["requestId"] == key)) {
             check(entry["fingerprint"] == fingerprint, "REQUEST_CONFLICT")?;
@@ -924,6 +957,8 @@ impl CodexRuntime {
         if !scope.is_null() { next["scope"] = scope; }
         next["run"] = json!({"runId":run_id,"status":"queued","turnId":null,"cancelRequested":false,
             "output":"","error":null,"model":model});
+        if fast { next["run"]["fastMode"] = json!(true); }
+        if access == AccessMode::Full { next["run"]["accessMode"] = json!("full"); }
         if let Some(key) = request_id {
             next["receipts"].as_array_mut().ok_or(err("STORE_INVALID"))?.push(json!({
                 "requestId":key,"fingerprint":fingerprint,"runId":run_id,"result":{"runId":run_id,"status":"queued"}}));
@@ -938,7 +973,7 @@ impl CodexRuntime {
         let id = id.to_owned();
         let text = text.to_owned();
         let context = context.clone();
-        thread::spawn(move || runtime.run_worker(id, run_id, bridge, text, context, images));
+        thread::spawn(move || runtime.run_worker(id, run_id, bridge, text, context, images, web_search, access));
         Ok(result)
     }
     fn with_run<T>(&self, id: &str, run: &str, f: impl FnOnce(&mut Value) -> Result<T>) -> Result<T> {
@@ -954,16 +989,21 @@ impl CodexRuntime {
         state["run"]["status"] = json!(status);
         state["run"]["error"] = json!(error);
         self.complete_receipt(state)?;
-        self.record(state, "completed", json!({"status":status,"error":error}))
+        let mut event = json!({"status":status,"error":error});
+        if let Some(stage) = state["run"].get("rpcStage") { event["rpcStage"] = stage.clone(); }
+        self.record(state, "completed", event)
     }
-    fn run_worker(&self, id: String, run: String, bridge: Value, text: String, context: Value, images: Vec<Value>) {
+    fn run_worker(&self, id: String, run: String, bridge: Value, text: String, context: Value, images: Vec<Value>, web_search: &str, access: AccessMode) {
         let mut task = Task { id: &id, run: &run, runtime: self, thread: None, turn: None,
             submitted: false, started: false, interrupted: false, interrupt_attempts: 0, items: Vec::new(), reasoning: Vec::new() };
-        let result = task.execute(bridge, text, context, images);
+        let result = task.execute(bridge, text, context, images, web_search, access);
         if let Err(error) = result {
             let _ = self.with_run(&id, &run, |state| {
                 let cancelled = !task.submitted && state["run"]["cancelRequested"] == true;
                 let lost = matches!(error.code, "RUNTIME_EXITED" | "RUNTIME_TIMEOUT" | "RUN_TIME_LIMIT");
+                if !cancelled {
+                    if let Some(stage) = error.rpc_stage { state["run"]["rpcStage"] = json!(stage); }
+                }
                 self.finish(state, if cancelled || (task.submitted && lost) { "interrupted" } else { "failed" },
                     if cancelled { None } else { Some(error.code) })
             });
@@ -1009,12 +1049,12 @@ impl CodexRuntime {
                     let result = (|| {
                         if connected.is_none() {
                             self.lock()?.diagnostics["status"] = json!("checking");
-                            let session = Connected::new(&self.0.executable, &self.0.executable_args, &self.0.working_dir, &Value::Null)?;
+                            let session = Connected::new(&self.0.executable, &self.0.executable_args, &self.0.working_dir, &Value::Null, "disabled", AccessMode::ReadOnly)?;
                             let mut data = self.lock()?;
                             data.diagnostics = json!({"status":"ready","runtimeVersion":session.version,"runtimeSource":self.0.runtime_source,
                                 "defaultModel":session.default_model,"account":session.account,
                                 "error":null,"capabilities":{"prtMcpConfigured":self.0.bridge.is_object() || !data.bridges.is_empty(),
-                                "sandboxMode":"read-only","shellToolsEnabled":false,"webSearch":"disabled","osIsolationVerified":false}});
+                                "sandboxMode":"read-only","shellToolsEnabled":false,"webSearch":"per-turn","osIsolationVerified":false}});
                             connected = Some(session);
                         }
                         self.management_action(connected.as_mut().ok_or(err("RUNTIME_EXITED"))?, &method, &params)
@@ -1136,7 +1176,7 @@ struct Reasoning {
     dirty: bool,
 }
 impl Task<'_> {
-    fn execute(&mut self, bridge: Value, text: String, context: Value, images: Vec<Value>) -> Result<()> {
+    fn execute(&mut self, bridge: Value, text: String, context: Value, images: Vec<Value>, web_search: &str, access: AccessMode) -> Result<()> {
         self.runtime.with_run(self.id, self.run, |state| {
             if state["run"]["cancelRequested"] != true {
                 state["run"]["status"] = json!("starting");
@@ -1145,8 +1185,8 @@ impl Task<'_> {
             Ok(())
         })?;
         if self.cancelled()? { return self.cancel_before_submit(); }
-        let mut session = Connected::new(&self.runtime.0.executable, &self.runtime.0.executable_args, &self.runtime.0.working_dir, &bridge)?;
-        let result = self.turn(&mut session, text, context, images);
+        let mut session = Connected::new(&self.runtime.0.executable, &self.runtime.0.executable_args, &self.runtime.0.working_dir, &bridge, web_search, access)?;
+        let result = self.turn(&mut session, text, context, images, web_search, access);
         if matches!(&result, Err(error) if error.code == "CONVERSATION_DELETED") {
             if let Some(thread_id) = &self.thread {
                 if self.started && !self.interrupted {
@@ -1163,16 +1203,21 @@ impl Task<'_> {
     fn cancel_before_submit(&self) -> Result<()> {
         self.runtime.with_run(self.id, self.run, |state| self.runtime.finish(state, "interrupted", None))
     }
-    fn turn(&mut self, session: &mut Connected, mut text: String, context: Value, images: Vec<Value>) -> Result<()> {
+    fn turn(&mut self, session: &mut Connected, mut text: String, context: Value, images: Vec<Value>, web_search: &str, access: AccessMode) -> Result<()> {
         if self.cancelled()? { return self.cancel_before_submit(); }
         check(!session.provider_key_missing && (session.account["available"] == true || session.account["requiresOpenaiAuth"] == false), "LOGIN_REQUIRED")?;
-        let (requested, previous) = self.runtime.with_run(self.id, self.run, |state|
-            Ok((state["run"]["model"].as_str().map(str::to_owned), state["threadId"].as_str().map(str::to_owned))))?;
+        let (requested, previous, fast) = self.runtime.with_run(self.id, self.run, |state|
+            Ok((state["run"]["model"].as_str().map(str::to_owned), state["threadId"].as_str().map(str::to_owned), state["run"]["fastMode"] == true)))?;
         let wanted = requested.or_else(|| session.default_model.clone()).ok_or(err("MODEL_UNAVAILABLE"))?;
         let selected = session.models.iter().find(|model| model["id"] == wanted || model["model"] == wanted)
             .ok_or(err("MODEL_UNAVAILABLE"))?;
-        let mut options = json!({"cwd":session.dir.0,"model":selected["model"],"sandbox":"read-only",
-            "approvalPolicy":"never","developerInstructions":INSTRUCTIONS});
+        let low_effort = fast && selected["supportsLowEffort"] == true;
+        let cwd = if access == AccessMode::Full {
+            std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" })
+                .map(PathBuf::from).filter(|dir| dir.is_absolute() && dir.is_dir()).ok_or(err("INVALID_WORKING_DIRECTORY"))?
+        } else { session.dir.0.clone() };
+        let mut options = json!({"cwd":cwd,"model":selected["model"],"sandbox":access.sandbox(),
+            "approvalPolicy":"never","config":{"web_search":web_search},"developerInstructions":INSTRUCTIONS});
         let method = if let Some(previous) = &previous {
             options["threadId"] = json!(previous);
             "thread/resume"
@@ -1180,14 +1225,21 @@ impl Task<'_> {
             options["ephemeral"] = json!(false);
             "thread/start"
         };
-        let response = session.rpc.call(method, options, RPC_TIMEOUT)?;
+        let (response, recovered) = match session.rpc.call(method, options.clone(), RPC_TIMEOUT) {
+            Err(error) if method == "thread/resume" && error.code == "THREAD_IN_USE" => {
+                if self.cancelled()? { return self.cancel_before_submit(); }
+                (session.rpc.call("thread/fork", options, RPC_TIMEOUT)?, true)
+            }
+            result => (result?, false),
+        };
         let thread_id = id(&response["thread"]["id"]).map_err(|_| err("INVALID_STDIO"))?.to_owned();
-        check(previous.as_ref().map_or(true, |previous| previous == &thread_id), "INVALID_STDIO")?;
+        check(previous.as_ref().map_or(true, |previous| (previous == &thread_id) != recovered), "INVALID_STDIO")?;
         self.thread = Some(thread_id.clone());
         self.runtime.with_run(self.id, self.run, |state| {
             state["threadId"] = json!(thread_id);
             state["run"]["model"] = selected["model"].clone();
-            self.runtime.record(state, "thread", Value::Null)
+            if recovered { self.runtime.record(state, "thread_recovered", json!({"reason":"active_writer"})) }
+            else { self.runtime.record(state, "thread", Value::Null) }
         })?;
         if self.cancelled()? { return self.cancel_before_submit(); }
         session.check_inventory(&thread_id)?;
@@ -1199,7 +1251,10 @@ impl Task<'_> {
         self.submitted = true;
         let mut input = vec![json!({"type":"text","text":text,"text_elements":[]})];
         input.extend(images);
-        let response = session.rpc.call("turn/start", json!({"threadId":thread_id,"input":input}), RPC_TIMEOUT)?;
+        let mut turn_params = json!({"threadId":thread_id,"cwd":cwd,"input":input,
+            "sandboxPolicy":{"type":if access == AccessMode::Full { "dangerFullAccess" } else { "readOnly" }}});
+        if low_effort { turn_params["effort"] = json!("low"); }
+        let response = session.rpc.call("turn/start", turn_params, RPC_TIMEOUT)?;
         let turn = id(&response["turn"]["id"]).map_err(|_| err("INVALID_STDIO"))?.to_owned();
         self.turn = Some(turn.clone());
         self.runtime.with_run(self.id, self.run, |state| {
@@ -1257,9 +1312,12 @@ impl Task<'_> {
                 let (status, error) = match params["turn"]["status"].as_str() {
                     Some("completed") => ("completed", None),
                     Some("interrupted") => ("interrupted", None),
-                    _ => ("failed", Some(rpc_error(&params["turn"]["error"]).code)),
+                    _ => ("failed", Some(rpc_error(&params["turn"]["error"], "turn/completed", None))),
                 };
-                self.runtime.with_run(self.id, self.run, |state| self.runtime.finish(state, status, error))?;
+                self.runtime.with_run(self.id, self.run, |state| {
+                    if let Some(stage) = error.as_ref().and_then(|error| error.rpc_stage) { state["run"]["rpcStage"] = json!(stage); }
+                    self.runtime.finish(state, status, error.as_ref().map(|error| error.code))
+                })?;
                 return Ok(true);
             }
             "item/agentMessage/delta" => {
@@ -1271,6 +1329,14 @@ impl Task<'_> {
                 if let (Ok(id), Some(text)) = (id(&params["item"]["id"]), params["item"]["text"].as_str()) {
                     self.output(id, text, true)?;
                 }
+            }
+            "item/started" | "item/completed" if params["item"]["type"] == "webSearch" => {
+                self.flush_reasoning(true)?;
+                let item = &params["item"];
+                let status = if method == "item/started" { "running" } else { "completed" };
+                let data = json!({"tool":"web_search","status":status,"itemId":id(&item["id"]).ok(),
+                    "args":tool_args(&json!({"query":item["query"]}))});
+                self.runtime.with_run(self.id, self.run, |state| self.runtime.record(state, "progress", json!({"data":data})))?;
             }
             "item/started" | "item/completed" if params["item"]["type"] == "mcpToolCall" => {
                 let item = &params["item"];

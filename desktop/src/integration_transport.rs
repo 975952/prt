@@ -311,7 +311,8 @@ impl IntegrationTransport {
             active(&grant.value)?;
             if grant.revoking { return Err(TransportError::new("connection_revoked")); }
             let has = |capability: &Value| grant.value["capabilities"].as_array().is_some_and(|values| values.contains(capability));
-            let tools = tool_definitions().iter().filter(|tool| self.supported.iter().any(|name| tool[0] == *name));
+            let tools = tool_definitions().iter().filter(|tool| self.supported.iter().any(|name| tool[0] == *name)
+                && !(grant.value["internal"] == true && tool[0] == "prt_search_web"));
             if method == "$tools" {
                 return Ok(Value::Array(tools.filter(|tool| has(&tool[2])).map(|tool| tool[0].clone()).collect()));
             }

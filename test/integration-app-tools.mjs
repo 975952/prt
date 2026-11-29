@@ -191,6 +191,11 @@ try {
   const readOnly = await service.pair({ paperIds: [paperId] });
   const readTools = await callConnection({ libraryId, connectionId: readOnly.connectionId, root: base, method: '$tools' });
   assert(readTools.includes('prt_search_web') && !readTools.includes('prt_create_folder') && !readTools.includes('prt_move_paper'));
+  const codexGrant = await service.pairInternal({ conversationId: 'chat_native_search', paperIds: '*', capabilities: ['read'] });
+  const internalCall = { libraryId, connectionId: codexGrant.connectionId, root: base };
+  const localTools = await callConnection({ ...internalCall, method: '$tools' });
+  assert(localTools.includes('prt_search_library_text') && !localTools.includes('prt_search_web'));
+  await assert.rejects(callConnection({ ...internalCall, method: 'prt_search_web', params: { query: 'test' } }), { code: 'unsupported_tool' });
   child = spawn(process.execPath, grant.args, { cwd: base, windowsHide: true, env: { ...process.env, PRT_INTEGRATION_SETTINGS_DIR: base }, stdio: ['pipe', 'pipe', 'pipe'] });
   const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]();
   const send = (id, method, params) => child.stdin.write(JSON.stringify({ jsonrpc: '2.0', id, method, params }) + '\n');

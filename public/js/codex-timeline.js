@@ -60,6 +60,7 @@ export function toolLabel(tool, args = {}) {
     case 'prt_undo_operation': return tr('撤销一次操作');
     case 'prt_get_job': return tr('查询 PDF 任务');
     case 'prt_cancel_job': return tr('取消 PDF 任务');
+    case 'web_search':
     case 'prt_search_web': return tr('联网搜索「{0}」', text(a.query));
     case 'prt_discover_papers': return tr('查找论文「{0}」', text(a.query));
     case 'prt_search_library_text': return tr('在书架全文中搜索「{0}」', text(a.query));
@@ -84,7 +85,7 @@ export function timelineModel(events = []) {
   const steps = [];
   const byItem = new Map();
   const reasoning = new Map();
-  let plan = null, approvals = 0, first = null, last = null;
+  let plan = null, approvals = 0, recovered = false, first = null, last = null;
   for (const event of Array.isArray(events) ? events : []) {
     if (!event || typeof event !== 'object') continue;
     if (Number.isFinite(event.at)) { first ??= event.at; last = event.at; }
@@ -93,6 +94,7 @@ export function timelineModel(events = []) {
       reasoning.set(data.itemId || 'reasoning', { itemId: data.itemId || 'reasoning', text: data.text, seq: event.seq });
     } else if (event.type === 'plan' && Array.isArray(data.steps)) plan = data.steps;
     else if (event.type === 'approval') approvals++;
+    else if (event.type === 'thread_recovered' && event.reason === 'active_writer') recovered = true;
     else if (event.type === 'progress') {
       let step = data.itemId ? byItem.get(data.itemId) : null;
       if (!step && !data.itemId && data.status !== 'running') {
@@ -109,7 +111,7 @@ export function timelineModel(events = []) {
         receipt: data.receipt || step.receipt || null, error: data.error || null });
     }
   }
-  return { steps, reasoning: [...reasoning.values()], plan, approvals, elapsed: first !== null && last !== null ? last - first : 0 };
+  return { steps, reasoning: [...reasoning.values()], plan, approvals, recovered, elapsed: first !== null && last !== null ? last - first : 0 };
 }
 
 function el(tag, attrs = {}, ...children) {
@@ -210,12 +212,12 @@ function planBlock(plan) {
  * @param {Array} events       runtime events
  * @param {{running?: boolean}} options
  */
-export function renderCodexTimeline(entryRoot, events, { running = false } = {}) {
+export function renderCodexTimeline(entryRoot, events, { running = false, waitLabel = '' } = {}) {
   if (!entryRoot) return null;
   const model = timelineModel(events);
   let box = entryRoot.querySelector(':scope > .codex-timeline');
   const empty = !model.steps.length && !model.reasoning.length && !model.plan && !model.approvals;
-  if (empty && !running) { box?.remove(); return null; }
+  if (empty && !running && !model.recovered) { box?.remove(); return null; }
   if (!box) {
     box = el('div', { class: 'codex-timeline' });
     const body = entryRoot.querySelector(':scope > .text');
@@ -226,6 +228,10 @@ export function renderCodexTimeline(entryRoot, events, { running = false } = {})
   box.replaceChildren();
   box.dataset.running = running ? 'true' : 'false';
   box.setAttribute('aria-live', running ? 'polite' : 'off');
+  if (model.recovered) {
+    box.append(el('p', { class: 'codex-task-status', text: tr('原会话正在使用，Codex 已从其聊天记录继续。') }));
+    if (empty && !running) return box;
+  }
 
   const list = el('ol', { class: 'codex-steps' });
   // Reasoning sits before the first tool step it preceded, ordered by seq.
@@ -242,7 +248,7 @@ export function renderCodexTimeline(entryRoot, events, { running = false } = {})
     if (!current) {
       list.append(el('li', { class: 'codex-step is-running is-idle' },
         el('span', { class: 'codex-step-icon', 'aria-hidden': 'true' }),
-        el('span', { class: 'codex-step-label', text: tr('正在思考…') })));
+        el('span', { class: 'codex-step-label', text: waitLabel || tr('正在思考…') })));
     }
     if (model.plan) box.append(planBlock(model.plan));
     box.append(list);

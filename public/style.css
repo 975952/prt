@@ -3195,7 +3195,7 @@ body:not(.reading) #topbar :is(#opsBtn, #searchBtn, .topbar-side-controls) { dis
 :root:is([data-theme="glass"], [data-theme="light"], [data-theme="dark"]) #composer .composer-row {
   --composer-shadow-rgb: 84, 66, 44;
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 32px 32px;
+  grid-template-columns: minmax(0, 1fr) repeat(3, 32px);
   gap: 6px 8px;
   padding: 13px;
   background: linear-gradient(145deg, rgba(var(--surface-rgb), calc(var(--glass-surface-opacity, .2) + .22)), rgba(var(--surface-rgb), var(--glass-surface-opacity, .2)));
@@ -3227,8 +3227,9 @@ body:not(.reading) #topbar :is(#opsBtn, #searchBtn, .topbar-side-controls) { dis
 :root:is([data-theme="glass"], [data-theme="light"], [data-theme="dark"]) #composer :is(.send, .stop, .clip) {
   width: 32px; height: 32px; border-radius: 50%; align-self: end;
 }
-:root:is([data-theme="glass"], [data-theme="light"], [data-theme="dark"]) #composer .clip { grid-column: 2; background: transparent; border: 0; }
-:root:is([data-theme="glass"], [data-theme="light"], [data-theme="dark"]) #composer :is(.send, .stop) { grid-column: 3; }
+:root:is([data-theme="glass"], [data-theme="light"], [data-theme="dark"]) #composer .clip { grid-column: 3; background: transparent; border: 0; }
+:root:is([data-theme="glass"], [data-theme="light"], [data-theme="dark"]) #composer #chatImageBtn { grid-column: 2; }
+:root:is([data-theme="glass"], [data-theme="light"], [data-theme="dark"]) #composer :is(.send, .stop) { grid-column: 4; }
 :root:is([data-theme="glass"], [data-theme="light"], [data-theme="dark"]) #composer .send { background: var(--btn); color: var(--btn-fg); box-shadow: 0 3px 7px rgba(0, 0, 0, .06); }
 :root:is([data-theme="glass"], [data-theme="light"], [data-theme="dark"]) #composer .send:hover { background: var(--accent); color: var(--accent-fg); }
 :root:is([data-theme="glass"], [data-theme="light"], [data-theme="dark"]) .send-plane { display: none; }

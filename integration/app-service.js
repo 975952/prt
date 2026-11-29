@@ -23,6 +23,7 @@ const stableId = id => typeof id === 'string' && /^paper_[0-9a-f]{32}$/.test(id)
 const validPaperList = value => Array.isArray(value) && value.length <= 100 && value.every(stableId);
 const normalizedScope = value => value === '*' ? '*' : [...new Set(value)].sort();
 const sameScope = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+const validAccessMode = mode => mode === 'read-only' || mode === 'full';
 function localActor() {
   return { scopeId: 'local-ui', localAdmin: true, paperIds: '*', capabilities: CAPABILITIES, expiresAt: Date.now() + 5 * 60 * 1000 };
 }
@@ -129,15 +130,16 @@ async function createAppService({ dataDir, papersDir, publicDir, settingsDir, co
       try {
         const { value } = await readJson(file);
         if (value.conversationId !== conversationId || !['local', 'codex'].includes(value.provider)
+          || (value.accessMode !== undefined && !validAccessMode(value.accessMode))
           || !(value.paperIds === '*' || validPaperList(value.paperIds))
           || (value.scopePaperIds !== undefined && (value.paperIds !== '*' || !validPaperList(value.scopePaperIds)))
           || !Number.isSafeInteger(value.revision)) throw error('STORE_CORRUPT');
-        return { file, value };
+        return { file, value: { accessMode: 'read-only', ...value } };
       } catch (failure) {
         if (failure.code !== 'ENOENT' && failure.code !== 'FILE_NOT_FOUND') throw failure;
         // A new conversation starts with the last connection and model the user chose.
         const preferred = await readPreference();
-        return { file, value: { conversationId, provider: preferred.provider, model: preferred.model,
+        return { file, value: { conversationId, provider: preferred.provider, model: preferred.model, accessMode: 'read-only',
           paperIds: preferred.provider === 'codex' ? '*' : [], revision: 0 } };
       }
     }
@@ -157,6 +159,7 @@ async function createAppService({ dataDir, papersDir, publicDir, settingsDir, co
         const saved = await readConversation(value.conversationId);
         if (value.action === 'get') return saved.value;
         if (value.action !== 'configure' || saved.value.deleted) throw error('CONVERSATION_DELETED');
+        if (value.accessMode !== undefined && !validAccessMode(value.accessMode)) throw error('INVALID_ARGUMENT');
         if (!['local', 'codex'].includes(value.provider) || typeof value.model !== 'string' || value.model.length > 200
           || value.expectedRevision !== saved.value.revision
           || !(value.provider === 'codex' && value.paperIds === '*' || validPaperList(value.paperIds))) throw error('REVISION_CONFLICT');
@@ -172,6 +175,7 @@ async function createAppService({ dataDir, papersDir, publicDir, settingsDir, co
         if (Array.isArray(paperIds)) for (const paperId of paperIds) await library.call('prt_get_paper', { paperId }, localActor());
         const scopePaperIds = promotion ? previous.paperIds : previous.scopePaperIds;
         const next = { conversationId: value.conversationId, provider: value.provider, model: value.model, paperIds,
+          accessMode: value.provider === 'codex' ? value.accessMode ?? previous.accessMode : 'read-only',
           ...(paperIds === '*' && scopePaperIds ? { scopePaperIds } : {}), revision: previous.revision + 1 };
         await writeJson(saved.file, next);
         // Explicit choices persist as the default for later conversations (all windows).
@@ -194,6 +198,7 @@ async function createAppService({ dataDir, papersDir, publicDir, settingsDir, co
         }
         const configured = (await readConversation(conversationId)).value;
         if (configured.deleted || configured.provider !== 'codex') throw error('CODEX_NOT_SELECTED');
+        if (params.accessMode !== undefined && params.accessMode !== configured.accessMode) throw error('PERMISSION_DENIED');
         if (!params.context || params.context.libraryId !== status.libraryId
           || !(params.context.paperIds === '*' || validPaperList(params.context.paperIds))) throw error('INVALID_SCOPE');
         const paperIds = normalizedScope(params.context.paperIds);
@@ -201,7 +206,8 @@ async function createAppService({ dataDir, papersDir, publicDir, settingsDir, co
         const replayScopeOnly = configured.paperIds === '*' && Array.isArray(priorScope) && sameScope(paperIds, priorScope);
         if (!replayScopeOnly && !sameScope(paperIds, configured.paperIds)) throw error('CONVERSATION_SCOPE_CHANGED');
         const windowId = params.context.windowId || null;
-        const scoped = { ...params, model: configured.model || undefined, context: { libraryId: status.libraryId, paperIds, windowId },
+        const scoped = { ...params, model: configured.model || undefined, accessMode: configured.accessMode,
+          context: { libraryId: status.libraryId, paperIds, windowId },
           allowScopeExpansion: paperIds === '*' && Array.isArray(priorScope), replayScopeOnly };
         const current = await runtime.call('events', { conversationId });
         if (current.deleted) throw error('CONVERSATION_DELETED');

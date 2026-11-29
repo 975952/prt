@@ -46,12 +46,18 @@ try {
   const { papers: [{ paperId, documentRevision }] } = await originalCall('prt_list_papers', {}, app.localActor());
   const defaultSettings = await config({ action: 'get' });
   assert.equal(defaultSettings.provider, 'local');
+  assert.equal(defaultSettings.accessMode, 'read-only');
   assert.deepEqual(defaultSettings.paperIds, []);
   assert.equal((await config({ action: 'configure', provider: 'local', model: '', paperIds: '*', expectedRevision: 0 })).error.code, 'REVISION_CONFLICT');
-  const newFull = await config({ action: 'configure', conversationId: 'new_full', provider: 'codex', model: 'gpt-fixture', paperIds: '*', expectedRevision: 0 });
+  const accessSettings = { action: 'configure', conversationId: 'new_full', provider: 'codex', model: 'gpt-fixture', paperIds: '*' };
+  assert.equal((await config({ ...accessSettings, accessMode: 'typo', expectedRevision: 0 })).error.code, 'INVALID_ARGUMENT');
+  const newFull = await config({ ...accessSettings, accessMode: 'full', expectedRevision: 0 });
   assert.equal(newFull.paperIds, '*');
+  assert.equal(newFull.accessMode, 'full');
+  assert.equal((await config({ ...accessSettings, expectedRevision: 1 })).accessMode, 'full');
   // The chosen connection and model stay the default for every later conversation.
   const inherited = await config({ action: 'get', conversationId: 'new_after_choice' });
+  assert.equal(inherited.accessMode, 'read-only');
   assert.deepEqual([inherited.provider, inherited.model, inherited.paperIds, inherited.revision], ['codex', 'gpt-fixture', '*', 0]);
   // Automatic first-send preparation (remember:false) does not overwrite the user's choice.
   await config({ action: 'configure', conversationId: 'legacy_local', provider: 'local', model: '', paperIds: [], expectedRevision: 0, remember: false });
@@ -70,6 +76,7 @@ try {
   };
   const args = { requestId: 'request_one', text: 'cancel before started', context: { libraryId: app.status.libraryId, paperIds: [paperId], windowId: 'window_a' } };
   const fullArgs = { ...args, requestId: 'full_request', text: 'Question with full library', context: { ...args.context, paperIds: '*' } };
+  assert.equal((await runtime('start', { ...args, accessMode: 'full' })).error.code, 'PERMISSION_DENIED');
   assert.equal((await runtime('start', { ...fullArgs, allowScopeExpansion: true })).error.code, 'CONVERSATION_SCOPE_CHANGED');
   const initial = runtime('start', args);
   await Promise.race([pendingPaper, delay(3000).then(() => assert.fail('Start did not validate its frozen paper'))]);
@@ -127,7 +134,13 @@ try {
   app = await openApp();
   assert.deepEqual(await config({ action: 'get' }), promoted);
   assert.equal((await config({ action: 'get', conversationId: 'new_full' })).paperIds, '*');
+  assert.equal((await config({ action: 'get', conversationId: 'new_full' })).accessMode, 'full');
   assert.equal((await runtime('start', args)).runId, started.runId);
+  assert.equal((await runtime('resume', fullArgs)).runId, fullRun.runId);
+  const upgraded = await config({ ...promote, expectedRevision: 2, accessMode: 'full' });
+  assert.equal(upgraded.accessMode, 'full');
+  assert.equal((await runtime('resume', fullArgs)).error.code, 'REQUEST_CONFLICT');
+  assert.equal((await config({ ...promote, expectedRevision: 3, accessMode: 'read-only' })).accessMode, 'read-only');
   assert.equal((await runtime('resume', fullArgs)).runId, fullRun.runId);
   await runtime('delete');
   assert.equal((await config({ ...promote, expectedRevision: 2 })).error.code, 'CONVERSATION_DELETED');

@@ -1,5 +1,6 @@
 import { integrationCall, integrationRequest, codexCall } from './integration-client.js';
 import { intlLocale, localizedError, t } from './i18n.js';
+import { codexFastMode, saveCodexFastMode, codexRunError } from './codex-session.js';
 
 const ACTIVE = new Set(['queued', 'starting', 'submitted', 'running', 'cancelling']);
 const STATUS = {
@@ -208,6 +209,8 @@ export function createCodexSettings({ root, getPapers, getConversation, onProvid
       if (value === 'codex' && conversation.provider !== 'codex') draft.paperIds = '*';
       draft.dirty = true;
       modelField.hidden = !codex();
+      speedField.hidden = !codex();
+      permissionField.hidden = !codex();
       access.hidden = !codex();
     });
     const defaultLabel = t('默认模型') + (runtimeState?.defaultModel ? ` (${runtimeState.defaultModel})` : '');
@@ -215,6 +218,17 @@ export function createCodexSettings({ root, getPapers, getConversation, onProvid
     if (draft.model && !modelOptions.some(([id]) => id === draft.model)) modelOptions.push([draft.model, draft.model]);
     const model = select(modelOptions, draft.model, value => { draft.model = value; draft.dirty = true; });
     const modelField = field('Codex 模型', model);
+    const speed = select([['fast', t('快速（低推理强度）')], ['configured', t('跟随 Codex 配置')]],
+      draft.fastMode ? 'fast' : 'configured', value => { draft.fastMode = value === 'fast'; draft.dirty = true; });
+    const speedField = field('推理速度', speed);
+    const permission = select([['read-only', t('只读')], ['full', t('完全访问')]], draft.accessMode, value => {
+      draft.accessMode = value; draft.dirty = true;
+    });
+    const permissionField = field('Codex 访问权限', permission);
+    const permissionHelp = node('small', t('完全访问允许本会话以当前用户的权限读写本机文件、运行命令。'));
+    permissionHelp.id = 'codexAccessHelp';
+    permission.setAttribute('aria-describedby', permissionHelp.id);
+    permissionField.append(permissionHelp);
     const legacyScope = conversation.provider === 'codex' && conversation.paperIds !== '*';
     const legacyPaperCount = legacyScope ? conversation.paperIds?.length || 0 : 0;
     const promote = legacyScope ? button('允许 Codex 使用整个资料库', () => {
@@ -230,7 +244,9 @@ export function createCodexSettings({ root, getPapers, getConversation, onProvid
       node('p', t('Codex 当前配置的提供方会接收按需读取的论文文本或页图。prt 授权仅限制 prt 工具的访问。')));
     if (promote) access.append(actions(promote));
     modelField.hidden = !codex();
-    fields.append(field('对话连接', provider), modelField);
+    speedField.hidden = !codex();
+    permissionField.hidden = !codex();
+    fields.append(field('对话连接', provider), modelField, speedField, permissionField);
     const task = node('div');
     task.dataset.codexTask = '';
     const save = button('保存会话设置', () => saveDraft(draft), { disabled: busy || stale });
@@ -240,6 +256,8 @@ export function createCodexSettings({ root, getPapers, getConversation, onProvid
       const saving = !!draftSaving;
       provider.disabled = busy || saving;
       model.disabled = busy || saving;
+      speed.disabled = busy || saving;
+      permission.disabled = busy || saving;
       save.disabled = busy || stale || saving;
       if (promote) promote.disabled = busy || stale || saving;
       if (reload) reload.disabled = saving;
@@ -257,7 +275,7 @@ export function createCodexSettings({ root, getPapers, getConversation, onProvid
     const codex = target.provider === 'codex';
     const paperIds = target.paperIds === '*' ? '*' : [...target.paperIds];
     const next = { conversationId: target.id, expectedRevision: target.revision, provider: target.provider,
-      model: codex ? target.model : '', paperIds: codex ? paperIds : [] };
+      model: codex ? target.model : '', paperIds: codex ? paperIds : [], accessMode: codex ? target.accessMode : 'read-only' };
     draftSaving = (async () => {
       const current = await getConversation?.();
       if (current?.id !== next.conversationId || target !== conversationDraft) throw new Error(t('当前会话已切换。'));
@@ -265,6 +283,7 @@ export function createCodexSettings({ root, getPapers, getConversation, onProvid
       if (current.busy) throw new Error(t('请先停止当前任务'));
       // A started conversation cannot change provider in place; the app opens a new one.
       const result = await onProviderChange?.(next);
+      if (codex) saveCodexFastMode(result?.conversationId || target.id, target.fastMode);
       if (target === conversationDraft) conversationDraft = null;
       message(result?.switchedConversation ? t('已新建会话并保存设置') : t('已保存会话设置'));
       await refresh({ clearMessage: false });
@@ -283,7 +302,7 @@ export function createCodexSettings({ root, getPapers, getConversation, onProvid
     const run = events?.run;
     if (!target || !run) return;
     target.replaceChildren(actions(node('p', t('任务状态：{0}', labelFor(STATUS, run.status))),
-      run.error ? node('small', labelFor(STATUS, run.error)) : null,
+      run.error || run.status === 'failed' ? node('small', codexRunError(run)) : null,
       ACTIVE.has(run.status) ? button('停止任务', async () => {
         await runtime('cancel', { conversationId: id, runId: run.runId }); await updateTask();
       }, { disabled: run.status === 'cancelling', danger: true }) : onContinue ? button('继续会话', onContinue) : null));
@@ -482,7 +501,8 @@ export function createCodexSettings({ root, getPapers, getConversation, onProvid
     if (token !== generation) return;
     const [current, lib, connections, pendingPlans, available, history] = results.map(result => result.status === 'fulfilled' ? result.value : null);
     if (current?.id !== conversation?.id || !conversationDraft || !conversationDraft.dirty && current?.revision !== conversationDraft.revision) conversationDraft = current?.id ? {
-      id: current.id, provider: current.provider || 'local', model: current.model || '',
+      id: current.id, provider: current.provider || 'local', model: current.model || '', fastMode: codexFastMode(current.id),
+      accessMode: current.accessMode === 'full' ? 'full' : 'read-only',
       paperIds: current.paperIds === '*' ? '*' : [...(current.paperIds || [])], revision: current.revision, dirty: false,
     } : null;
     conversation = current;
