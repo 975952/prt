@@ -83,9 +83,15 @@ try {
   const initial = await page.evaluate(() => ({ range: window.__ctx.scopeRange, full: window.__state.useFullText, web: window.__state.useWeb }));
   check('① 默认范围是「论文 + 联网」', initial.range === 'paper-web' && initial.full && initial.web, JSON.stringify(initial));
   // Progress notes (e.g. 已准备好整篇论文) may hold the hint until the user next touches the composer.
-  await page.evaluate(() => { const input = document.querySelector('#chatInput'); input.focus(); input.dispatchEvent(new Event('input', { bubbles: true })); });
-  await wait(150);
-  const h0 = await hint();
+  // Full-text preparation finishes in the background and may post its note after the first touch,
+  // so touch the composer again until the steady scope summary is shown (bounded).
+  let h0 = '';
+  for (let i = 0; i < 20; i++) {
+    await page.evaluate(() => { const input = document.querySelector('#chatInput'); input.focus(); input.dispatchEvent(new Event('input', { bubbles: true })); });
+    await wait(150);
+    h0 = await hint();
+    if (/当前页上下文/.test(h0)) break;
+  }
   check('① 输入框下的短状态写明这次会发什么', /当前页上下文/.test(h0) && /整篇论文/.test(h0) && /联网搜索/.test(h0), h0);
 
   /* ② 设置页两个默认值即时生效 */

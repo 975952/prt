@@ -1,5 +1,7 @@
 // German interface catalog. Chinese source strings are stable keys.
 export const de = {
+  "已新建会话并切换为{0}": "Neue Unterhaltung mit {0} gestartet",
+  "已新建会话并保存设置": "Neue Unterhaltung mit diesen Einstellungen gestartet",
   "本次由 Codex 回答 · 引用 {0} 处，已核对 {1} 处": "Von Codex beantwortet · {0} Zitate, {1} geprüft",
   "Claude Code 命令": "Claude-Code-Befehl",
   "在终端中运行此命令，将 prt 添加到 Claude Code。": "Führen Sie diesen Befehl in einem Terminal aus, um prt zu Claude Code hinzuzufügen.",

@@ -238,7 +238,7 @@ export function createCodexSettings({ root, getPapers, getConversation, onProvid
     const start = onNewConversation ? button('新建会话', async () => { await onNewConversation(); conversationDraft = null; await refresh(); }) : null;
     updateDraftControls = () => {
       const saving = !!draftSaving;
-      provider.disabled = busy || saving || !!conversation.scopeLocked;
+      provider.disabled = busy || saving;
       model.disabled = busy || saving;
       save.disabled = busy || stale || saving;
       if (promote) promote.disabled = busy || stale || saving;
@@ -263,10 +263,10 @@ export function createCodexSettings({ root, getPapers, getConversation, onProvid
       if (current?.id !== next.conversationId || target !== conversationDraft) throw new Error(t('当前会话已切换。'));
       if (current.revision !== next.expectedRevision) throw new Error(t('会话设置已在别处修改。本地选择仍保留。'));
       if (current.busy) throw new Error(t('请先停止当前任务'));
-      if (current.scopeLocked && current.provider !== next.provider) throw new Error(t('当前会话已固定对话连接。'));
-      await onProviderChange?.(next);
+      // A started conversation cannot change provider in place; the app opens a new one.
+      const result = await onProviderChange?.(next);
       if (target === conversationDraft) conversationDraft = null;
-      message(t('已保存会话设置'));
+      message(result?.switchedConversation ? t('已新建会话并保存设置') : t('已保存会话设置'));
       await refresh({ clearMessage: false });
       return true;
     })().finally(() => { draftSaving = null; updateDraftControls(); });

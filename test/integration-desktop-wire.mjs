@@ -80,6 +80,12 @@ try {
     model: '', paperIds: [paper.paperId], expectedRevision: 0 });
   assert.equal(config.revision, 1);
   assert.deepEqual(await request('/api/integration/conversation', { action: 'get', ...conversation }), config);
+  // The chosen connection stays the default for new conversations; automatic preparation does not overwrite it.
+  const inherited = await request('/api/integration/conversation', { action: 'get', conversationId: 'fixture-desktop-next' });
+  assert.deepEqual([inherited.provider, inherited.paperIds, inherited.revision], ['codex', '*', 0]);
+  await request('/api/integration/conversation', { action: 'configure', conversationId: 'fixture-desktop-legacy', provider: 'local',
+    model: '', paperIds: [], expectedRevision: 0, remember: false });
+  assert.equal((await request('/api/integration/conversation', { action: 'get', conversationId: 'fixture-desktop-after' })).provider, 'codex');
   const worker = await request('/api/integration/worker/bootstrap', {});
   assert.equal(worker.native, true);
   const workerUrl = new URL(worker.url);

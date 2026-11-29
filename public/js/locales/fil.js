@@ -1,5 +1,7 @@
 // Filipino interface catalog. Chinese source strings are stable keys.
 export const fil = {
+  "已新建会话并切换为{0}": "Nagsimula ng bagong usapan gamit ang {0}",
+  "已新建会话并保存设置": "Nagsimula ng bagong usapan gamit ang mga setting na ito",
   "本次由 Codex 回答 · 引用 {0} 处，已核对 {1} 处": "Sinagot ng Codex · {0} sanggunian, {1} na-verify",
   "Claude Code 命令": "Command para sa Claude Code",
   "在终端中运行此命令，将 prt 添加到 Claude Code。": "Patakbuhin ang command na ito sa terminal para idagdag ang prt sa Claude Code.",

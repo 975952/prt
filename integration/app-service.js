@@ -135,8 +135,21 @@ async function createAppService({ dataDir, papersDir, publicDir, settingsDir, co
         return { file, value };
       } catch (failure) {
         if (failure.code !== 'ENOENT' && failure.code !== 'FILE_NOT_FOUND') throw failure;
-        return { file, value: { conversationId, provider: 'local', model: '', paperIds: [], revision: 0 } };
+        // A new conversation starts with the last connection and model the user chose.
+        const preferred = await readPreference();
+        return { file, value: { conversationId, provider: preferred.provider, model: preferred.model,
+          paperIds: preferred.provider === 'codex' ? '*' : [], revision: 0 } };
       }
+    }
+    const preferenceFile = path.join(metadataDir, 'default-connection.json');
+    async function readPreference() {
+      try {
+        const { value } = await readJson(preferenceFile);
+        if (['local', 'codex'].includes(value?.provider) && typeof value.model === 'string' && value.model.length <= 200) {
+          return { provider: value.provider, model: value.provider === 'codex' ? value.model : '' };
+        }
+      } catch { /* Missing or unreadable: fall back to the existing model connection. */ }
+      return { provider: 'local', model: '' };
     }
     async function conversation(value) {
       if (!validConversation(value.conversationId)) throw error('INVALID_ARGUMENT');
@@ -161,6 +174,8 @@ async function createAppService({ dataDir, papersDir, publicDir, settingsDir, co
         const next = { conversationId: value.conversationId, provider: value.provider, model: value.model, paperIds,
           ...(paperIds === '*' && scopePaperIds ? { scopePaperIds } : {}), revision: previous.revision + 1 };
         await writeJson(saved.file, next);
+        // Explicit choices persist as the default for later conversations (all windows).
+        if (value.remember !== false) await writeJson(preferenceFile, { provider: next.provider, model: next.provider === 'codex' ? next.model : '' }).catch(() => {});
         return next;
       });
     }

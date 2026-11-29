@@ -282,8 +282,12 @@ impl Hub {
                 && (value["paperIds"] == "*" || Self::scope_papers(&value["paperIds"]).is_ok())
                 && (value.get("scopePaperIds").is_none() || value["paperIds"] == "*" && Self::scope_papers(&value["scopePaperIds"]).is_ok()) => Ok(value),
             Ok(_) => Err(error("STORE_INVALID")),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(json!({"conversationId":id,"provider":"local",
-                "model":"","paperIds":[],"revision":0})),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                // A new conversation starts with the last connection and model the user chose.
+                let (provider, model) = self.preferred_connection();
+                let papers = if provider == "codex" { json!("*") } else { json!([]) };
+                Ok(json!({"conversationId":id,"provider":provider,"model":model,"paperIds":papers,"revision":0}))
+            }
             Err(_) => Err(error("STORE_IO_ERROR")),
         }
     }
@@ -329,7 +333,22 @@ impl Hub {
         else if next["paperIds"] == "*" && current["scopePaperIds"].is_array() { next["scopePaperIds"] = current["scopePaperIds"].clone(); }
         std::fs::create_dir_all(&self.conversations).map_err(|_| error("STORE_IO_ERROR"))?;
         transport::atomic_json(&self.conversation_path(id), &next).map_err(|_| error("STORE_IO_ERROR"))?;
+        // Explicit choices persist as the default for later conversations (all windows).
+        if body["remember"] != false {
+            let model = if provider == "codex" { model } else { "" };
+            let _ = transport::atomic_json(&self.conversations.join("default-connection.json"), &json!({"provider":provider,"model":model}));
+        }
         Ok(next)
+    }
+    fn preferred_connection(&self) -> (String, String) {
+        match transport::read_json(&self.conversations.join("default-connection.json"), 4096) {
+            Ok(value) => {
+                let provider = value["provider"].as_str().filter(|p| matches!(*p, "local" | "codex")).unwrap_or("local");
+                let model = value["model"].as_str().filter(|m| provider == "codex" && (m.is_empty() || conversation_id(m))).unwrap_or("");
+                (provider.to_owned(), model.to_owned())
+            }
+            Err(_) => ("local".to_owned(), String::new()),
+        }
     }
     fn scope_papers(value: &Value) -> Result<Vec<&str>> {
         let requested = value.as_array().filter(|papers| papers.len() <= 100).ok_or(error("INVALID_SCOPE"))?;

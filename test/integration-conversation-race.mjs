@@ -48,8 +48,17 @@ try {
   assert.equal(defaultSettings.provider, 'local');
   assert.deepEqual(defaultSettings.paperIds, []);
   assert.equal((await config({ action: 'configure', provider: 'local', model: '', paperIds: '*', expectedRevision: 0 })).error.code, 'REVISION_CONFLICT');
-  const newFull = await config({ action: 'configure', conversationId: 'new_full', provider: 'codex', model: '', paperIds: '*', expectedRevision: 0 });
+  const newFull = await config({ action: 'configure', conversationId: 'new_full', provider: 'codex', model: 'gpt-fixture', paperIds: '*', expectedRevision: 0 });
   assert.equal(newFull.paperIds, '*');
+  // The chosen connection and model stay the default for every later conversation.
+  const inherited = await config({ action: 'get', conversationId: 'new_after_choice' });
+  assert.deepEqual([inherited.provider, inherited.model, inherited.paperIds, inherited.revision], ['codex', 'gpt-fixture', '*', 0]);
+  // Automatic first-send preparation (remember:false) does not overwrite the user's choice.
+  await config({ action: 'configure', conversationId: 'legacy_local', provider: 'local', model: '', paperIds: [], expectedRevision: 0, remember: false });
+  assert.equal((await config({ action: 'get', conversationId: 'new_after_legacy' })).provider, 'codex');
+  await config({ action: 'configure', conversationId: 'chose_local', provider: 'local', model: '', paperIds: [], expectedRevision: 0 });
+  assert.equal((await config({ action: 'get', conversationId: 'new_after_local' })).provider, 'local');
+  await config({ action: 'configure', conversationId: 'chose_codex_again', provider: 'codex', model: 'gpt-fixture', paperIds: '*', expectedRevision: 0 });
   assert.equal((await config({ action: 'configure', provider: 'codex', model: '', paperIds: [paperId], expectedRevision: 0 })).revision, 1);
   const gate = new Promise(resolve => { releasePaper = resolve; });
   let entered;

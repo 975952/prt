@@ -1,6 +1,8 @@
 // Source-language keys keep Chinese copy readable at each call site.
 // Parameters are positional and never translated, including user names and paper text.
 export const en = {
+  "已新建会话并切换为{0}": "Started a new conversation using {0}",
+  "已新建会话并保存设置": "Started a new conversation with these settings",
   "本次由 Codex 回答 · 引用 {0} 处，已核对 {1} 处": "Answered by Codex · {0} citations, {1} verified",
   "Claude Code 命令": "Claude Code command",
   "在终端中运行此命令，将 prt 添加到 Claude Code。": "Run this command in a terminal to add prt to Claude Code.",

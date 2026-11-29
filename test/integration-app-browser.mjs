@@ -160,7 +160,8 @@ try {
   });
   await reader.evaluate(async () => { window.__ctx.setPanelVisible('chat', true); await window.__ctx.newSession({ silent: true }); });
   const conversation = await reader.evaluate(() => window.__ctx.integration.getConversation());
-  assert.equal(conversation.provider, 'local', 'new conversations preserve the original model option');
+  // Codex was already chosen for fixture-chat in this library, so a new conversation keeps Codex.
+  assert.equal(conversation.provider, 'codex', 'a new conversation keeps the last chosen connection');
   assert.deepEqual(await reader.$$eval('[data-agent-name]', nodes => [...new Set(nodes.map(node => node.textContent))]),
     [await reader.evaluate(() => window.__ctx.agentWorkspaceState().name)]);
   await reader.evaluate(() => { localStorage.removeItem('reader.settings.pane'); document.querySelector('#settingsBtn').click(); });
@@ -192,6 +193,10 @@ try {
   assert.equal(firstAnswer.text, 'first result'); assert.equal(firstAnswer.status, 'complete');
   // Choosing Codex for a new conversation grants the whole library; Codex decides what to read.
   assert.equal((await request('/api/integration/conversation', { action: 'get', conversationId: conversation.id })).paperIds, '*');
+  // Once chosen, Codex and its model stay the default for later conversations instead of reverting.
+  const afterChoice = await request('/api/integration/conversation', { action: 'get', conversationId: 'browser-next-conversation' });
+  assert.deepEqual([afterChoice.provider, afterChoice.paperIds, afterChoice.revision], ['codex', '*', 0],
+    'a new conversation keeps the chosen connection');
   const nextAnswer = await sendInReader('Continue the same conversation.');
   assert.equal(nextAnswer.codex.conversationId, conversation.id); assert.equal(nextAnswer.text, 'continued');
   await reader.evaluate(() => {
@@ -269,7 +274,9 @@ try {
   await reader.evaluate(async () => { await window.__ctx.openAgentWorkspace({ landing: true }); await window.__ctx.newSession({ silent: true }); });
   const generalConversation = await reader.evaluate(() => window.__ctx.integration.getConversation());
   assert.notEqual(generalConversation.id, conversation.id);
-  assert.equal(generalConversation.provider, 'local');
+  // After choosing Codex, a new conversation stays on Codex without any further selection.
+  assert.equal(generalConversation.provider, 'codex', 'a new conversation keeps the chosen Codex connection');
+  // This check exercises a Codex chat with no paper access at all.
   await request('/api/integration/conversation', { action: 'configure', conversationId: generalConversation.id,
     provider: 'codex', model: '', paperIds: [], expectedRevision: generalConversation.revision });
   if (process.argv.includes('--screenshots')) {
@@ -293,6 +300,24 @@ try {
   assert.equal(generalAnswer.status, 'complete');
   assert.deepEqual((await request('/api/integration/conversation', { action: 'get', conversationId: generalConversation.id })).paperIds, []);
   assert.equal(localModelCalls.length, 0, 'general Codex chat must not use a second prt model');
+  // Switching the connection of a conversation that already has answers starts a new conversation
+  // automatically; the user is not asked to leave settings and create one.
+  const answered = await reader.evaluate(() => window.__ctx.integration.getConversation());
+  assert.equal(answered.provider, 'codex');
+  await reader.evaluate(() => { localStorage.removeItem('reader.settings.pane'); document.querySelector('#settingsBtn').click(); });
+  await reader.waitForFunction(() => [...document.querySelectorAll('#settingsPaneCodex select')]
+    .some(select => !select.disabled && [...select.options].some(option => option.value === 'codex')), { polling: 100, timeout: 10000 });
+  await reader.evaluate(() => {
+    const provider = [...document.querySelectorAll('#settingsPaneCodex select')].find(select => [...select.options].some(option => option.value === 'codex'));
+    provider.value = 'local'; provider.dispatchEvent(new Event('change', { bubbles: true }));
+    document.querySelector('#saveSettings').click();
+  });
+  await reader.waitForFunction(id => window.__ctx.integration.getConversation().then(info => info.id !== id && info.provider === 'local'),
+    { polling: 200, timeout: 15000 }, answered.id);
+  const switched = await reader.evaluate(() => window.__ctx.integration.getConversation());
+  assert.equal((await request('/api/integration/conversation', { action: 'get', conversationId: answered.id })).provider, 'codex',
+    'the answered conversation keeps its own connection');
+  assert.equal(switched.revision, 1, 'the new conversation is saved with the chosen connection');
   const workerOrigin = new URL(worker.url).origin;
   assert.notEqual((await fetch(workerOrigin + '/api/config', { signal: AbortSignal.timeout(2000) })).status, 200);
   await fs.writeFile(path.join(dirs.papers, 'renamed.pdf'), pdf('Changed document revision'));

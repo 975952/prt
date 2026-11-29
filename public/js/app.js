@@ -995,8 +995,10 @@ async function prepareConversationConnection(scope, sid, paperId, legacy) {
   if (info.revision === 0) {
     try {
       const provider = legacy ? 'local' : info.provider;
+      // New Codex conversations use the whole library; an older session that already has local answers stays local.
+      const paperIds = provider === 'codex' ? (info.paperIds === '*' ? '*' : paperId ? [paperId] : []) : [];
       const configured = await integrationRequest('conversation', { action: 'configure', conversationId: info.id,
-        provider, model: info.model || '', paperIds: provider === 'codex' && paperId ? [paperId] : [], expectedRevision: 0 });
+        provider, model: info.model || '', paperIds, expectedRevision: 0, remember: false });
       info = { ...configured, id: info.id };
     } catch (error) {
       if (error.code !== 'REVISION_CONFLICT') throw error;
@@ -1246,21 +1248,31 @@ async function initIntegration() {
   codexSettings = createCodexSettings({ root: $('#settingsPaneCodex'), getPapers: () => state.papers,
     getConversation: currentCodexConversation, getCurrentPaper: chatReadingPaper, notes: entityNotes,
     onProviderChange: async next => {
-      if (sessionsIsEntryMode()) throw new Error(tr('请先新建会话，再选择另一种助手连接。'));
       const sourceKey = currentChatKey();
-      const saved = await currentCodexConversation();
+      let saved = await currentCodexConversation();
       if (sourceKey !== currentChatKey() || next.conversationId !== saved.id) throw new Error(tr('当前会话已切换。'));
       if (next.expectedRevision !== saved.revision) throw new Error(tr('会话设置已在另一窗口改变，请刷新后重试。'));
       if (saved.busy) throw new Error(tr('请先停止当前任务'));
-      if (saved.provider !== next.provider && state.sessionEntries.some(row => row.block === 'chat' && row.text)) {
-        throw new Error(tr('请先新建会话，再选择另一种助手连接。'));
+      // Changing the connection of a conversation that already has answers would hand the
+      // other provider this one's history, so prt starts the new conversation itself instead
+      // of asking the user to do it. The old conversation keeps its own connection and content.
+      let expectedRevision = next.expectedRevision;
+      const started = saved.provider !== next.provider
+        && (sessionsIsEntryMode() || state.sessionEntries.some(row => row.block === 'chat' && row.text));
+      if (started) {
+        await newSession({ silent: true });
+        const owner = captureSessionOwner();
+        saved = await currentCodexConversation();
+        if (!sessionOwnerCurrent(owner) || saved.id === next.conversationId) throw new Error(tr('当前会话已切换。'));
+        expectedRevision = saved.revision;
       }
       const scope = sessionScopeKey(), sid = activeSidFor(state.doc?.docId);
-      const result = await integrationRequest('conversation', { action: 'configure', conversationId: saved.id, expectedRevision: next.expectedRevision,
+      const result = await integrationRequest('conversation', { action: 'configure', conversationId: saved.id, expectedRevision,
         provider: next.provider, model: next.model || '', paperIds: next.paperIds || [] });
       rememberConversationConnection(scope, sid, { ...result, id: saved.id });
       updateComposerHint();
-      return result;
+      if (started) toast(tr('已新建会话并切换为{0}', next.provider === 'codex' ? 'Codex' : tr('原有模型接口')), 'ok', 2600);
+      return { ...result, switchedConversation: started };
     },
     onContinue: () => { closeSettings(); $('#chatInput')?.focus(); },
     onNewConversation: async () => { await newSession(); return currentCodexConversation(); },

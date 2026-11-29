@@ -139,8 +139,9 @@ try {
       Object.assign(saved, { id, revision: 7, model: 'legacy-model', paperIds, scopeLocked: true });
       await settings.refresh();
       const priorProvider = selectByOption('codex');
-      if (!priorProvider.disabled || selectByOption('legacy-model').disabled || !root.textContent.includes(status)) {
-        throw new Error('The legacy Codex scope and locked connection were not shown');
+      // A started conversation's connection stays selectable: switching opens a new conversation automatically.
+      if (priorProvider.disabled || selectByOption('legacy-model').disabled || !root.textContent.includes(status)) {
+        throw new Error('The legacy Codex scope was not shown or the connection could not be changed');
       }
       await click('Allow Codex to use the entire library');
       await wait(() => saved.paperIds === '*' && !find('button', 'Allow Codex to use the entire library'));
