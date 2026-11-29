@@ -6,7 +6,7 @@
 
 [简体中文](README.md) · **English**
 
-prt is a local PDF reader for Windows with an optional Codex connection. Drop an entire course or research folder to recursively import PDF, PPT, and PPTX files while preserving its structure. Choose Codex in the existing assistant workspace or reader to read source text and page images, open pages, and save notes. External Codex clients can connect to the same library. Both directions share papers and operation results while retaining separate chats.
+prt is a local PDF reader for Windows with an optional Codex connection. Drop an entire course or research folder to recursively import PDF, PPT, and PPTX files while preserving its structure. Choose Codex in the existing assistant workspace or reader to read source text and page images, open pages, and save notes. External Codex and Claude Code clients can connect to the same library. Both directions share papers and operation results while retaining separate chats.
 
 [![Release](https://img.shields.io/github/v/release/975952/prt?style=flat-square)](https://github.com/975952/prt/releases/latest)
 [![MIT](https://img.shields.io/badge/license-MIT-586976?style=flat-square)](LICENSE)
@@ -17,7 +17,7 @@ prt is a local PDF reader for Windows with an optional Codex connection. Drop an
 
 ## Three workspaces · v1.4.6 in dark mode
 
-These older screenshots illustrate the reading layout. The current v1.5.1 main branch preserves the original assistant and adds Codex as a selectable connection. Available downloads are listed in Releases.
+These older screenshots illustrate the reading layout. v1.5.1 preserves the original assistant and adds an optional Codex connection, a tool execution timeline, and external Claude Code connections.
 
 ![Library with folders, search, and recently read papers](docs/assets/library-dark-16x10-en.png)
 
@@ -42,8 +42,8 @@ When a paper or slide is hard to follow, you often copy text or take a screensho
 | **Cross-file search and comparison** | Search a document, folder, or the whole library; ask cross-file questions with separate page references, jump to the source, and compare documents in tabs or tiled windows |
 | **Paper and reference lookup** | Find local papers by title, research topic, or a description; search online, browse references, and manually import online results that have an available PDF link |
 | **Notes and conversations** | Highlight and save notes alongside Codex; edits are versioned, conflicts preserve drafts, and operation receipts support conditional undo |
-| **Optional Codex connection** | Chat in the reader or full workspace, choose paper access, inspect tool results, follow up, stop tasks and restore conversations without a second prt model |
-| **External Codex connection** | Create a scoped MCP connection to search, read images, navigate and save notes from another Codex client, with actual reader acknowledgements |
+| **Optional Codex connection** | Chat in the reader or full workspace with whole-library access by default; inspect the execution timeline and tool results, follow up, stop tasks and restore conversations without a second prt model |
+| **External Codex / Claude Code** | Create a scoped MCP connection to search, read images, navigate and save notes from an external client, with actual reader acknowledgements |
 | **Reading comfort** | Continuous reading, two-page Book view, and single-page landscape slides; Glass, Rice paper, and Dark themes; Chinese, English, Filipino and German UI, with separate answer and translation languages |
 
 PPT/PPTX import requires **Microsoft PowerPoint installed locally on Windows** to convert slides to PDF for reading; it does not provide native slide editing. Codex chat uses the local Codex runtime and its model provider. Standalone translation, legacy AI classification and original direct-model chats can still use prt model profiles. Image questions require a vision-capable model.
@@ -52,7 +52,7 @@ Folder drops preserve nested paths and skip hidden names, system metadata, and f
 
 ## Library, the assistant, and the reader
 
-**v1.5.1 main branch** adds bidirectional Codex integration. The existing model connection, Alina or custom assistant identity, preferences and history remain available. In a new empty chat, select Original model interface or Codex in Conversation connection. Windows prefers the runtime bundled with the installed Codex desktop app so an older standalone CLI does not supply an outdated model catalog. Select papers before the first Codex turn, or keep the list empty for general chat. Existing conversations retain their connection. See the [integration guide and verification record](docs/codex-integration.md).
+**v1.5.1** adds bidirectional Codex integration while retaining the original model connection, Alina or custom assistant identity, preferences and history. Choose Original model interface or Codex in Conversation connection; new chats remember the selected connection and model. Switching the connection of a chat with messages creates a new chat and preserves the original history. New Codex chats can use the whole library, choosing tools as needed and showing plans, execution steps and source citations. Windows prefers the runtime bundled with the Codex desktop app. Settings offer a fast reasoning mode and per-chat read-only or full access; the web toggle controls native Codex search. See the [integration guide and verification record](docs/codex-integration.md) for migration, external Claude Code setup, permissions and recovery.
 
 **v1.4.7** adds Filipino and German (Deutsch) for the interface, AI answers, and translation targets. Language changes preserve reading position and drafts; saved translations keep their original target when restored or retried.
 
@@ -72,7 +72,7 @@ Browse **All papers, Recent, Unread, or folders** from the sidebar. Search by fi
 
 1. Download **prt-setup.exe** from [Releases](https://github.com/975952/prt/releases/latest) and install it for your Windows account. Administrator privileges are not required.
 2. Open **prt** from the Start menu or desktop shortcut and import PDF or PowerPoint files, or drag in an entire folder. Reading, search, and notes work without an AI service.
-3. For Codex in the local main-branch build, choose Codex for a new empty chat in **Settings → Conversation connection**, check the local runtime and account or existing provider, then choose a model and paper access. No second prt API key is required. Configure **Model connection** only for standalone translation, legacy classification or direct-model conversations.
+3. For Codex, open **Settings → Conversation connection**, select Codex, check the local runtime and account or existing provider, then choose a model and save. New Codex chats can use the whole library by default. No second prt API key is required. Configure **Model connection** for standalone translation, legacy classification or direct-model conversations.
 4. The interface starts in **English**. Use **Settings → Language / 语言** to choose English, Simplified Chinese, Filipino or Deutsch (German). The answer language and translation target can be set separately.
 
 Windows 10/11 x64 and [WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/) are required. The reader and built-in MCP bridge do not require Node.js; Codex chat requires an available local Codex runtime. Settings reports runtime and connection issues. For portable use, place **prt.exe** in a writable folder. Provider charges may apply.
@@ -87,7 +87,7 @@ Updated appearance defaults include 17px reading text, 140% home zoom, 16% page 
 
 Conversations are managed per paper by default, with history ordered by time. Choose folder sharing in Settings to continue a discussion across papers in the same folder; ungrouped files then share a common root-folder conversation space.
 
-Use **Settings → Memory** to manage names, preferences and learning records from original direct-model chats. These records are preserved and are not automatically copied into Codex conversations. Codex follow-ups use their own persistent thread. `Ctrl+Shift+M` opens the memory page.
+Use **Settings → Memory** to manage names, preferences, learning records and conversation memory. Codex can read relevant records through the authorized memory tool, while follow-ups use its own persistent thread. `Ctrl+Shift+M` opens the memory page.
 
 This release also includes recent reading fixes: clearer input highlights and shadows, a 92%–100% background brightness range, up to three translations generating at once in submission order, correct selection boundaries in narrow-column papers, and readable pastel diagram backgrounds in dark mode. **Search paper in browser** opens the default browser with a Bing query from citation cards and reference lists.
 

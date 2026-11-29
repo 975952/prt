@@ -22,6 +22,7 @@ test/profile-*/
 # 编辑器 / 系统
 .vscode/
 .idea/
+.sessions/
 *.log
 Thumbs.db
 .DS_Store
