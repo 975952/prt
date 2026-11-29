@@ -41,7 +41,24 @@ function settingsRoot(override) {
 
 function pipePath(root, libraryId, instanceId) {
   if (process.platform === 'win32') return '\\\\.\\pipe\\prt-mcp-v1-' + libraryId + '-' + instanceId;
-  return path.join(root, libraryId, `${instanceId}.sock`);
+  // Unix sockets have a small byte limit, independent of normal filesystem paths.
+  // A fixed, private per-user directory also works when client TMPDIR differs.
+  const name = crypto.createHash('sha256').update(JSON.stringify([root, libraryId, instanceId])).digest('hex');
+  return path.join('/tmp', `prt-mcp-${process.getuid()}`, `${name}.sock`);
+}
+
+async function checkSocketDirectory(address, create = false) {
+  if (process.platform === 'win32') return;
+  const folder = path.dirname(address);
+  if (create) await fs.mkdir(folder, { mode: 0o700 }).catch(error => {
+    if (error.code !== 'EEXIST') throw error;
+  });
+  let entry;
+  try { entry = await fs.lstat(folder); }
+  catch (error) { throw new TransportError(error.code === 'ENOENT' ? 'app_not_running' : 'settings_permissions'); }
+  if (!entry.isDirectory() || entry.isSymbolicLink() || entry.uid !== process.getuid() || (entry.mode & 0o077) !== 0) {
+    throw new TransportError('settings_permissions');
+  }
 }
 
 async function readRecord(file) {
@@ -174,6 +191,7 @@ async function startConnectionService({ libraryId, dispatch, command, argsPrefix
   await secureSettings(folder, credentials);
   const instanceId = crypto.randomBytes(16).toString('hex');
   const address = pipePath(root, libraryId, instanceId);
+  await checkSocketDirectory(address, true);
   const metadata = path.join(folder, 'instance.json');
   const active = new Map();
   const exposed = new Set(supportedTools || TOOL_CAPABILITIES.keys());
@@ -331,8 +349,11 @@ async function callConnection({ libraryId, connectionId, root = settingsRoot(), 
   const request = JSON.stringify({ libraryId, connectionId, secret: record.secret, method, params }) + '\n';
   if (Buffer.byteLength(request) > MAX_REQUEST) throw new TransportError('request_too_large');
   if (signal?.aborted) throw new TransportError('request_cancelled');
+  const address = pipePath(root, libraryId, instance.instanceId);
+  // Validate ownership before a client sends its credential to the endpoint.
+  await checkSocketDirectory(address);
   return new Promise((resolve, reject) => {
-    const socket = net.createConnection(pipePath(root, libraryId, instance.instanceId));
+    const socket = net.createConnection(address);
     let connected = false;
     const abort = () => { reject(new TransportError('request_cancelled')); socket.destroy(); };
     signal?.addEventListener('abort', abort, { once: true });

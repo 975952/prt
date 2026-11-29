@@ -16,7 +16,10 @@ const { OperationBroker } = brokerModule;
 const libraryId = 'lib_' + '1'.repeat(32);
 const paperId = 'paper_' + '2'.repeat(32);
 const secondPaper = 'paper_' + '3'.repeat(32);
-const base = await mkdtemp(join(tmpdir(), 'prt-ipc-'));
+const scratch = await mkdtemp(join(tmpdir(), 'prt-ipc-'));
+// Exercise settings paths longer than the Unix socket limit, including UTF-8 bytes.
+const base = process.platform === 'win32' ? scratch : join(scratch, '资料'.repeat(30));
+await mkdir(base, { recursive: true });
 const exe = process.argv[2] === '--exe' && process.argv[3] ? resolve(process.argv[3]) : null;
 const stateDir = join(base, 'jobs');
 const documentRevision = 'rev_1';
@@ -193,5 +196,5 @@ try {
 } finally {
   if (child && child.exitCode === null) { const closed = once(child, 'exit'); child.stdin.end(); await closed; }
   if (service) await service.close();
-  await rm(base, { recursive: true, force: true });
+  await rm(scratch, { recursive: true, force: true });
 }
