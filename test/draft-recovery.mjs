@@ -138,7 +138,8 @@ try {
     }, windowId);
     await target.bringToFront();
     await target.goto(`${base}/?open=draft-a.pdf&topbar=static${windowId ? `&readerWindow=${windowId}` : ''}`, { waitUntil: 'domcontentloaded' });
-    await target.waitForFunction(() => window.__viewer?.pdf && window.__ctx && window.__state.viewerDocId === window.__state.doc?.docId);
+    await target.waitForFunction(() => window.__viewer?.pdf && window.__ctx && window.__state.viewerDocId === window.__state.doc?.docId
+      && !document.documentElement.hasAttribute('data-startup'));
     if (setup) await target.evaluate(async () => {
       const sessions = await import('/js/sessions.js'); await sessions.sessionsOpenLatestForOutput();
       document.body.classList.remove('no-right');
@@ -203,7 +204,8 @@ try {
   const reload = async (target) => {
     await target.bringToFront();
     await target.reload({ waitUntil: 'domcontentloaded' });
-    await target.waitForFunction(() => window.__viewer?.pdf && window.__ctx && window.__state.viewerDocId === window.__state.doc?.docId);
+    await target.waitForFunction(() => window.__viewer?.pdf && window.__ctx && window.__state.viewerDocId === window.__state.doc?.docId
+      && !document.documentElement.hasAttribute('data-startup'));
   };
   const addImage = (target, label, large = false) => target.evaluate(({ label, large }) => {
     const canvas = document.createElement('canvas'); canvas.width = large ? 640 : 64; canvas.height = large ? 480 : 48;

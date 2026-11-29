@@ -121,7 +121,9 @@ try {
   // App-tool relay: a fake reader window answers the relayed call over the production routes.
   if (!tools.tools.some(item => item.name === 'prt_list_folders')) console.log('SKIP app-tool relay: executable predates app tools; rebuild prt.exe');
   else {
-    const windowView = { windowId: 'wire_window', viewRevision: 1 };
+    const windowView = { windowId: 'wire_window', viewRevision: 1, focused: true };
+    // The exe's own reader window also polls; a focused, freshly polled fake window wins routing.
+    await request('/api/integration/window/poll', windowView);
     const folders = mcpRequest('tools/call', { name: 'prt_list_folders', arguments: {} });
     const appCall = await waitFor('relayed appCall', async () => (await request('/api/integration/window/poll', windowView)).appCall, 15000);
     assert.equal(appCall.tool, 'prt_list_folders');
@@ -131,6 +133,7 @@ try {
     assert.equal((await wrong.json()).error.code, 'command_expired');
     await request('/api/integration/window/app-result', { windowId: 'wire_window', callId: appCall.callId, ok: true, value: { folders: [{ path: 'wire', paperCount: 1 }] } });
     assert.deepEqual((await folders).structuredContent.folders, [{ path: 'wire', paperCount: 1 }]);
+    await request('/api/integration/window/poll', windowView);
     const failing = mcpRequest('tools/call', { name: 'prt_search_in_paper', arguments: { paperId: paper.paperId, query: 'x' } });
     const second = await waitFor('second appCall', async () => (await request('/api/integration/window/poll', windowView)).appCall, 15000);
     await request('/api/integration/window/app-result', { windowId: 'wire_window', callId: second.callId, ok: false, error: { code: 'no_text', message: 'Scanned' } });

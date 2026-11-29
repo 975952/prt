@@ -3930,11 +3930,13 @@ async function refreshPaperList() {
         }
       }
       state.papers = nextPapers;
+      const tabsBefore = JSON.stringify(tabsStore.tabs);
       for (const tab of tabsStore.tabs) {
         const next = nextPapers.find(paper => tab.paperId ? paper.paperId === tab.paperId : paper.docId === tab.docId);
         if (next && next.docId === tab.docId) Object.assign(tab, tabFor(next));
       }
-      if (tabsStore.booted) { tabsSyncBar(); tabsPersist(); }
+      // Re-rendering replaces every tab node; skip it when nothing changed so an in-flight click still lands.
+      if (tabsStore.booted && JSON.stringify(tabsStore.tabs) !== tabsBefore) { tabsSyncBar(); tabsPersist(); }
       migrateIntegrationIdentities(nextPapers);
       state.folders = j.folders || [];
     } else { state.papers = []; state.folders = []; }
@@ -5785,10 +5787,8 @@ async function bootTabWorkspace() {
   // ① 先恢复上次的工作区（文件还在的标签才恢复；打开顺序不变）
   const restorable = ws.tabs.filter((t) => byId.has(t.docId));
   if (restorable.length) {
-    tabsStore.tabs = restorable.map((t) => {
-      const paper = byId.get(t.docId);
-      return { docId: t.docId, name: paper.name, url: paper.url, path: paper.path || paper.name };
-    }).slice(0, TABS_MAX);
+    // tabFor keeps the integration identity, so the first paper-list refresh does not rebuild the strip.
+    tabsStore.tabs = restorable.map((t) => tabFor(byId.get(t.docId))).slice(0, TABS_MAX);
     tabsStore.active = '';
     tabsSyncBar();
   }
