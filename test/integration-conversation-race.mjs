@@ -7,7 +7,8 @@ import { setTimeout as delay } from 'node:timers/promises';
 import appModule from '../integration/app-service.js';
 import connection from '../integration/connection-service.js';
 
-const temp = await fs.mkdtemp(path.join(os.tmpdir(), 'prt-conversation-race-'));
+// Leave room for the library and instance IDs within Unix socket path limits.
+const temp = await fs.mkdtemp(path.join(os.tmpdir(), 'prt-cr-'));
 const [dataDir, papersDir, settingsDir] = ['data', 'papers', 'settings'].map(name => path.join(temp, name));
 const publicDir = path.join(import.meta.dirname, '../public');
 const fixture = path.join(import.meta.dirname, 'codex-runtime.mjs');
