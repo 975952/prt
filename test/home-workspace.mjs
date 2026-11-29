@@ -46,7 +46,7 @@ try {
       errors.push(error ? await error.evaluate(e => e?.stack || String(e)).catch(() => msg.text()) : msg.text());
     }
   });
-  await page.goto(base, { waitUntil: 'networkidle0' });
+  await page.goto(base, { waitUntil: 'domcontentloaded' }); await page.waitForFunction(() => window.__ctx && !document.documentElement.hasAttribute('data-startup'), { timeout: 30000 });
   const visible = selector => page.$eval(selector, n => !!n.getClientRects().length);
   const count = () => page.$$eval('#homeList .home-item', nodes => nodes.length);
   const ids = () => page.$$eval('#homeList .home-item', nodes => nodes.map(n => n.dataset.id));
@@ -85,7 +85,7 @@ try {
     docs: { [last.docId]: { name: last.name, page: 5, ts: Date.now() - 3600000 }, [older.docId]: { name: older.name, page: 2, ts: Date.now() - 7200000 } },
     lastDoc: last.docId, lastName: last.name, lastUrl: last.url,
   }) });
-  await page.reload({ waitUntil: 'networkidle0' });
+  await page.reload({ waitUntil: 'domcontentloaded' }); await page.waitForFunction(() => window.__ctx && !document.documentElement.hasAttribute('data-startup'), { timeout: 30000 });
   check('all papers and folders appear', await count() === papers.length && await page.$$eval('#homeFolders [data-home-folder]', n => n.length) === 5);
   const readCount = papers.filter(p => [last.docId, older.docId].includes(p.docId)).length;
   check('sidebar counts match visible entries, including same-name copies', await page.$eval('#homeReadCount', n => n.textContent) === String(readCount) && await page.$eval('#homeUnreadCount', n => n.textContent) === String(papers.length - readCount));
@@ -114,7 +114,7 @@ try {
     const names = nodes.map(n => n.textContent), sorted = [...names].sort(new Intl.Collator('zh-CN', { numeric: true, sensitivity: 'base' }).compare);
     return names.every((name, i) => name === sorted[i]);
   }));
-  await page.reload({ waitUntil: 'networkidle0' });
+  await page.reload({ waitUntil: 'domcontentloaded' }); await page.waitForFunction(() => window.__ctx && !document.documentElement.hasAttribute('data-startup'), { timeout: 30000 });
   check('shelf sort preference is restored on launch', await page.$eval('#homeSort', n => n.value === 'title'));
   await page.select('#homeSort', 'recent');
   await page.setViewport({ width: 1440, height: 960 });
@@ -153,7 +153,7 @@ try {
   await zoomKey('+'); await zoomKey('+');
   check('Ctrl+plus zooms home with focused search', await page.$eval('#homeHeading', (n, before) => n.getBoundingClientRect().height > before, headingBefore));
   check('home zoom leaves reader font unchanged', await page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue('--ai-fs')) === fontBefore);
-  await page.reload({ waitUntil: 'networkidle0' });
+  await page.reload({ waitUntil: 'domcontentloaded' }); await page.waitForFunction(() => window.__ctx && !document.documentElement.hasAttribute('data-startup'), { timeout: 30000 });
   check('home zoom persists', await page.evaluate(() => JSON.parse(localStorage.getItem('reader.ui')).style.homeZoom) === Math.min(160, initialZoom + 20));
   await zoomKey('-');
   check('Ctrl+minus reduces home zoom', await page.evaluate(() => JSON.parse(localStorage.getItem('reader.ui')).style.homeZoom) === Math.min(160, initialZoom + 20) - 10);
@@ -274,7 +274,7 @@ try {
   check('missing history id is rejected', await page.evaluate(() => fetch('/api/state', { method: 'DELETE' }).then(r => r.status)) === 400);
   check('removing absent history is harmless', await page.evaluate(() => fetch('/api/state?doc=absent-fixture', { method: 'DELETE' }).then(r => r.json()).then(r => r.ok && r.removed === false)));
   await page.evaluate(() => localStorage.setItem('reader.locale', 'en'));
-  await page.reload({ waitUntil: 'networkidle0' });
+  await page.reload({ waitUntil: 'domcontentloaded' }); await page.waitForFunction(() => window.__ctx && !document.documentElement.hasAttribute('data-startup'), { timeout: 30000 });
   check('English homepage is localized', await page.$eval('#homeHeading', n => n.textContent) === 'All papers');
   check('deleted paper stays absent after reload', await page.$(`#homeList [data-path="${last.path}"]`) === null);
   const untranslated = await page.evaluate(() => {
@@ -290,7 +290,7 @@ try {
   await page.screenshot({ path: path.join(scratch, 'home-english.png') });
   writeTitlePdf(path.join(papersDir, '1706.03762.pdf'));
   writeTitlePdf(path.join(papersDir, '2101.11986.pdf'), { title: 'A Prominent First Page Title', metadata: 'Untitled' });
-  await page.reload({ waitUntil: 'networkidle0' });
+  await page.reload({ waitUntil: 'domcontentloaded' }); await page.waitForFunction(() => window.__ctx && !document.documentElement.hasAttribute('data-startup'), { timeout: 30000 });
   await page.waitForFunction(() => document.querySelector('#homeList').textContent.includes('1706.03762 · Attention Is All You Need')
     && document.querySelector('#homeList').textContent.includes('2101.11986 · A Prominent First Page Title'));
   check('numeric PDFs show metadata and first-page titles', true);

@@ -50,3 +50,17 @@ if (API_TOKEN) {
 
 export { ROOT, SANDBOX, API_TOKEN };
 
+
+/**
+ * The reader hosts its PDF integration worker in a hidden iframe on a separate
+ * loopback origin by design (integration/app-service.js workerServer,
+ * desktop/src/integration.rs). Tests that reject every non-base origin must
+ * still let that worker page, its static modules and its broker calls through.
+ */
+export function isIntegrationWorkerRequest(input) {
+  let url;
+  try { url = input instanceof URL ? input : new URL(String(input)); } catch { return false; }
+  if (url.protocol !== 'http:' || url.hostname !== '127.0.0.1' || !url.port) return false;
+  return url.pathname === '/integration-worker.html' || url.pathname.startsWith('/api/integration/worker/')
+    || /^\/(?:js|vendor)\/[\w./-]+$/.test(url.pathname);
+}

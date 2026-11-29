@@ -6,7 +6,7 @@ import path from 'node:path';
 import http from 'node:http';
 import { spawn } from 'node:child_process';
 import puppeteer from 'puppeteer-core';
-import { ROOT, SANDBOX, assertIsolatedDataDir } from './_env.mjs';
+import { ROOT, SANDBOX, assertIsolatedDataDir, isIntegrationWorkerRequest } from './_env.mjs';
 import { stageExe, spawnReader, stopChild } from './_exe.mjs';
 
 const desktop = process.argv.includes('--desktop');
@@ -105,6 +105,7 @@ async function newPage(names) {
         { title: 'T2T - electronic commerce model', url: 'https://baike.baidu.com/item/t2t/18400327', source: 'Bing' },
         { title: 'T2T Genome Hub', url: 'https://example.edu/genome/', source: 'Bing' },
       ] }) });
+    if (isIntegrationWorkerRequest(url)) return request.continue();
     if (['http:', 'https:'].includes(url.protocol) && url.origin !== base) {
       errors.push(`Unexpected external request: ${url.origin}${url.pathname}`); return request.abort();
     }
@@ -116,7 +117,7 @@ async function newPage(names) {
     localStorage.setItem('reader.session.aiTitle', '0'); localStorage.setItem('reader.agentRead', '1');
   });
   await page.goto(`${base}/?topbar=static`, { waitUntil: 'domcontentloaded' });
-  await page.waitForFunction(n => !!window.__ctx && window.__state.papers.length === n, {}, names.length);
+  await page.waitForFunction(n => !!window.__ctx && !document.documentElement.hasAttribute('data-startup') && window.__state.papers.length === n, {}, names.length);
   await page.click('#homeAgent'); await page.waitForSelector('body.agent-landing', { visible: true });
   await settled(); await page.evaluate(() => window.__ctx.setScopeRange('web'));
 }
@@ -200,8 +201,9 @@ try {
       delete old.entries.find(row => row.id === corrected.id).retry.previousDiscovery;
       await json(`/api/session?${new URLSearchParams({ doc: 'default', sid })}`, old);
     }
-    await page.reload({ waitUntil: 'domcontentloaded' }); await page.waitForFunction(() => !!window.__ctx);
-    await page.waitForSelector('#agentBtn', { visible: true }); await page.locator('#agentBtn').click();
+    await page.reload({ waitUntil: 'domcontentloaded' }); await page.waitForFunction(() => !!window.__ctx && !document.documentElement.hasAttribute('data-startup'), { timeout: 30000 });
+    // Startup opens the Library by default since d5d9ba7, where Alina's entry is #homeAgent.
+    await page.waitForSelector('#homeAgent', { visible: true }); await page.locator('#homeAgent').click();
     await page.waitForSelector('body.agent-landing', { visible: true }); await settled();
     await page.click('#agentHistory');
     const sessionSelector = `#sessHistory .sess-hrow[data-sid=${JSON.stringify(sid)}] .sess-hgo`;

@@ -36,21 +36,32 @@ try {
   await page.setViewport({ width: 1400, height: 900 });
   const errors = [];
   page.on('pageerror', e => errors.push(e.message));
-  await page.goto(base, { waitUntil: 'networkidle0' });
+  // The reader window polls the integration broker continuously, so the network never idles.
+  await page.goto(base, { waitUntil: 'domcontentloaded' });
+  await page.waitForFunction(() => window.__ctx && !document.documentElement.hasAttribute('data-startup'), { timeout: 30000 });
+  // Startup opens the Library by default (d5d9ba7); the left rails belong to the reader view.
+  await page.evaluate(marker => window.__ctx.openDoc(window.__state.papers.find(paper => paper.name === marker)), marker);
+  await page.waitForSelector('[data-rail="files"]', { visible: true, timeout: 20000 });
   assert.equal(await (await fetch(base + '/js/app.js')).text(), fs.readFileSync(path.join(root, 'public/js/app.js'), 'utf8'), 'embedded source matches');
+  const leftOpen = () => document.body.classList.contains('no-left') === false
+    && document.querySelector('#leftSide').getBoundingClientRect().width > 0;
+  const panelShown = id => !document.querySelector(`[data-panel="${id}"]`).classList.contains('hidden');
   for (const [rail, id] of [['files', 'files'], ['outline', 'outline'], ['notes', 'notes']]) {
+    // Rails switch the left panel; the topbar toggle is the single close/reopen control
+    // (per-panel hide buttons were removed in e7c3d8c).
+    if (!await page.evaluate(id => !document.body.classList.contains('no-left')
+      && !document.querySelector(`[data-panel="${id}"]`).classList.contains('hidden'), id)) await page.click(`[data-rail="${rail}"]`);
+    await page.waitForFunction(`(${leftOpen})() && (${panelShown})(${JSON.stringify(id)})`);
+    await page.click('#topbarLeftToggle');
+    await page.waitForFunction(() => document.body.classList.contains('no-left'));
+    await page.click('#topbarLeftToggle');
+    await page.waitForFunction(`(${leftOpen})() && (${panelShown})(${JSON.stringify(id)})`);
+    // Clicking the active rail again collapses the side; the topbar brings the same panel back.
     await page.click(`[data-rail="${rail}"]`);
-    await page.click(`[data-panel="${id}"] .panel-hide`);
+    await page.waitForFunction(() => document.body.classList.contains('no-left'));
     await page.click('#topbarLeftToggle');
-    await page.waitForFunction(id => {
-      const side = document.querySelector('#leftSide');
-      const panel = document.querySelector(`[data-panel="${id}"]`);
-      return side.getBoundingClientRect().width > 0 && !panel.classList.contains('hidden') && !document.body.classList.contains('no-left');
-    }, {}, id);
-    await page.click('#topbarLeftToggle');
-    await page.click('#topbarLeftToggle');
-    assert.equal(await page.$eval('#leftSide', el => el.getBoundingClientRect().width > 0), true);
-    console.log(`PASS ${id}: close -> topbar reopen -> collapse -> reopen`);
+    await page.waitForFunction(`(${leftOpen})() && (${panelShown})(${JSON.stringify(id)})`);
+    console.log(`PASS ${id}: rail open -> topbar close -> reopen -> rail collapse -> topbar reopen`);
   }
   assert.deepEqual(errors, []);
   console.log('PASS embedded source and zero page errors');

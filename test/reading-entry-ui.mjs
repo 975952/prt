@@ -189,7 +189,7 @@ try {
   await page.locator('#homeReadingEntry').click();
   await page.waitForFunction(() => document.body.classList.contains('reading'));
   assert.deepEqual(await page.evaluate(() => ({ scale: window.__viewer.scale, docId: window.__state.doc.docId })), before);
-  await page.reload({ waitUntil: 'networkidle0' });
+  await page.reload({ waitUntil: 'domcontentloaded' }); await page.waitForFunction(() => window.__ctx && !document.documentElement.hasAttribute('data-startup'), { timeout: 30000 });
   await page.waitForFunction(() => window.__ctx);
   await page.evaluate(() => window.__ctx.openAgentWorkspace({ landing: true }));
   await pause(400);

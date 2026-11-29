@@ -8,7 +8,7 @@ import path from 'node:path';
 import http from 'node:http';
 import { spawn } from 'node:child_process';
 import puppeteer from 'puppeteer-core';
-import { ROOT, SANDBOX, assertIsolatedDataDir } from './_env.mjs';
+import { ROOT, SANDBOX, assertIsolatedDataDir, isIntegrationWorkerRequest } from './_env.mjs';
 import { stageExe, spawnReader, stopChild } from './_exe.mjs';
 import { writeTitlePdf } from './fixtures/make-title-pdf.mjs';
 
@@ -167,6 +167,7 @@ try {
       };
       return request.respond({ status: 200, contentType: 'application/json', body: JSON.stringify({ results: [result] }) });
     }
+    if (isIntegrationWorkerRequest(url)) return request.continue();
     if (['http:', 'https:'].includes(url.protocol) && url.origin !== base) {
       errors.push(`Unexpected external browser request: ${url.origin}${url.pathname}`);
       return request.abort();
@@ -283,7 +284,8 @@ try {
   const newBody = newSelection.requests[0];
   check('fresh selection after changing PDF binds to the second document', (await focus())?.document?.docId === secondPaper.docId
     && textOf(newBody.messages[0].content).includes(`【本次目标文件】${secondPaper.path}`)
-    && lastUser(newBody).includes(`【论文】${secondPaper.path}`));
+    // Since 8a1194e the paper label is "【论文】<title>（文件：<path>）" when the title differs from the path.
+    && lastUser(newBody).startsWith('【论文】') && lastUser(newBody).split('\n')[0].includes(secondPaper.path));
   check('fresh selection text remains in the model prompt without automatic web search', lastUser(newBody).includes(selectedText)
     && newSelection.searches.length === 0);
   check('new attachment preserves the previous DeiT discussion in history', newBody.messages.some(row => row.role === 'user' && textOf(row.content).includes(firstQuestion))

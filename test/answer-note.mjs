@@ -78,6 +78,8 @@ try {
   const pageErrors = [];
   page.on('pageerror', (e) => pageErrors.push(String(e)));
   page.on('console', (m) => { if (m.type() === 'error') pageErrors.push(m.text()); });
+  // The UI follows the browser language when unset; these assertions check the Chinese copy.
+  await page.evaluateOnNewDocument(() => { if (!localStorage.getItem('reader.locale')) localStorage.setItem('reader.locale', 'zh-CN'); });
 
   const load = async () => {
     await page.goto(`${BASE}/?open=${encodeURIComponent('note-fixture.pdf')}&topbar=static`, { waitUntil: 'domcontentloaded' });

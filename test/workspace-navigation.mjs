@@ -5,7 +5,7 @@ import path from 'node:path';
 import http from 'node:http';
 import { spawn } from 'node:child_process';
 import puppeteer from 'puppeteer-core';
-import { ROOT, SANDBOX, assertIsolatedDataDir } from './_env.mjs';
+import { ROOT, SANDBOX, assertIsolatedDataDir, isIntegrationWorkerRequest } from './_env.mjs';
 import { stageExe, spawnReader, stopChild } from './_exe.mjs';
 
 const desktop = process.argv.includes('--desktop');
@@ -41,6 +41,7 @@ try {
   await page.setRequestInterception(true);
   page.on('request', request => {
     const url = new URL(request.url());
+    if (isIntegrationWorkerRequest(url)) return request.continue();
     if ((/^https?:$/.test(url.protocol) && url.origin !== base)
       || ['/api/chat', '/api/web-search', '/api/ref-search', '/api/import-pdf'].includes(url.pathname)) {
       errors.push(`Unexpected external/model request: ${url.origin}${url.pathname}`); return request.abort();
@@ -54,7 +55,7 @@ try {
     localStorage.setItem('reader.session.onEnter', 'latest');
     localStorage.setItem('reader.session.aiTitle', '0');
   });
-  await page.goto(base, { waitUntil: 'networkidle0' });
+  await page.goto(base, { waitUntil: 'domcontentloaded' }); await page.waitForFunction(() => window.__ctx && !document.documentElement.hasAttribute('data-startup'), { timeout: 30000 });
   await page.waitForFunction(() => !!window.__ctx);
   const settled = async () => {
     await page.waitForFunction(() => document.querySelector('#rightSide').getAttribute('aria-busy') !== 'true'
@@ -327,7 +328,7 @@ try {
   });
   const persisted = await fetch(`${base}/api/state`).then(response => response.json());
   await page.evaluate(() => localStorage.removeItem('reader.workspace.v1'));
-  await page.reload({ waitUntil: 'networkidle0' });
+  await page.reload({ waitUntil: 'domcontentloaded' }); await page.waitForFunction(() => window.__ctx && !document.documentElement.hasAttribute('data-startup'), { timeout: 30000 });
   await page.waitForFunction(() => !!window.__ctx && !window.__viewer.pdf);
   await openAlina(); await returnReader('#agentBtn');
   const restored = await position('restored-from-persisted-history');

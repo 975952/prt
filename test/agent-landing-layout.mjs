@@ -62,7 +62,7 @@ try {
   await page.emulateMediaFeatures([{ name: 'prefers-reduced-motion', value: 'no-preference' }]);
   page.on('pageerror', error => errors.push(String(error)));
   await page.evaluateOnNewDocument(() => { localStorage.setItem('reader.locale', 'zh-CN'); localStorage.setItem('reader.session.scopeMode', 'paper'); });
-  await page.goto(`${base}/?topbar=static`, { waitUntil: 'networkidle0' });
+  await page.goto(`${base}/?topbar=static`, { waitUntil: 'domcontentloaded' }); await page.waitForFunction(() => window.__ctx && !document.documentElement.hasAttribute('data-startup'), { timeout: 30000 });
   await page.waitForFunction(() => !!window.__ctx);
   for (const theme of ['light', 'glass', 'dark']) {
     await page.select('#uiTheme', theme);
@@ -71,7 +71,8 @@ try {
         const css = getComputedStyle(node);
         return [css.borderRadius, css.borderWidth, css.boxShadow];
       }));
-    assert.deepEqual(panels, [['0px', '0px', 'none'], ['22px 0px 0px', '0px', 'none']], theme + ' Library panels');
+    // d3dfc97 redesign: flat panels; the sidebar keeps only its inline-end divider line.
+    assert.deepEqual(panels.map(([radius, , shadow]) => [radius, shadow]), [['0px', 'none'], ['0px', 'none']], theme + ' Library panels');
   }
   await page.click('#homeAgent');
   await page.waitForFunction(() => document.body.classList.contains('agent-landing') && document.querySelector('#rightSide').getAttribute('aria-busy') !== 'true');
@@ -85,7 +86,8 @@ try {
     await wait(220);
     const radii = await page.$$eval('#agentNav, #rightSide', panels =>
       panels.map(panel => getComputedStyle(panel).borderTopLeftRadius));
-    assert.deepEqual(radii, ['18px', '22px'], theme + ' Alina panels');
+    // d3dfc97: the full assistant shares Library's flat navigation/content surfaces.
+    assert.deepEqual(radii, ['0px', '0px'], theme + ' Alina panels');
     for (const [width, scale] of [[1920, 1], [1400, 1], [900, 1], [320, 1], [1920, 1.6], [320, 1.6]]) {
       await page.setViewport({ width, height: 940 });
       await page.evaluate(scale => {

@@ -75,7 +75,7 @@ try {
   const page = await browser.newPage();
   const errors = []; page.on('pageerror', error => errors.push(String(error)));
   await page.evaluateOnNewDocument(() => localStorage.setItem('reader.locale', 'zh-CN'));
-  await page.goto(base, { waitUntil: 'networkidle0' });
+  await page.goto(base, { waitUntil: 'domcontentloaded' }); await page.waitForFunction(() => window.__ctx && !document.documentElement.hasAttribute('data-startup'), { timeout: 30000 });
   assert.match(await page.$eval('#fileInput', el => el.accept), /\.pptx/);
   await (await page.$('#fileInput')).uploadFile(path.join(scratch, 'fixture.pptx'));
   await page.waitForSelector('#importPanel:not([hidden])');

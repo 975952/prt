@@ -22,6 +22,9 @@ for (const name of names) {
 }
 writeTitlePdf(path.join(papers, names[0]));
 const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
+// SHOWCASE_OUT redirects captures (for verification runs) instead of replacing docs/assets.
+const outDir = process.env.SHOWCASE_OUT ? path.resolve(process.env.SHOWCASE_OUT) : path.join(ROOT, 'docs/assets');
+fs.mkdirSync(outDir, { recursive: true });
 let reader, browser;
 try {
   const probe = http.createServer(); await new Promise(resolve => probe.listen(0, '127.0.0.1', resolve));
@@ -43,16 +46,16 @@ try {
     headless: true, args: ['--no-sandbox'], defaultViewport: { width: 1440, height: 960, deviceScaleFactor: 1.5 } });
   const page = await browser.newPage(), errors = [];
   page.on('pageerror', e => errors.push(String(e)));
-  await page.goto(base, { waitUntil: 'networkidle0' }); await page.evaluate(() => document.fonts.ready);
+  await page.goto(base, { waitUntil: 'domcontentloaded' }); await page.waitForFunction(() => window.__ctx && !document.documentElement.hasAttribute('data-startup'), { timeout: 30000 }); await page.evaluate(() => document.fonts.ready);
   assert.equal(await page.$$eval('#homeList .home-item', nodes => nodes.length), 6);
-  await page.waitForFunction(() => document.querySelector('.hc-name')?.textContent.includes('1706.03762 · Attention Is All You Need'));
+  await page.waitForFunction(() => document.querySelector('#homeList .hi-name')?.textContent.includes('1706.03762 · Attention Is All You Need'));
   for (const theme of ['glass', 'dark']) {
     await page.evaluate(theme => { const input = document.querySelector('#uiTheme'); input.value = theme; input.dispatchEvent(new Event('input', { bubbles: true })); }, theme);
-    await wait(350); await page.screenshot({ path: path.join(ROOT, 'docs/assets', `home-${theme}.png`) });
+    await wait(350); await page.screenshot({ path: path.join(outDir, `home-${theme}.png`) });
   }
-  await page.evaluate(() => localStorage.setItem('reader.locale', 'en')); await page.reload({ waitUntil: 'networkidle0' });
+  await page.evaluate(() => localStorage.setItem('reader.locale', 'en')); await page.reload({ waitUntil: 'domcontentloaded' }); await page.waitForFunction(() => window.__ctx && !document.documentElement.hasAttribute('data-startup'), { timeout: 30000 });
   await page.evaluate(() => { const input = document.querySelector('#uiTheme'); input.value = 'glass'; input.dispatchEvent(new Event('input', { bubbles: true })); });
-  await wait(350); await page.screenshot({ path: path.join(ROOT, 'docs/assets/home-english.png') });
+  await wait(350); await page.screenshot({ path: path.join(outDir, 'home-english.png') });
   assert.deepEqual(errors, []);
   console.log(`Captured home-glass.png, home-dark.png, home-english.png using synthetic data: ${scratch}`);
 } finally { await browser?.close(); await stopChild(reader); }

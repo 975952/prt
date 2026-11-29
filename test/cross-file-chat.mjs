@@ -71,7 +71,10 @@ await withChatHarness({ papers: [
     assert(!request.includes('MOBILE_ONLY_PAGE_'), 'visible MobileNet text is not passed as requested page material');
     const reads = await page.evaluate(() => __mockPdfReads.filter(r => r.key.includes('模电')));
     assert(reads.some(r => r.page === 278), 'real PDF.js read of page 278 occurs');
-    assert(reads.every(r => r.page === 278), `no whole-book pre-read: ${JSON.stringify(reads)}`);
+    // Text extraction must touch only page 278. Since the Library/Alina cover thumbnails
+    // (app.js renderPdfPageImage(url, 1)) the shared paper access may also open page 1 for an image.
+    assert(reads.filter(r => r.kind !== 'page').every(r => r.page === 278)
+      && reads.every(r => r.page === 278 || (r.page === 1 && r.kind === 'page')), `no whole-book pre-read: ${JSON.stringify(reads)}`);
     assert.equal(await page.evaluate(() => __state.doc.docId), 'mobile', 'source lookup does not navigate the reader');
     await done('CROSS_PAGE_278');
     await page.screenshot({ path: `${h.scratch}/cross-file-source.png`, fullPage: false });

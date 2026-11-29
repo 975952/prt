@@ -35,19 +35,30 @@ async function pages() {
 }
 async function start() {
   const httpPort = servicePort || (servicePort = await port());
-  const debugPort = await port(); base = `http://127.0.0.1:${httpPort}`;
+  base = `http://127.0.0.1:${httpPort}`;
+  // Since 8e8b022 the exe also runs the integration PDF worker in its own WebView2 profile.
+  // WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS applies to every profile, so a fixed debugging port
+  // is claimed by whichever browser process starts first (usually the worker). Ask for an
+  // ephemeral port and read the reader profile's own DevToolsActivePort instead.
+  const portFile = path.join(dataDir, 'webview2', 'EBWebView', 'DevToolsActivePort');
+  fs.rmSync(portFile, { force: true });
   child = spawnReader(staged.exe, { args: ['--port', String(httpPort)], env: {
     PRT_DATA_DIR: dataDir, PRT_PAPERS_DIR: papersDir, PRT_REQUIRE_TOKEN: '0', PRT_DIAGNOSTICS: '1',
-    WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${debugPort}`,
+    WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: '--remote-debugging-port=0',
   } });
   await until(async () => (await fetch(base + '/api/health')).ok, 'HTTP');
+  const debugPort = await until(() => {
+    const value = fs.readFileSync(portFile, 'utf8').split(/\r?\n/)[0].trim();
+    return /^\d+$/.test(value) ? value : null;
+  }, 'reader DevTools port');
   const ws = await until(async () => (await (await fetch(`http://127.0.0.1:${debugPort}/json/version`)).json()).webSocketDebuggerUrl, 'CDP');
   browser = await puppeteer.connect({ browserWSEndpoint: ws, defaultViewport: null });
   await until(async () => (await pages()).length, 'initial page');
   for (const page of await pages()) await ready(page);
 }
 async function ready(page) {
-  await page.waitForFunction(() => window.__ctx && document.querySelector('#windowsBtn'), { timeout: 30000 });
+  // The toolbar Windows menu was removed in 52c85c2; readiness is the finished startup.
+  await page.waitForFunction(() => window.__ctx && !document.documentElement.hasAttribute('data-startup'), { timeout: 30000 });
   await sleep(450);
 }
 const read = async (p) => p.evaluate(() => ({ id: window.__PRT_WINDOW_ID, doc: window.__state.doc?.docId, name: window.__state.doc?.name,
@@ -68,6 +79,15 @@ async function post(p, url, body) { return p.evaluate(async (u, b) => (await fet
 try {
   await start();
   let a = (await pages())[0];
+  // Since 5b963bc an unset locale defaults to English; this suite asserts the Chinese labels.
+  if (await a.evaluate(() => localStorage.getItem('reader.locale') !== 'zh-CN')) {
+    // 9902210 made per-paper the default session scope; sharing one conversation between
+    // two windows on different papers needs the folder scope this suite was written for.
+    await a.evaluate(() => { localStorage.setItem('reader.locale', 'zh-CN'); localStorage.setItem('reader.session.scopeMode', 'folder');
+      // d5d9ba7 opens Library at startup by default; restart restoration expects the resume page.
+      localStorage.setItem('reader.startupPage', 'resume'); });
+    await a.reload({ waitUntil: 'domcontentloaded' }); await ready(a);
+  }
   await open(a, 'a.pdf');
   await a.evaluate(() => window.__viewer.goToPage(4));
   const sa = await read(a);
@@ -95,6 +115,9 @@ try {
   }, aSid);
   await b.evaluate(async (sid, key) => {
     const { windowStorage } = await import('/js/window-storage.js');
+    // 'reader.session.scopeMode' is window-scoped storage, so each window needs the folder
+    // scope that lets two papers share one conversation (per-paper became the default in 9902210).
+    windowStorage.setItem('reader.session.scopeMode', 'folder');
     const map = JSON.parse(windowStorage.getItem('reader.activeSession') || '{}');
     map[key] = sid;
     windowStorage.setItem('reader.activeSession', JSON.stringify(map));

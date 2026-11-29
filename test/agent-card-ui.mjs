@@ -23,23 +23,20 @@ await withChatHarness({ tag: 'agent-card', papers: [] }, async h => {
   });
   const choice = async index => (await page.$$('#agentCardChoices button'))[index].click();
 
-  await visible('#agentWelcome');
-  assert.equal(await page.evaluate(() => localStorage.getItem('reader.agent.welcome.v1')), null);
-  await page.reload({ waitUntil: 'networkidle0' });
-  await visible('#agentWelcome');
-  await page.evaluate(() => localStorage.setItem('reader.agent.welcome.v1', '1'));
-  await page.reload({ waitUntil: 'networkidle0' });
-  await visible('#agentWelcome');
-  pass('unanswered invitations survive reopening, including the legacy seen-only marker');
-  await page.click('#agentWelcomeSkip');
-  assert.equal(await saved(), null);
-  await page.reload({ waitUntil: 'networkidle0' });
+  // Since 8e8b022 Codex is the single conversation entry: the legacy persona
+  // invitation no longer interrupts first launch; customizing starts in Settings.
+  const reload = async () => {
+    await page.reload({ waitUntil: 'domcontentloaded' });
+    await page.waitForFunction(() => window.__ctx && !document.documentElement.hasAttribute('data-startup'), { timeout: 30000 });
+  };
+  await page.waitForFunction(() => !document.documentElement.hasAttribute('data-startup'), { timeout: 30000 });
   assert.equal(await page.$('#agentWelcome'), null);
-  pass('first-open invitation can be skipped without saving a card or repeating on reload');
+  await reload();
+  assert.equal(await page.$('#agentWelcome'), null);
+  assert.equal(await saved(), null);
+  pass('first launch is not interrupted by a persona invitation and saves no card');
 
-  await page.evaluate(() => localStorage.removeItem('reader.agent.welcome.v1'));
-  await page.reload({ waitUntil: 'networkidle0' });
-  await page.click('#agentWelcomeCustomize');
+  await page.click('#settingsBtn'); await page.click('#settingsNavAgent');
   await visible('#settingsPaneAgent:not(.hidden)');
   assert.equal(await page.$eval('#agentRoleEnabled', node => node.checked), false);
   assert.equal(await page.$eval('#agentNameDisplay', node => node.tagName), 'SPAN');
@@ -164,7 +161,7 @@ await withChatHarness({ tag: 'agent-card', papers: [] }, async h => {
   await page.click('#agentProfileSave'); await idle();
   card.enabled = false; assert.deepEqual(await saved(), card);
   await page.click('#closeSettings');
-  await page.reload({ waitUntil: 'networkidle0' });
+  await reload();
   await page.click('#settingsBtn'); await page.click('#settingsNavAgent');
   await visible('#agentExistingCard');
   assert.equal(await page.$eval('#agentRoleEnabled', node => node.checked), false);
@@ -190,7 +187,7 @@ await withChatHarness({ tag: 'agent-card', papers: [] }, async h => {
     delete profile.customized; localStorage.setItem('reader.agent.profile.v1', JSON.stringify(profile));
     localStorage.setItem('reader.agent.welcome.v1', '1');
   });
-  await page.reload({ waitUntil: 'networkidle0' });
+  await reload();
   assert.equal(await page.$('#agentWelcome'), null);
   await page.click('#settingsBtn'); await page.click('#settingsNavAgent'); await visible('#agentExistingCard');
   pass('existing cards created before this redesign are recognized without a migration write');
@@ -198,7 +195,7 @@ await withChatHarness({ tag: 'agent-card', papers: [] }, async h => {
   await page.click('#closeSettings');
   await page.evaluateOnNewDocument(() => localStorage.setItem('reader.locale', 'zh-CN'));
   await page.setViewport({ width: 1400, height: 960 });
-  await page.reload({ waitUntil: 'networkidle0' });
+  await reload();
   await page.click('#settingsBtn'); await page.click('#settingsNavAgent');
   await page.screenshot({ path: path.join(scratch, 'overview-zh.png') });
   await page.click('#agentDesign');
@@ -211,7 +208,7 @@ await withChatHarness({ tag: 'agent-card', papers: [] }, async h => {
 
   await page.click('#closeSettings');
   await page.evaluate(() => { localStorage.removeItem('reader.agent.profile.v1'); localStorage.removeItem('reader.agent.name'); });
-  await page.reload({ waitUntil: 'networkidle0' });
+  await reload();
   await page.click('#settingsBtn'); await page.click('#settingsNavAgent');
   await page.click('#agentModeCard'); await page.click('#agentProfileSave'); await idle();
   await visible('#agentCustomize');

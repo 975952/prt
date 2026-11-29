@@ -164,7 +164,7 @@ try {
   await page.evaluateOnNewDocument(() => localStorage.setItem('reader.locale', 'zh-CN'));
   const errors = [];
   page.on('pageerror', error => errors.push(String(error)));
-  await page.goto(`${BASE}/?topbar=static`, { waitUntil: 'networkidle0' });
+  await page.goto(`${BASE}/?topbar=static`, { waitUntil: 'domcontentloaded' }); await page.waitForFunction(() => window.__ctx && !document.documentElement.hasAttribute('data-startup'), { timeout: 30000 });
   assert.deepEqual(await page.evaluate(async () => {
     const settings = window.__settings;
     const { theme, fontSize } = settings.data;
@@ -266,7 +266,7 @@ try {
   cfg = await get();
   assert.equal(cfg.activeProfile, second);
   assert.ok(!cfg.modelProfiles.some(p => p.id === third));
-  await page.reload({ waitUntil: 'networkidle0' });
+  await page.reload({ waitUntil: 'domcontentloaded' }); await page.waitForFunction(() => window.__ctx && !document.documentElement.hasAttribute('data-startup'), { timeout: 30000 });
   await page.click('#settingsBtn');
   await page.waitForSelector('#settingsModal:not(.hidden)');
   await page.click('#settingsNavModel');

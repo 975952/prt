@@ -533,9 +533,13 @@ try {
 
   /* ── 13. PDF 下载晚于首页导航，旧加载不得把首页拉回去 ── */
   let heldPdf = null, holdSlow = true;
+  // Integration-decorated papers load via /api/pdf?paperId=…&documentRevision=…, so match the paper's own URL, not its file name.
+  const slowPdfUrl = new URL(paperByName('slow-paper.pdf').url, BASE);
+  const isSlowPdf = (url) => { const u = new URL(url); return u.pathname === '/api/pdf'
+    && (u.search === slowPdfUrl.search || decodeURIComponent(u.search).includes('slow-paper.pdf')); };
   await page.setRequestInterception(true);
   page.on('request', request => {
-    if (holdSlow && !heldPdf && decodeURIComponent(request.url()).includes('slow-paper.pdf') && request.url().includes('/api/pdf')) { heldPdf = request; return; }
+    if (holdSlow && !heldPdf && isSlowPdf(request.url())) { heldPdf = request; return; }
     void request.continue();
   });
   await page.evaluate(doc => { window.__lateOpen = __ctx.openDoc(doc); }, paperByName('slow-paper.pdf'));

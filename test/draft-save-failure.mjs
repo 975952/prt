@@ -120,7 +120,8 @@ try {
   await page.evaluateOnNewDocument(() => localStorage.setItem('reader.session.onEnter', 'resume'));
   const readyPage = async () => {
     await page.waitForFunction(() => window.__viewer?.pdf && window.__ctx
-      && window.__state.viewerDocId === window.__state.doc?.docId);
+      && window.__state.viewerDocId === window.__state.doc?.docId
+      && !document.documentElement.hasAttribute('data-startup'));
     await page.evaluate(async () => {
       const sessions = await import('/js/sessions.js'); await sessions.sessionsOpenLatestForOutput();
       document.body.classList.remove('no-right');
@@ -130,8 +131,6 @@ try {
   };
   await page.goto(`${base}/?open=draft-failure.pdf&topbar=static`, { waitUntil: 'domcontentloaded' });
   await readyPage();
-  await page.waitForSelector('#agentWelcomeSkip');
-  await page.click('#agentWelcomeSkip');
   const setDraft = async (text) => {
     await page.click('#chatInput');
     await page.evaluate((text) => {

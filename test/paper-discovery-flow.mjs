@@ -7,7 +7,7 @@ import path from 'node:path';
 import http from 'node:http';
 import { spawn } from 'node:child_process';
 import puppeteer from 'puppeteer-core';
-import { ROOT, SANDBOX, assertIsolatedDataDir } from './_env.mjs';
+import { ROOT, SANDBOX, assertIsolatedDataDir, isIntegrationWorkerRequest } from './_env.mjs';
 import { stageExe, spawnReader, stopChild } from './_exe.mjs';
 import { writeTitlePdf } from './fixtures/make-title-pdf.mjs';
 
@@ -144,8 +144,12 @@ async function newPage(names, range = 'web', options = {}) {
             source: 'arXiv', year: 2024, snippet: 'A synthetic preprint with an explicit PDF URL.' },
         ] }) });
     }
-    if (url.origin === base && url.pathname === '/api/pdf' && url.searchParams.get('path') === 'unavailable.pdf')
+    // Since 8e8b022 library PDFs are addressed by paperId/documentRevision rather than file path.
+    const unavailable = listing.papers.find(p => p.name === 'unavailable.pdf');
+    if (url.origin === base && url.pathname === '/api/pdf' && (url.searchParams.get('path') === 'unavailable.pdf'
+      || (unavailable?.paperId && url.searchParams.get('paperId') === unavailable.paperId)))
       return request.respond({ status: 503, contentType: 'application/json', body: '{"error":"Synthetic unavailable PDF"}' });
+    if (isIntegrationWorkerRequest(url)) return request.continue();
     if (['http:', 'https:'].includes(url.protocol) && url.origin !== base) {
       errors.push(`Unexpected external browser access: ${url.origin}${url.pathname}`); return request.abort();
     }
@@ -159,7 +163,7 @@ async function newPage(names, range = 'web', options = {}) {
     }
   });
   await tab.goto(`${base}/?topbar=static`, { waitUntil: 'domcontentloaded' });
-  await tab.waitForFunction(count => !!window.__ctx && window.__state.papers.length === count, {}, names.length);
+  await tab.waitForFunction(count => !!window.__ctx && !document.documentElement.hasAttribute('data-startup') && window.__state.papers.length === count, {}, names.length);
   await tab.click('#homeAgent'); await tab.waitForSelector('body.agent-full #rightSide', { visible: true });
   await settled(); await tab.evaluate(async range => { await window.__ctx.newSession({ silent: true }); window.__ctx.setScopeRange(range); }, range);
   await settled(); return tab;
@@ -216,14 +220,18 @@ try {
   await page.evaluate(() => window.__ctx.saveSessionNow());
   const saved = await json(sessionUrl('default', sourceSid));
   assert.ok(saved.entries.some(entry => entry.discovery?.local.matches[0]?.path === '2307.08691.pdf'));
-  await page.reload({ waitUntil: 'domcontentloaded' }); await page.waitForFunction(() => !!window.__ctx);
+  await page.reload({ waitUntil: 'domcontentloaded' }); await page.waitForFunction(() => !!window.__ctx && !document.documentElement.hasAttribute('data-startup'), { timeout: 30000 });
   await openAgentEntrance();
   await restoreFromLanding(sourceSid);
   await page.waitForSelector('.paper-discovery-card[data-paper-path="2307.08691.pdf"]', { visible: true });
   pass('structured discovery cards survive real session save and page reload');
   const target = listing.papers.find(p => p.name === 'chemistry.pdf');
-  await page.click('#sessBtn'); await page.waitForSelector('#sessQuickMore', { visible: true }); await page.click('#sessQuickMore');
-  await page.waitForSelector('#sessQuickMove', { visible: true }); await page.click('#sessQuickMove');
+  // d4c743a retired the #sessBtn quick-switch popover; scope conversion is reached from the
+  // conversation's history row More menu.
+  await page.click('#agentHistory');
+  const moreSelector = `#sessHistory .sess-hrow[data-sid=${JSON.stringify(sourceSid)}] .sess-hmore`;
+  await page.waitForSelector(moreSelector, { visible: true }); await page.locator(moreSelector).click();
+  await page.waitForSelector('.sess-row-menu .move', { visible: true }); await page.click('.sess-row-menu .move');
   await page.waitForSelector('#sessMovePanel', { visible: true }); await page.waitForFunction(() => !document.querySelector('#sessMoveMode').disabled);
   await page.select('#sessMoveMode', 'paper'); await page.select('#sessMoveTarget', target.docId);
   await page.waitForFunction(() => !document.querySelector('#sessMoveSubmit').disabled); await page.click('#sessMoveSubmit');
@@ -309,7 +317,7 @@ try {
   await page.evaluate(() => window.__ctx.saveSessionNow());
   const stoppedSave = await json(sessionUrl('default', stoppedSid));
   assert.equal(stoppedSave.entries.find(entry => entry.discovery)?.discovery.online.status, 'failed');
-  await page.reload({ waitUntil: 'domcontentloaded' }); await page.waitForFunction(() => !!window.__ctx);
+  await page.reload({ waitUntil: 'domcontentloaded' }); await page.waitForFunction(() => !!window.__ctx && !document.documentElement.hasAttribute('data-startup'), { timeout: 30000 });
   await openAgentEntrance();
   await restoreFromLanding(stoppedSid);
   await page.waitForFunction(() => [...document.querySelectorAll('.paper-discovery-action')].some(button => button.textContent === '重试联网查找'));
@@ -361,7 +369,7 @@ try {
   await page.evaluate(() => window.__ctx.saveSessionNow());
   const multiSaved = await json(sessionUrl('default', multiSid));
   assert.equal(multiSaved.entries.find(entry => entry.discoveries?.length).discoveries.length, 2);
-  await page.reload({ waitUntil: 'domcontentloaded' }); await page.waitForFunction(() => !!window.__ctx);
+  await page.reload({ waitUntil: 'domcontentloaded' }); await page.waitForFunction(() => !!window.__ctx && !document.documentElement.hasAttribute('data-startup'), { timeout: 30000 });
   await openAgentEntrance();
   await restoreFromLanding(multiSid);
   await page.waitForFunction(() => document.querySelectorAll('.paper-discovery').length === 2);
@@ -386,7 +394,7 @@ try {
   assert.equal(imported.online.results.filter(row => row.pdfUrl).length, 0);
   assert.equal(await page.$$eval('.paper-discovery-card button.paper-discovery-action', nodes => nodes.filter(node => node.textContent.includes('导入书架')).length), 0);
   await page.evaluate(() => window.__ctx.saveSessionNow());
-  await page.reload({ waitUntil: 'domcontentloaded' }); await page.waitForFunction(() => !!window.__ctx);
+  await page.reload({ waitUntil: 'domcontentloaded' }); await page.waitForFunction(() => !!window.__ctx && !document.documentElement.hasAttribute('data-startup'), { timeout: 30000 });
   await openAgentEntrance();
   await restoreFromLanding(importSid);
   await page.waitForSelector('button.paper-discovery-local[data-paper-path="imported-widget.pdf"]', { visible: true });

@@ -6,7 +6,7 @@ import path from 'node:path';
 import http from 'node:http';
 import { spawn } from 'node:child_process';
 import puppeteer from 'puppeteer-core';
-import { ROOT, SANDBOX, assertIsolatedDataDir } from './_env.mjs';
+import { ROOT, SANDBOX, assertIsolatedDataDir, isIntegrationWorkerRequest } from './_env.mjs';
 import { stageExe, spawnReader, stopChild } from './_exe.mjs';
 
 const desktop = process.argv.includes('--desktop');
@@ -45,6 +45,7 @@ try {
   await page.setRequestInterception(true);
   page.on('request', request => {
     const url = new URL(request.url());
+    if (isIntegrationWorkerRequest(url)) return request.continue();
     if (/^https?:$/.test(url.protocol) && url.origin !== base) { errors.push(`External browser request ${url.origin}`); return request.abort(); }
     return request.continue();
   });
@@ -54,7 +55,7 @@ try {
     localStorage.setItem('reader.session.onEnter', 'latest');
   });
   await page.setViewport({ width: 1400, height: 940 });
-  await page.goto(`${base}/?topbar=static`, { waitUntil: 'networkidle0' });
+  await page.goto(`${base}/?topbar=static`, { waitUntil: 'domcontentloaded' }); await page.waitForFunction(() => window.__ctx && !document.documentElement.hasAttribute('data-startup'), { timeout: 30000 });
   await page.waitForFunction(() => !!window.__ctx);
   await page.evaluate(() => { window.__paperActionReference = document.getElementById('agentPapersToggle'); });
   await page.click('#homeAgent');
@@ -93,9 +94,11 @@ try {
     return { radius: parseFloat(style.borderRadius), shadow: style.boxShadow, background: style.backgroundImage,
       right: rect.right, bottom: rect.bottom, viewport: { width: innerWidth, height: innerHeight } };
   });
-  assert.ok(panelStyle.radius >= 16 && panelStyle.shadow !== 'none' && panelStyle.background !== 'none'
-    && panelStyle.right < panelStyle.viewport.width && panelStyle.bottom < panelStyle.viewport.height);
-  pass('Alina has a rounded translucent surface with breathing room around the edges');
+  // Since d3dfc97 the full assistant deliberately shares Library's flat content surface
+  // (agent-workspace.css: "shares its navigation and content surfaces with Library").
+  assert.ok(panelStyle.radius === 0 && panelStyle.shadow === 'none' && panelStyle.background === 'none'
+    && panelStyle.right <= panelStyle.viewport.width && panelStyle.bottom <= panelStyle.viewport.height, JSON.stringify(panelStyle));
+  pass('Alina shares the flat Library content surface and stays inside the viewport');
   await page.screenshot({ path: path.join(scratch, 'landing-expanded.png') });
   await page.click('#agentSidebarToggle');
   await page.waitForFunction(width => document.getElementById('rightSide').getBoundingClientRect().width > width + 120, {}, expandedWidth);
@@ -112,7 +115,7 @@ try {
   pass('collapse expands the main workspace and retains labeled icon controls');
   await checkPicker('collapsed sidebar: same paper control remains usable');
   await page.screenshot({ path: path.join(scratch, 'landing-collapsed.png') });
-  await page.reload({ waitUntil: 'networkidle0' });
+  await page.reload({ waitUntil: 'domcontentloaded' }); await page.waitForFunction(() => window.__ctx && !document.documentElement.hasAttribute('data-startup'), { timeout: 30000 });
   await page.waitForFunction(() => !!window.__ctx);
   await page.evaluate(() => { window.__paperActionReference = document.getElementById('agentPapersToggle'); });
   await page.click('#homeAgent');

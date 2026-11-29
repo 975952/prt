@@ -31,6 +31,8 @@ try {
   page.on('pageerror', e => errors.push(String(e)));
   page.on('requestfailed', r => { if (!r.failure()?.errorText.includes('ERR_ABORTED')) failedRequests.push(r.url()); });
   page.on('request', r => { if (/\/api\/(chat|translate|agent)/.test(r.url())) modelCalls.push(r.url()); });
+  // The UI follows the browser language when unset; this suite verifies the Chinese copy.
+  await page.evaluateOnNewDocument(() => { if (!localStorage.getItem('reader.locale')) localStorage.setItem('reader.locale', 'zh-CN'); });
   await page.goto(base, { waitUntil: 'domcontentloaded' });
   await page.waitForSelector('#welcomeWarn:not(.hidden) .welcome-action');
   assert.ok(!await page.$eval('#welcomeWarn', n => /data\/|不会离开/.test(n.textContent)));
@@ -38,7 +40,8 @@ try {
   await page.waitForSelector('#settingsModal:not(.hidden)');
   assert.equal(await page.$eval('.settings-box', n => n.dataset.settingsPane), 'model');
   await page.click('#closeSettings');
-  assert.equal(await page.$eval('.home-folder .hf-name', n => n.textContent), '未分组');
+  // 70eb2a3 replaced the .home-folder/.hf-name list with the Library folder navigation.
+  assert.equal(await page.$eval('#homeFolders .home-folder-row[data-folder-path=""] .home-nav-btn > span:not([class])', n => n.textContent), '未分组');
   await page.screenshot({ path: path.join(scratch, 'bookshelf.png') });
   await page.click('.home-item-go');
   await page.waitForFunction(() => window.__viewer?.pdf && window.__state.viewerDocId === window.__state.doc?.docId);
@@ -70,6 +73,10 @@ try {
   })).ok);
   await page.evaluate(() => window.__ctx.flushComposerDrafts());
   await page.reload({ waitUntil: 'domcontentloaded' });
+  await page.waitForFunction(() => window.__ctx && !document.documentElement.hasAttribute('data-startup'), { timeout: 30000 });
+  // d5d9ba7 made Library the default startup page, so reopen the paper to reach its entry card.
+  await page.evaluate(() => window.__ctx.openDoc(window.__state.papers.find(p => p.name === 'reading.pdf')));
+  await page.waitForFunction(() => window.__viewer?.pdf && document.body.classList.contains('reading'));
   await page.waitForSelector('#aiArea .entry-primary');
   assert.equal(await page.$eval('.entry-primary-main', n => n.textContent), 'Swin Transformer 局部窗口机制');
   assert.equal(await page.$eval('.entry-card', n => n.querySelectorAll('button').length), 3);
