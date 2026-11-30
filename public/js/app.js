@@ -16554,7 +16554,9 @@ const SETTINGS_PANES = ['language', 'codex', 'model', 'agent', 'appearance', 'be
  * 分类名同时写在两端 id 里（settingsNavModel / settingsPaneModel），
  * 这里按 data-pane 匹配，新增分类不用改这段逻辑。
  */
-function showSettingsPane(name) {
+/** chosen=true 表示这次是用户主动点进来的分类（点左列、或某个入口指过来），
+ *  不是打开设置时恢复上次停留的分类——只有主动进来才解释「会话归属」。 */
+function showSettingsPane(name, chosen = true) {
   const pane = SETTINGS_PANES.includes(name) ? name : 'codex';
   document.querySelectorAll('.settings-nav-item').forEach((item) => {
     const on = item.dataset.pane === pane;
@@ -16571,8 +16573,8 @@ function showSettingsPane(name) {
   try { localStorage.setItem(SETTINGS_PANE_KEY, pane); } catch (e) { /* 隐私模式写不了，忽略 */ }
   if (pane === 'library') void renderOrganizerHistory();
   if (pane === 'updates') void appUpdates?.refresh();
-  if (pane === 'codex') { void codexSettings?.refresh(); noticeSessionScopeDefault(); }
-  if (pane === 'session') noticeSessionScopeDefault();
+  if (pane === 'codex') { void codexSettings?.refresh(); if (chosen) noticeSessionScopeDefault(); }
+  if (pane === 'session' && chosen) noticeSessionScopeDefault();
   if (pane === 'memory') {
     setSessionMemoryContext(hasChatScope());
     void profileStore.load();
@@ -16593,7 +16595,7 @@ async function openSettings(hint) {
   let pane = 'codex';
   try { pane = localStorage.getItem(SETTINGS_PANE_KEY) || 'codex'; } catch (e) { pane = 'codex'; }
   if (hint) pane = 'model';
-  showSettingsPane(pane);
+  showSettingsPane(pane, false);
   if (hint) { $('#testResult').className = 'test-result err'; $('#testResult').textContent = hint; }
   // 模型面板先聚焦配置选择器；其他面板聚焦当前分类。
   setTimeout(() => {
