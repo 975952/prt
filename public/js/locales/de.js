@@ -567,6 +567,8 @@ export const de = {
   "正在处理文件夹，请稍后再试": "Eine Ordneraktion läuft. Bitte kurz warten.",
   "文件夹路径未返回，请刷新列表": "Kein Ordnerpfad zurückgegeben. Liste aktualisieren.",
   "会话迁移失败，原会话仍已保留。": "Gespräche konnten nicht übertragen werden. Originale bleiben gespeichert.",
+  "展开文件夹「{0}」": "Ordner {0} ausklappen",
+  "收起文件夹「{0}」": "Ordner {0} einklappen",
   "新建子文件夹": "Neuer Unterordner",
   "删除文件夹（保留论文）": "Ordner löschen (Dokumente behalten)",
   "其中 {0} 篇论文将移到根目录；同名冲突或其他文件会保留原文件夹。": "Die {0} Dokumente in den Bibliotheksstamm verschieben. Bei Namenskonflikten oder anderen Dateien bleibt der ursprüngliche Ordner erhalten.",

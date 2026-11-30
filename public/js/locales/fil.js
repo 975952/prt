@@ -567,6 +567,8 @@ export const fil = {
   "正在处理文件夹，请稍后再试": "May tumatakbong operasyon sa folder. Pakisubukan muli sa ilang sandali.",
   "文件夹路径未返回，请刷新列表": "Walang naibalik na path ng folder. I-refresh ang listahan.",
   "会话迁移失败，原会话仍已保留。": "Hindi mailipat ang mga pag-uusap. Naka-save pa rin ang mga orihinal.",
+  "展开文件夹「{0}」": "Palawakin ang folder na {0}",
+  "收起文件夹「{0}」": "I-collapse ang folder na {0}",
   "新建子文件夹": "Bagong subfolder",
   "删除文件夹（保留论文）": "Burahin ang folder (panatilihin ang mga papel)",
   "其中 {0} 篇论文将移到根目录；同名冲突或其他文件会保留原文件夹。": "Ilipat ang {0} papel nito sa ugat ng aklatan. Mananatili ang orihinal na folder kung may salungat na pangalan o ibang file.",

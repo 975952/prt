@@ -127,6 +127,28 @@ try {
   check('unread filter has no unrelated continue card', await page.$('.home-continue') === null);
   await page.click('[data-home-folder="计算机视觉"]');
   check('folder view identifies its scope and includes nested folders', await count() === 3 && await page.$eval('#homeHeading', n => n.textContent === '计算机视觉'));
+  const subfolder = '#homeList [data-section="计算机视觉/子目录"]';
+  check('subfolder papers follow the folder’s own papers under a counted section header', await page.evaluate(() => {
+    const section = document.querySelector('#homeList [data-section="计算机视觉/子目录"]');
+    const direct = document.querySelector('#homeList .home-section-direct');
+    if (!section || !direct) return false;
+    return !!(direct.compareDocumentPosition(section) & Node.DOCUMENT_POSITION_FOLLOWING)
+      && section.querySelector('.home-section-name').textContent === '子目录'
+      && section.querySelector('.home-section-count').textContent.includes('1')
+      && direct.querySelectorAll('.home-item').length === 2
+      && section.querySelectorAll('.home-item').length === 1;
+  }));
+  await page.click(`${subfolder} .home-section-head`);
+  check('collapsing a subfolder section hides its cards', await count() === 2
+    && await page.$eval(`${subfolder} .home-section-head`, n => n.getAttribute('aria-expanded') === 'false'));
+  await search('Attention');
+  check('search still reveals matches inside a collapsed section', await count() === 1 && await page.$(`${subfolder} .home-item`) !== null);
+  await search('');
+  await page.reload({ waitUntil: 'domcontentloaded' }); await page.waitForFunction(() => window.__ctx && !document.documentElement.hasAttribute('data-startup'), { timeout: 30000 });
+  await page.click('[data-home-folder="计算机视觉"]');
+  check('a collapsed section stays collapsed after relaunch', await count() === 2 && await page.$(`${subfolder}.is-collapsed`) !== null);
+  await page.click(`${subfolder} .home-section-head`);
+  check('expanding the section brings its cards back', await count() === 3 && await page.$(`${subfolder} .home-item`) !== null);
   await page.click('[data-home-folder="计算机视觉/子目录"]');
   assert.deepEqual(await ids(), [duplicate.docId]); checks++; console.log('PASS nested folder isolates same-name paper');
   check('folder button keeps keyboard focus', await page.evaluate(() => document.activeElement.dataset.homeFolder === '计算机视觉/子目录'));
