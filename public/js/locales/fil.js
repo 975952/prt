@@ -1843,5 +1843,12 @@ export const fil = {
   "已删除文件夹「{0}」，子文件夹与论文已保留结构并移至「{1}」": "Nabura ang folder na “{0}”; napanatili ang istruktura ng mga subfolder at papel at nailipat sa “{1}”",
   "在书架里找到了，点击论文卡片即可打开。": "Nakita sa aklatan mo. I-click ang card ng papel upang buksan.",
   "找到了这些论文来源。": "Narito ang mga katugmang pinagmulan ng papel.",
-  "这次的查找结果如下。": "Narito ang resulta ng paghahanap na ito."
+  "这次的查找结果如下。": "Narito ang resulta ng paghahanap na ito.",
+  "界面字号": "Laki ng teksto ng interface",
+  "小": "Maliit",
+  "标准": "Karaniwan",
+  "大": "Malaki",
+  "特大": "Napakalaki",
+  "会话默认「所有论文共用」：换论文也接着同一段对话。可在设置 → 会话 → 会话归属里改。": "Bilang default, iisa ang pag-uusap para sa lahat ng papel: magpapatuloy ito kahit lumipat ka ng papel. Baguhin ito sa Mga setting → Mga pag-uusap → Saklaw ng pag-uusap.",
+  "去设置": "Buksan ang mga setting"
 };

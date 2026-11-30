@@ -263,6 +263,7 @@ async function readDataFile(name, fallback) {
 
 let writeChain = Promise.resolve();
 let profileWriteChain = Promise.resolve();
+let prefsWriteChain = Promise.resolve();
 /** Serialize writes that touch the same physical file or logical conversation. */
 const sessionWriteChains = new Map();
 // Reserve both slots synchronously: nested one-key locks could deadlock when
@@ -2751,6 +2752,32 @@ async function handle(req, res) {
     return send(res, 405, 'Method Not Allowed');
   }
 
+  // ---- 界面偏好（主题、颜色、字号、会话归属……）：前端 localStorage 的持久镜像。
+  // 端口换了 = origin 换了 = localStorage 清空；这里的副本让偏好跨重启保留。与 Rust 版 api::prefs 一致。
+  if (pathname === '/api/prefs') {
+    if (req.method === 'GET') {
+      const merged = sec.mergePrefs(await readDataFile('preferences.json', {}), { prefs: {} });
+      return sendJson(res, 200, merged.value || { version: 1, prefs: {} });
+    }
+    if (req.method === 'POST') {
+      const patch = await readJsonBodyOrReq(req, res, sec.BODY_LIMITS.prefs);
+      if (patch === null) return undefined;
+      prefsWriteChain = prefsWriteChain.catch(() => {}).then(async () => {
+        const merged = sec.mergePrefs(await readDataFile('preferences.json', {}), patch);
+        if (merged.error) return sendJson(res, 400, { error: { message: merged.error } });
+        try {
+          await writeDataFile('preferences.json', merged.value);
+          return sendJson(res, 200, { ok: true });
+        } catch (e) {
+          sec.diag(`保存界面偏好失败: ${e && e.message}`);
+          return sendJson(res, 500, { error: { message: '保存界面偏好失败，请重试' } });
+        }
+      });
+      return prefsWriteChain;
+    }
+    return send(res, 405, 'Method Not Allowed');
+  }
+
   if (pathname === '/api/organizer-history') {
     if (req.method === 'GET') return sendJson(res, 200, await readOrganizerHistory());
     if (req.method !== 'POST') return send(res, 405, 'Method Not Allowed');
@@ -3309,6 +3336,24 @@ function injectToken(html) {
   return snippet + html;
 }
 
+/**
+ * 已保存的界面偏好注入页面 `<head>` 最前面（早于 startup.js 与任何 module），
+ * 换了端口 / origin 的首帧也能直接用上已保存的主题与字号。与 Rust 版 api::prefs_script 一致。
+ */
+function scriptSafeJson(value) {
+  return JSON.stringify(value).replace(/</g, '\\u003c').replace(/>/g, '\\u003e').replace(/&/g, '\\u0026')
+    .replace(/\u2028/g, '\\u2028').replace(/\u2029/g, '\\u2029');
+}
+function injectPrefs(html) {
+  let saved = {};
+  try { saved = JSON.parse(fs.readFileSync(path.join(DATA_DIR, 'preferences.json'), 'utf8')); } catch { /* no saved prefs yet */ }
+  const prefs = sec.mergePrefs(saved, { prefs: {} }).value?.prefs || {};
+  const snippet = `<script>window.__PRT_PREFS__=${scriptSafeJson(prefs)};</script>`;
+  const m = /<head[^>]*>/i.exec(html);
+  if (m) return html.slice(0, m.index + m[0].length) + '\n' + snippet + html.slice(m.index + m[0].length);
+  return snippet + html;
+}
+
 /** 返回注入了 token 的 HTML（Content-Length 按注入后的字节数算） */
 function serveHtml(req, res, absPath) {
   let html;
@@ -3317,7 +3362,7 @@ function serveHtml(req, res, absPath) {
   } catch {
     return send(res, 404, 'Not Found');
   }
-  const out = Buffer.from(injectToken(html), 'utf8');
+  const out = Buffer.from(injectPrefs(injectToken(html)), 'utf8');
   res.writeHead(200, {
     'Content-Type': MIME['.html'],
     'Content-Length': out.length,

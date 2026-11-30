@@ -133,8 +133,8 @@ try {
     await target.evaluateOnNewDocument((id) => {
       localStorage.setItem('reader.locale', 'zh-CN');
       // This suite explicitly verifies shared A/B history inside one folder.
-      const scopeKey = id ? `reader.window.${id}.reader.session.scopeMode` : 'reader.session.scopeMode';
-      localStorage.setItem(scopeKey, 'folder');
+      // The conversation scope is one shared preference, not a per-window key.
+      localStorage.setItem('reader.session.scopeMode', 'folder');
     }, windowId);
     await target.bringToFront();
     await target.goto(`${base}/?open=draft-a.pdf&topbar=static${windowId ? `&readerWindow=${windowId}` : ''}`, { waitUntil: 'domcontentloaded' });

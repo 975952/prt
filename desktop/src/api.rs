@@ -1296,6 +1296,93 @@ fn map_progress(mut value: Value, aliases: &Map<String, Value>) -> Value {
     value
 }
 
+/* ------------------------------------------------------- 界面偏好（持久） */
+
+/// 界面偏好的权威副本（data/preferences.json）。WebView 的 localStorage 按 origin
+/// 隔离，而本地端口被占用时会换端口 = 换 origin，偏好就会整体丢失；所以前端把
+/// 「长期偏好」（主题、颜色、字号、会话归属……）镜像到这里，启动时再取回来。
+/// 形状对齐 server.js：`{ prefs: { key: string } }`；写入是合并补丁，值为 null 即删除。
+pub const PREFS_FILE: &str = "preferences.json";
+pub const PREFS_MAX_KEYS: usize = 256;
+pub const PREFS_MAX_VALUE: usize = 64 * 1024;
+pub const PREFS_MAX_TOTAL: usize = 512 * 1024;
+
+fn pref_key_ok(key: &str) -> bool {
+    !key.is_empty() && key.len() <= 120
+        && key.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-' | b':'))
+}
+
+/// 纯函数：把补丁合进当前偏好。任何一项不合法都整体拒绝（不做部分写入）。
+pub fn merge_prefs(current: &Value, patch: &Value) -> Result<Value, String> {
+    let patch = patch.get("prefs").and_then(Value::as_object).ok_or("请求体缺少 prefs 对象")?;
+    let mut next: Map<String, Value> = current.get("prefs").and_then(Value::as_object).cloned().unwrap_or_default();
+    next.retain(|k, v| pref_key_ok(k) && v.is_string());
+    for (key, value) in patch {
+        if !pref_key_ok(key) { return Err(format!("偏好键不合法：{}", key.chars().take(40).collect::<String>())); }
+        match value {
+            Value::Null => { next.remove(key); }
+            Value::String(text) if text.len() <= PREFS_MAX_VALUE => { next.insert(key.clone(), value.clone()); }
+            Value::String(_) => return Err(format!("偏好值过大：{}", key)),
+            _ => return Err(format!("偏好值必须是字符串：{}", key)),
+        }
+    }
+    if next.len() > PREFS_MAX_KEYS { return Err("偏好条目过多".to_string()); }
+    let total: usize = next.iter().map(|(k, v)| k.len() + v.as_str().map_or(0, str::len)).sum();
+    if total > PREFS_MAX_TOTAL { return Err("偏好总量过大".to_string()); }
+    Ok(json!({ "version": 1, "prefs": Value::Object(next) }))
+}
+
+/// 把 data/preferences.json 注入页面 `<head>` 最前面（早于 startup.js 与任何 module），
+/// 这样换了端口 / origin 的首帧也能直接用上已保存的主题与字号，不必再发一个阻塞请求。
+/// JSON 里的 `<` `>` `&` 与 U+2028/2029 一律转义，值不可能提前闭合 `<script>`。
+pub fn prefs_script() -> String {
+    let saved = merge_prefs(&store::read_json(PREFS_FILE, json!({})), &json!({ "prefs": {} }))
+        .map(|v| v["prefs"].clone()).unwrap_or_else(|_| json!({}));
+    format!("<script>window.__PRT_PREFS__={};</script>", script_safe_json(&saved))
+}
+
+pub fn script_safe_json(value: &Value) -> String {
+    serde_json::to_string(value).unwrap_or_else(|_| "{}".to_string())
+        .replace('<', "\\u003c").replace('>', "\\u003e").replace('&', "\\u0026")
+        .replace('\u{2028}', "\\u2028").replace('\u{2029}', "\\u2029")
+}
+
+fn inject_prefs(html: &str) -> String {
+    let snippet = prefs_script();
+    let lower = html.to_ascii_lowercase();
+    if let Some(at) = lower.find("<head").and_then(|i| html[i..].find('>').map(|gt| i + gt + 1)) {
+        return format!("{}\n{}{}", &html[..at], snippet, &html[at..]);
+    }
+    format!("{}{}", snippet, html)
+}
+
+pub fn prefs(rq: Request, method: &Method, body: &[u8]) {
+    static PREFS_LOCK: Mutex<()> = Mutex::new(());
+    let _guard = PREFS_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let current = store::read_json(PREFS_FILE, json!({}));
+    match method {
+        Method::Get => {
+            let clean = merge_prefs(&current, &json!({ "prefs": {} })).unwrap_or_else(|_| json!({ "version": 1, "prefs": {} }));
+            send_json(rq, 200, &clean)
+        }
+        Method::Post => {
+            let patch = match parse_json(body) {
+                Ok(v) => v,
+                Err(e) => return send_json(rq, 400, &err_json(&e)),
+            };
+            let next = match merge_prefs(&current, &patch) {
+                Ok(v) => v,
+                Err(e) => return send_json(rq, 400, &err_json(&e)),
+            };
+            if !store::write_json(PREFS_FILE, &next) {
+                return send_json(rq, 500, &err_json("保存界面偏好失败，请重试"));
+            }
+            send_json(rq, 200, &json!({ "ok": true }))
+        }
+        _ => send_text(rq, 405, "Method Not Allowed"),
+    }
+}
+
 pub fn state(rq: Request, method: &Method, raw_query: &str, body: &[u8]) {
     static STATE_LOCK: Mutex<()> = Mutex::new(());
     let _guard = STATE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
@@ -3345,7 +3432,7 @@ pub fn static_file(rq: Request, decoded_path: &str, is_head: bool) {
         // 应用自己的 HTML 页面：注入 token（审计 §P0 第 2 条：只注入本应用页面）
         if ext.eq_ignore_ascii_case(".html") {
             let html = String::from_utf8_lossy(&asset.data).to_string();
-            let injected = auth::inject_into_html(&html);
+            let injected = inject_prefs(&auth::inject_into_html(&html));
             return send_html(rq, injected.into_bytes(), is_head);
         }
         let mime = mime_of(&ext);
@@ -3362,7 +3449,7 @@ pub fn static_file(rq: Request, decoded_path: &str, is_head: bool) {
     if extname(&key).is_empty() {
         if let Some(index) = assets::get("index.html") {
             let html = String::from_utf8_lossy(&index.data).to_string();
-            let injected = auth::inject_into_html(&html);
+            let injected = inject_prefs(&auth::inject_into_html(&html));
             return send_html(rq, injected.into_bytes(), is_head);
         }
     }
@@ -4622,6 +4709,23 @@ pub fn ref_search(rq: Request, raw_query: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn prefs_merge_sets_removes_and_rejects_bad_input() {
+        let cur = json!({"prefs":{"reader.ui":"{}","reader.locale":"en","bad key":"x"}});
+        let next = merge_prefs(&cur, &json!({"prefs":{"reader.locale":null,"reader.startupPage":"library"}})).unwrap();
+        assert_eq!(next["prefs"]["reader.ui"], "{}");
+        assert_eq!(next["prefs"]["reader.startupPage"], "library");
+        assert!(next["prefs"].get("reader.locale").is_none());
+        assert!(next["prefs"].get("bad key").is_none(), "stored invalid keys are dropped");
+        assert!(merge_prefs(&cur, &json!({"prefs":{"a b":"x"}})).is_err());
+        assert!(merge_prefs(&cur, &json!({"prefs":{"k":1}})).is_err());
+        assert!(merge_prefs(&cur, &json!({"other":{}})).is_err());
+        assert!(merge_prefs(&cur, &json!({"prefs":{"k":"x".repeat(PREFS_MAX_VALUE + 1)}})).is_err());
+        let safe = script_safe_json(&json!({"k":"</script><b>&\u{2028}"}));
+        assert!(!safe.contains('<') && !safe.contains('>') && !safe.contains('&') && !safe.contains('\u{2028}'));
+        assert_eq!(serde_json::from_str::<Value>(&safe).unwrap()["k"], "</script><b>&\u{2028}");
+    }
 
     #[test]
     fn memory_patches_preserve_chat_and_support_edit_remove_and_clear() {

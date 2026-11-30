@@ -138,6 +138,8 @@ const REQUIRED_PUBLIC = [
   'public/js/prompts/capabilities/qa.js',
   'public/js/prompts/capabilities/teach.js',
   'public/js/app.js',
+  'public/js/prefs.js',
+  'public/js/prefs-boot.js',
   'public/js/app-updates.js',
   'public/js/folder-import.js',
   'public/js/glass-material.js',

@@ -287,10 +287,12 @@ impl Hub {
                 }
             Ok(_) => Err(error("STORE_INVALID")),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                // A new conversation starts with the last connection and model the user chose.
-                let (provider, model) = self.preferred_connection();
+                // A new conversation starts with the last connection, model and permission the user chose.
+                // The permission is offered even while the connection is local, so switching that new
+                // conversation to Codex shows the remembered choice; configure stores read-only for local.
+                let (provider, model, access) = self.preferred_connection();
                 let papers = if provider == "codex" { json!("*") } else { json!([]) };
-                Ok(json!({"conversationId":id,"provider":provider,"model":model,"paperIds":papers,"revision":0,"accessMode":"read-only"}))
+                Ok(json!({"conversationId":id,"provider":provider,"model":model,"paperIds":papers,"revision":0,"accessMode":access}))
             }
             Err(_) => Err(error("STORE_IO_ERROR")),
         }
@@ -345,18 +347,24 @@ impl Hub {
         // Explicit choices persist as the default for later conversations (all windows).
         if body["remember"] != false {
             let model = if provider == "codex" { model } else { "" };
-            let _ = transport::atomic_json(&self.conversations.join("default-connection.json"), &json!({"provider":provider,"model":model}));
+            // The permission mode is remembered too: without it every new conversation dropped
+            // back to read-only, which reads as "full access reverted by itself". Choosing the
+            // original model connection keeps the remembered Codex permission for later.
+            let access = if provider == "codex" { access_mode.to_owned() } else { self.preferred_connection().2 };
+            let _ = transport::atomic_json(&self.conversations.join("default-connection.json"),
+                &json!({"provider":provider,"model":model,"accessMode":access}));
         }
         Ok(next)
     }
-    fn preferred_connection(&self) -> (String, String) {
+    fn preferred_connection(&self) -> (String, String, String) {
         match transport::read_json(&self.conversations.join("default-connection.json"), 4096) {
             Ok(value) => {
                 let provider = value["provider"].as_str().filter(|p| matches!(*p, "local" | "codex")).unwrap_or("local");
                 let model = value["model"].as_str().filter(|m| provider == "codex" && (m.is_empty() || conversation_id(m))).unwrap_or("");
-                (provider.to_owned(), model.to_owned())
+                let access = value["accessMode"].as_str().filter(|m| matches!(*m, "read-only" | "full")).unwrap_or("read-only");
+                (provider.to_owned(), model.to_owned(), access.to_owned())
             }
-            Err(_) => ("local".to_owned(), String::new()),
+            Err(_) => ("local".to_owned(), String::new(), "read-only".to_owned()),
         }
     }
     fn scope_papers(value: &Value) -> Result<Vec<&str>> {

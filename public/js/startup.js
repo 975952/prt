@@ -2,10 +2,26 @@
 (() => {
   const root = document.documentElement;
   let finished = false, failed = false;
+  // Durable preferences: the server injects its saved copy as __PRT_PREFS__ (see prefs.js).
+  // Newer backend values are written into localStorage before any module reads it, so a
+  // changed origin (another local port) or a stale origin still opens with the user's choices.
+  // Inline twin of prefs.js restoreDurablePrefs(): this classic script runs before modules.
   try {
-    const id = window.__PRT_WINDOW_ID || new URL(location.href).searchParams.get('readerWindow') || 'main';
-    const key = id === 'main' ? 'reader.ui' : `reader.window.${id}.reader.ui`;
-    const style = JSON.parse(localStorage.getItem(key) || '{}').style || {};
+    const remote = window.__PRT_PREFS__;
+    const STAMP = 'prt.prefs.updatedAt';
+    const remoteStamp = Number(remote && remote[STAMP]) || 0;
+    if (remoteStamp > (Number(localStorage.getItem(STAMP)) || 0)) {
+      for (const key of Object.keys(remote)) {
+        if (key !== STAMP && typeof remote[key] === 'string' && localStorage.getItem(key) !== remote[key]) localStorage.setItem(key, remote[key]);
+      }
+      localStorage.setItem(STAMP, String(remoteStamp));
+    }
+  } catch { /* Storage can be unavailable; defaults remain usable. */ }
+  try {
+    // Appearance is shared by every window: always read the main record's style.
+    const style = JSON.parse(localStorage.getItem('reader.ui') || '{}').style || {};
+    const uiFs = Number(style.uiFontSize);
+    if (uiFs) root.style.setProperty('--ui-fs-app', `${Math.min(20, Math.max(12, uiFs))}px`);
     const theme = { sand: 'light', mist: 'glass', sage: 'light', fjord: 'dark', plum: 'dark', graphite: 'dark', black: 'dark',
       system: matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'glass' }[style.theme] || style.theme || 'glass';
     root.dataset.theme = ['light', 'dark', 'glass'].includes(theme) ? theme : 'glass';

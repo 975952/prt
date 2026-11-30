@@ -29,12 +29,19 @@ export function codexRunError(run) {
   return typeof error === 'string' && /^[A-Z][A-Z0-9_]{1,63}$/.test(error) ? error : t('Codex 任务失败，请重试。');
 }
 const active = run => run && ['queued', 'starting', 'running', 'cancelling'].includes(run.status);
+// The last explicit choice is also the default for conversations that have none yet,
+// so a new conversation does not silently switch back to the fast mode.
+const SPEED_DEFAULT_KEY = 'prt.codex.speed.default';
 export function codexFastMode(conversationId) {
-  try { return localStorage.getItem('prt.codex.speed.' + conversationId) !== 'configured'; }
+  try {
+    const own = localStorage.getItem('prt.codex.speed.' + conversationId);
+    return (own || localStorage.getItem(SPEED_DEFAULT_KEY)) !== 'configured';
+  }
   catch { return true; }
 }
 export function saveCodexFastMode(conversationId, fast) {
   localStorage.setItem('prt.codex.speed.' + conversationId, fast ? 'fast' : 'configured');
+  try { localStorage.setItem(SPEED_DEFAULT_KEY, fast ? 'fast' : 'configured'); } catch { /* per-conversation choice is saved */ }
 }
 
 /**

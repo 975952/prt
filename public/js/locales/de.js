@@ -1843,7 +1843,14 @@ export const de = {
   "已删除文件夹「{0}」，子文件夹与论文已保留结构并移至「{1}」": "Ordner „{0}“ gelöscht; Unterordner und Dokumente mit gleicher Struktur nach „{1}“ verschoben",
   "在书架里找到了，点击论文卡片即可打开。": "In der Bibliothek gefunden. Zum Öffnen auf eine Dokumentkarte klicken.",
   "找到了这些论文来源。": "Hier sind die passenden Dokumentquellen.",
-  "这次的查找结果如下。": "Hier ist das Ergebnis dieser Suche."
+  "这次的查找结果如下。": "Hier ist das Ergebnis dieser Suche.",
+  "界面字号": "Schriftgröße der Oberfläche",
+  "小": "Klein",
+  "标准": "Standard",
+  "大": "Groß",
+  "特大": "Sehr groß",
+  "会话默认「所有论文共用」：换论文也接着同一段对话。可在设置 → 会话 → 会话归属里改。": "Gespräche sind standardmäßig für alle Dokumente gemeinsam: Beim Wechsel des Dokuments geht dasselbe Gespräch weiter. Änderbar unter Einstellungen → Gespräche → Gesprächsumfang.",
+  "去设置": "Einstellungen öffnen"
 };
 
 export const deSingular = {

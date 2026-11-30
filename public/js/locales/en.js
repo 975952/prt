@@ -1148,4 +1148,13 @@ Object.assign(en, {
   '在书架里找到了，点击论文卡片即可打开。': 'Found in your library. Click a paper card to open it.',
   '找到了这些论文来源。': 'Here are the matching paper sources.',
   '这次的查找结果如下。': 'Here is the result of this search.',
+  // Interface font size (Settings → Reading appearance) and the one-time conversation scope notice.
+  '界面字号': 'Interface size',
+  '小': 'Small',
+  '标准': 'Standard',
+  '大': 'Large',
+  '特大': 'Extra large',
+  '会话默认「所有论文共用」：换论文也接着同一段对话。可在设置 → 会话 → 会话归属里改。':
+    'Conversations are shared across all papers by default, so switching papers continues the same conversation. Change it in Settings → Conversations → Conversation scope.',
+  '去设置': 'Open settings',
 });
