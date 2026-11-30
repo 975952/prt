@@ -34,6 +34,10 @@ mod tests {
         assert!(contains("js/locales/de.js"));
         assert!(contains("js/locales/fil.js"));
         assert!(contains("js/languages.js"));
+        // 正文链接跳转 / 看大图（新增文件：改完要重编 exe 才会进包）
+        assert!(contains("js/pdf-links.js"));
+        assert!(contains("js/pdf-link-actions.js"));
+        assert!(contains("js/image-viewer.js"));
         assert!(contains("vendor/pdf.min.mjs"));
         assert!(count() > 100);
     }

@@ -10,6 +10,7 @@ import { pdfImagePlan, pdfImageSize, checkPdfImageBytes } from './pdf-image-budg
 import { runWithDeadline } from './task-deadline.js';
 import { disposePdfDocument } from './pdf-lifecycle.js';
 import './pdf-map-compat.js';
+import { linkFromAnnotation, destinationTop, imageBoxesFromOperatorList, figureBoxes, viewportBox } from './pdf-links.js';
 export { disposePdfDocument };
 
 let pdfjsLib = null;
@@ -374,6 +375,8 @@ export class PdfViewer {
     this.textCache = new Map();  // pageNum -> string
     this.scanCache = new Map();  // 页面类型扫描结果缓存（同一次加载内）
     this._pageImageCache = new Map();  // `${page}:${maxDim}` -> {dataUrl,width,height}
+    this._linkCache = new Map();   // pageNum -> Promise<[{rect,url|dest|action}]>（PDF 用户坐标，与缩放无关）
+    this._figureCache = new Map(); // pageNum -> Promise<[[x1,y1,x2,y2]]>（图片区域，悬停/点击时按需计算）
     this.offsets = [];        // 每页顶部相对 pages 容器的偏移
     this.heights = [];
     this.current = 1;
@@ -626,6 +629,8 @@ export class PdfViewer {
     this.textCache.clear();
     this.scanCache.clear();
     this._pageImageCache.clear();
+    this._linkCache.clear();
+    this._figureCache.clear();
     if (this.pdf) {
       void disposePdfDocument(this.pdf).catch(() => {});
       this.pdf = null;
@@ -674,6 +679,8 @@ export class PdfViewer {
     this.textCache.clear();
     this.scanCache.clear();
     this._pageImageCache.clear();
+    this._linkCache.clear();
+    this._figureCache.clear();
     this.pdf = null;
     this.numPages = 0;
     this.pageEls = [];
@@ -2198,6 +2205,9 @@ export class PdfViewer {
         // 下面两张是命中表（页面内局部坐标）：citeHits 由 _paintCites 填，hitBoxes 由 _tileTextHitBoxes 填
         citeHits: [],
         hitBoxes: null,
+        // 链接 / 图片热点由 _paintLinks 填；沿用同比例旧层时先继承旧表，换帧间隙也点得到
+        linkHits: reusePinLayer ? prevEntry.linkHits || [] : [],
+        figureHits: reusePinLayer ? prevEntry.figureHits || [] : [],
       };
       if (!prevEntry) this.rendered.set(i, entry);
 
@@ -2298,6 +2308,8 @@ export class PdfViewer {
       // 选中方块也要重画：虚拟化会把页面整个卸掉，再滚回来时
       // 浏览器那边的选区已经没了，不重画的话「选中的文字」看起来就凭空消失了
       this._paintSel(i);
+      // 链接 / 图片热点。图片区域直接复用这次渲染已经拿到的完整算子表（零额外开销）
+      void this._paintLinks(i, renderTask._internalRenderTask?.operatorList || null);
       document.dispatchEvent(new CustomEvent('pdfview:page-rendered', { detail: { page: i } }));
     };
 
@@ -2961,7 +2973,7 @@ export class PdfViewer {
           if (Array.isArray(dest) && dest[0]) {
             const idx = await this.pdf.getPageIndex(dest[0]);
             page = idx + 1;
-            top = destTop(dest);   // 书签目标里带着 Y，用它可以精确停在标题上
+            top = destinationTop(dest);   // 书签目标里带着 Y，用它可以精确停在标题上
           }
         } catch { /* 忽略坏目录项 */ }
         out.push({ title: it.title, page, top, level });
@@ -3668,7 +3680,12 @@ export class PdfViewer {
   }
 
   _updateCiteHover(clientX, clientY) {
-    const hot = this.citeAt(clientX, clientY);
+    // 引用 [n] 优先（它有参考文献卡片），其次是 PDF 自带的链接；都不是才看是不是图片
+    const hot = this.citeAt(clientX, clientY) || this.linkAt(clientX, clientY);
+    const figurePage = hot ? null : this.pageEls[this.figureAt(clientX, clientY)?.page] || null;
+    if (this._hotFigurePage && this._hotFigurePage !== figurePage) this._hotFigurePage.classList.remove('figure-hot');
+    if (figurePage) figurePage.classList.add('figure-hot');
+    this._hotFigurePage = figurePage;
     const el = hot?.el || null;
     if (el === this._hotCite) return;
     this._hotCite?.classList.remove('hot');
@@ -3678,6 +3695,168 @@ export class PdfViewer {
     if (this._hotCitePage && this._hotCitePage !== pageEl) this._hotCitePage.classList.remove('cite-hot');
     if (pageEl) pageEl.classList.add('cite-hot');
     this._hotCitePage = pageEl;
+  }
+
+  /* ------------------------------------------------ 文档内链接 / 图片区域 */
+
+  /** 这一页的链接注释（PDF 用户坐标，与缩放无关，所以按页缓存一次就够） */
+  _pageLinks(i) {
+    const hit = this._linkCache.get(i);
+    if (hit) return hit;
+    const task = (async () => {
+      const page = await this.pdf.getPage(i);
+      const annotations = await page.getAnnotations({ intent: 'display' });
+      return (annotations || []).map(linkFromAnnotation).filter(Boolean);
+    })().catch(() => []);
+    this._linkCache.set(i, task);
+    while (this._linkCache.size > 64) this._linkCache.delete(this._linkCache.keys().next().value);
+    return task;
+  }
+
+  /**
+   * 这一页里的位图区域（照片 / 位图插图）。优先复用这次屏幕渲染已经拿到的算子表
+   * （见 _renderPage），拿不到才单独再要一次。矢量图没有图片算子，测不出来。
+   */
+  _pageFigures(i, operatorList = null) {
+    const hit = this._figureCache.get(i);
+    if (hit) return hit;
+    const task = (async () => {
+      const page = await this.pdf.getPage(i);
+      // 扫描页整页就是一张图：别把这种页上的每次点击都变成看大图
+      if (this.pageEls[i]?.dataset.imageOnly === 'true') return [];
+      const ops = operatorList?.lastChunk ? operatorList : await page.getOperatorList();
+      return figureBoxes(imageBoxesFromOperatorList(ops, pdfjsLib.OPS), page.view);
+    })().catch(() => []);
+    this._figureCache.set(i, task);
+    while (this._figureCache.size > 64) this._figureCache.delete(this._figureCache.keys().next().value);
+    return task;
+  }
+
+  /**
+   * 把链接与图片区域画成热点（页面内局部 CSS 坐标）。热点和 [n] 一样不吃鼠标事件，
+   * 点击由 app.js 的 mouseup 按坐标判（linkAt / figureAt），所以拖选文字完全不受影响。
+   * 每次重画页面（缩放 / 换主题 / 虚拟化回收后再滚回来）都会再调一次。
+   */
+  async _paintLinks(i, operatorList = null) {
+    const entry = this.rendered.get(i);
+    if (!entry?.pinLayer || !this.pdf || this._immersive) return;
+    const gen = this._gen;
+    const [links, figures, page] = await Promise.all([
+      this._pageLinks(i), this._pageFigures(i, operatorList), this.pdf.getPage(i),
+    ]);
+    if (gen !== this._gen || this.rendered.get(i) !== entry || !entry.pinLayer.isConnected) return;
+    entry.pinLayer.querySelectorAll('.pdf-link').forEach((node) => node.remove());
+    const viewport = page.getViewport({ scale: entry.renderScale || this.scale });
+    entry.linkHits = [];
+    for (const link of links) {
+      const box = viewportBox(viewport, link.rect);
+      if (!box || box.w < 2 || box.h < 2) continue;
+      const d = document.createElement('div');
+      d.className = 'pdf-link';
+      d.style.left = `${box.x}px`;
+      d.style.top = `${box.y}px`;
+      d.style.width = `${box.w}px`;
+      d.style.height = `${box.h}px`;
+      entry.pinLayer.append(d);
+      entry.linkHits.push({ el: d, link, page: i, ...box });
+    }
+    entry.figureHits = [];
+    for (const rect of figures) {
+      const box = viewportBox(viewport, rect);
+      if (box) entry.figureHits.push({ rect, page: i, ...box });
+    }
+  }
+
+  _hitAt(kind, clientX, clientY) {
+    if (this._immersive) return null;
+    for (const [i, entry] of this.rendered) {
+      const hits = entry[kind];
+      if (!hits?.length) continue;
+      const pageEl = this.pageEls[i];
+      const pr = pageEl?.getBoundingClientRect();
+      if (!pr || clientX < pr.left - 2 || clientX > pr.right + 2 || clientY < pr.top - 2 || clientY > pr.bottom + 2) continue;
+      // 软缩放（双指 / Ctrl+滚轮预览）期间覆盖层带 transform：按它换回局部坐标
+      const k = layerScale(entry.pinLayer);
+      const lx = (clientX - pr.left) / k;
+      const ly = (clientY - pr.top) / k;
+      // 后画的在上层：倒着找，重叠时命中最上面那个
+      for (let n = hits.length - 1; n >= 0; n--) {
+        const h = hits[n];
+        if (lx >= h.x && lx <= h.x + h.w && ly >= h.y && ly <= h.y + h.h) return { hit: h, pr, k };
+      }
+    }
+    return null;
+  }
+
+  /** 鼠标下的 PDF 链接：{ page, link, el } 或 null */
+  linkAt(clientX, clientY) {
+    const found = this._hitAt('linkHits', clientX, clientY);
+    return found ? { page: found.hit.page, link: found.hit.link, el: found.hit.el } : null;
+  }
+
+  /** 鼠标下的图片区域：{ page, rect(PDF 用户坐标), screen(屏幕矩形) } 或 null */
+  figureAt(clientX, clientY) {
+    const found = this._hitAt('figureHits', clientX, clientY);
+    if (!found) return null;
+    const { hit, pr, k } = found;
+    return {
+      page: hit.page,
+      rect: hit.rect,
+      screen: { left: pr.left + hit.x * k, top: pr.top + hit.y * k, width: hit.w * k, height: hit.h * k },
+    };
+  }
+
+  /** 把链接解析成可执行的目标：外链 / 文档内位置 / 返回 */
+  async resolveLinkTarget(link) {
+    if (!link || !this.pdf) return null;
+    if (link.url) return { kind: 'external', url: link.url };
+    if (link.action) {
+      if (link.action === 'GoBack') return { kind: 'back' };
+      const cur = this.current || 1;
+      const page = { NextPage: cur + 1, PrevPage: cur - 1, FirstPage: 1, LastPage: this.numPages }[link.action];
+      return page ? { kind: 'internal', page: clamp(page, 1, this.numPages || 1), top: null } : null;
+    }
+    try {
+      let dest = link.dest;
+      if (typeof dest === 'string') dest = await this.pdf.getDestination(dest);
+      if (!Array.isArray(dest) || !dest.length) return null;
+      const ref = dest[0];
+      let page = null;
+      if (ref && typeof ref === 'object') page = (await this.pdf.getPageIndex(ref)) + 1;
+      else if (Number.isInteger(ref)) page = ref + 1;   // 少数生成器直接写 0 起的页序号
+      if (!(page >= 1 && page <= this.numPages)) return null;
+      return { kind: 'internal', page, top: destinationTop(dest) };
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * 把页面上的一块区域（PDF 用户坐标）单独高清渲染成画布，给看大图用。
+   * 用原始颜色（不套夜间 / 纸色），长边约 maxDim 像素，总像素有上限。
+   */
+  async captureRegion(pageNum, rect, { maxDim = 2400, maxPixels = 16e6 } = {}) {
+    if (!this.pdf) throw new Error(tr("没有打开的文档"));
+    const page = await this.pdf.getPage(pageNum);
+    const base = page.getViewport({ scale: 1 });
+    const box = viewportBox(base, rect);
+    if (!box || box.w < 1 || box.h < 1) throw new Error(tr("没有可显示的图片"));
+    let scale = clamp(maxDim / Math.max(box.w, box.h), 1, 8);
+    if (box.w * box.h * scale * scale > maxPixels) scale = Math.sqrt(maxPixels / (box.w * box.h));
+    const viewport = page.getViewport({ scale });
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.max(1, Math.round(box.w * scale));
+    canvas.height = Math.max(1, Math.round(box.h * scale));
+    const ctx = canvas.getContext('2d', { alpha: false });
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    await page.render({
+      canvasContext: ctx,
+      viewport,
+      transform: [1, 0, 0, 1, -box.x * scale, -box.y * scale],
+      background: '#ffffff',
+    }).promise;
+    return canvas;
   }
 
   async findAllReferences(onProgress) {
@@ -3899,17 +4078,6 @@ export class PdfViewer {
 }
 
 /* ------------------------------------------------------------------ 辅助 */
-
-function destTop(dest) {
-  if (!Array.isArray(dest)) return null;
-  const kind = (dest[1] && typeof dest[1] === 'object' && dest[1].name)
-    || (typeof dest[1] === 'string' ? dest[1] : '');
-  const num = (v) => (typeof v === 'number' && Number.isFinite(v) ? v : null);
-  if (kind === 'XYZ') return num(dest[3]);
-  if (kind === 'FitH' || kind === 'FitBH') return num(dest[2]);
-  if (kind === 'FitR') return num(dest[5]);
-  return null;
-}
 
 function mergeRectsByLine(list) {
   let rs = (list || []).filter((r) => r && [r.x, r.y, r.w, r.h].every(Number.isFinite)

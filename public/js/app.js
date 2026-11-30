@@ -33,6 +33,7 @@ import { createTranslationAlignment, translationGeometry } from './translation-a
 import { createImmersiveReading } from './immersive-reading.js';
 import { PdfViewer, clampZoomSpeed, ZOOM_SPEED_MIN, ZOOM_SPEED_MAX, readPdfPages, renderPdfPageImage, readPdfTitle, paperAccess, initPdfjs } from './pdfview.js';
 import { disposePdfDocument } from './pdf-lifecycle.js';
+import { createPdfLinkActions } from './pdf-link-actions.js';
 import { resolvePaperTarget, snapshotPaperTarget } from './paper-target.js';
 import { runWithDeadline } from './task-deadline.js';
 import { createLibraryReader } from './chat-source.js';
@@ -867,6 +868,8 @@ const state = {
 };
 
 let viewer = null;
+/** PDF 自带链接 / 图片看大图 / 回答里的图片（见 pdf-link-actions.js） */
+let pdfLinkActions = null;
 const entityNotes = createEntityNotes({ changed: doc => notifySessionSaved({ kind: 'notes', docId: doc.docId, paperId: doc.paperId }) });
 let integrationWindow = null;
 let codexSettings = null;
@@ -1406,6 +1409,16 @@ const deletedSessionMemoryKeys = new Set();
     .forEach((id) => document.getElementById(id)?.addEventListener('input', applyUiSettingsFromControls));
   initShortcuts();
   initExternalLinks();
+  pdfLinkActions = createPdfLinkActions({
+    getViewer: () => viewer,
+    jumpToDest: (dest) => jumpToDestWithHistory(dest, { smooth: true }),
+    goBack: () => returnToPreviousPosition(),
+    canGoBack: () => !!(state.doc && state.jumpHistory.get(state.doc.docId)?.length && viewer?.pdf && state.viewerDocId === state.doc.docId),
+    openExternal,
+    toast,
+    hasSelection: () => !!state.selection,
+    backHost: () => $('#viewer')?.parentElement,
+  });
   initDraggableCards();
   initRelations();
   initOps();
@@ -6729,6 +6742,12 @@ function initSelection() {
         scheduleCiteAction(cite, e.detail || 1);
         return;
       }
+      /* PDF 自带的链接（目录 / 图表引用 / 网址）与图片区域：同样按坐标判命中。
+         命中链接时不要再走「点空白」那条路，不然刚跳过去就被清一遍状态。 */
+      if (pdfLinkActions?.handleClick(e)) {
+        onSelectionChanged({ deselect: true });
+        return;
+      }
     }
     deferSelectionChanged({
       deselect: isClick && !onControl,
@@ -11699,7 +11718,8 @@ function initRelations() {
 
 function openExternal(target) {
   const u = String(target || '').trim();
-  if (!/^https?:\/\//i.test(u)) return false;
+  // mailto: 只来自 PDF 正文里的链接（pdf-links.js 已校验），后端同样只放行这三种
+  if (!/^(?:https?:\/\/|mailto:)/i.test(u)) return false;
   // 本地应用自身的 URL 必须留在 WebView 内，不能被当成外链交给 /api/open-url ——
   // 否则点应用内的链接会莫名其妙跳到系统浏览器里。
   try {

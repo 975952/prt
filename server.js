@@ -2618,10 +2618,12 @@ async function handle(req, res) {
     const target = (url.searchParams.get('url') || '').trim();
     if (!target) return sendJson(res, 400, { error: '缺少 url' });
     if (target.length > 2000) return sendJson(res, 400, { error: 'url 过长' });
-    if (!/^https?:\/\//i.test(target)) return sendJson(res, 400, { error: '只允许打开 http/https 链接' });
+    // http(s) 交给浏览器；PDF 里的 mailto: 交给邮件程序（不允许空白 / 引号 / 控制字符）
+    const mailto = /^mailto:[^\s"\u0000-\u001f\u007f]+$/i.test(target);
+    if (!/^https?:\/\//i.test(target) && !mailto) return sendJson(res, 400, { error: '只允许打开 http/https/mailto 链接' });
     openBrowser(target);
-    // 日志只留主机名：外链查询串里可能带签名 / 会话标识
-    console.log(`[open] 已交给系统浏览器: ${hostLabel(target)}`);
+    // 日志只留主机名：外链查询串里可能带签名 / 会话标识；邮件地址一律不记
+    console.log(`[open] 已交给系统浏览器: ${mailto ? 'mailto:…' : hostLabel(target)}`);
     return sendJson(res, 200, { ok: true });
   }
 
