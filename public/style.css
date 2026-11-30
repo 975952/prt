@@ -3646,7 +3646,9 @@ body.reading:not(.agent-full) .main-row .splitter.will-collapse::before { opacit
 }
 :root[data-theme] #composer.composer-collapsed #chatInput {
   grid-column: 1;
-  min-height: 0;
+  /* One line exactly: min-height also outranks the inline height the autosizer
+     writes, which can be 0 when it measured a hidden panel. */
+  min-height: 1.75em;
   max-height: 1.9em;
   padding: 0;
   overflow: hidden;
