@@ -26,6 +26,8 @@ mod migration;
 mod powerpoint;
 #[cfg(windows)]
 mod relaunch;
+#[cfg(windows)]
+mod foreground;
 mod server;
 mod shell_pdf;
 mod store;
@@ -148,10 +150,17 @@ fn main() {
         match single_instance_guard(dirs.data.as_path()) {
             Some(guard) => guard,
             None => {
-                if pdfs.is_empty() && !background && !console {
-                    #[cfg(windows)]
-                    if let Err(e) = relaunch::forward(&dirs.data) {
-                        migration::notify(&format!("无法联系已打开的 prt / Could not reach the running reader.\n{e}"));
+                #[cfg(windows)]
+                if !background && !console {
+                    if pdfs.is_empty() {
+                        if let Err(e) = relaunch::forward(&dirs.data, relaunch::Launch::Window) {
+                            migration::notify(&format!("无法联系已打开的 prt / Could not reach the running reader.\n{e}"));
+                        }
+                    } else {
+                        // The PDF is already queued and the running reader's poll still
+                        // picks it up if this wake-up fails. The wake-up is what passes
+                        // our foreground right on, so the new window actually pops up.
+                        let _ = relaunch::forward(&dirs.data, relaunch::Launch::ShellPdf);
                     }
                 }
                 return;

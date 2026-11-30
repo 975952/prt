@@ -385,6 +385,14 @@ fn create_integration_worker(target: &EventLoopWindowTarget<WindowMessage>) -> R
     Ok(IntegrationWorker { _webview: webview, _window: window, _context: context })
 }
 
+/// Restore, show and really activate a reader window (see `foreground.rs`).
+fn bring_to_front(window: &Window) {
+    #[cfg(windows)]
+    crate::foreground::bring_to_front(window);
+    #[cfg(not(windows))]
+    { window.set_minimized(false); window.set_visible(true); window.set_focus(); }
+}
+
 fn emit(reader: &ReaderWindow, value: serde_json::Value) {
     try_emit(reader, value);
 }
@@ -482,8 +490,17 @@ pub fn run(url: String, background: bool, shell_launch: bool) -> ! {
     #[cfg(windows)]
     {
         let icon_proxy = proxy.clone();
-        if let Err(e) = crate::relaunch::listen(&util::dirs().data, move || {
-            icon_proxy.send_event(WindowMessage::IconLaunch).is_ok()
+        if let Err(e) = crate::relaunch::listen(&util::dirs().data, move |kind| match kind {
+            crate::relaunch::Launch::Window => icon_proxy.send_event(WindowMessage::IconLaunch).is_ok(),
+            // Claim the queued PDF right away instead of waiting for the 700 ms poll:
+            // the foreground right the launcher just handed us does not last long.
+            crate::relaunch::Launch::ShellPdf => loop {
+                match crate::shell_pdf::next(util::dirs()) {
+                    Ok(Some(path)) => if icon_proxy.send_event(WindowMessage::ShellPdf(path)).is_err() { break false; },
+                    Ok(None) => break true,
+                    Err(e) => { crate::log_line(&format!("[shell] {e}")); break true; }
+                }
+            },
         }) { crate::log_line(&format!("[window] Could not listen for icon launches: {e}")); }
     }
     let origin = url::Url::parse(&url).expect("local service URL").origin().ascii_serialization().to_ascii_lowercase();
@@ -519,6 +536,9 @@ pub fn run(url: String, background: bool, shell_launch: bool) -> ! {
     if windows.is_empty() { std::process::exit(4); }
     let shell_proxy = proxy.clone();
     let mut last_focused = *windows.keys().next().unwrap();
+    // First launch: the window is created visible, but WebView2 start-up can take
+    // long enough for Windows to stop treating us as the launching app.
+    if !background { bring_to_front(&windows[&last_focused].window); }
     let mut focus_on_launch = store::read_json("relaunch-focus.json", json!(false)).as_bool().unwrap_or(false);
     std::thread::spawn(move || {
         loop {
@@ -555,16 +575,16 @@ pub fn run(url: String, background: bool, shell_launch: bool) -> ! {
             Event::UserEvent(WindowMessage::IconLaunch) => {
                 if updating.active() || focus_on_launch || windows.len() >= 10 {
                     if let Some(r) = windows.get(&last_focused).or_else(|| windows.values().next()) {
-                        if !background {
-                            if r.window.is_minimized() { r.window.set_minimized(false); }
-                            r.window.set_focus();
-                        }
+                        if !background { bring_to_front(&r.window); }
                     }
                 } else {
                     let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_nanos();
                     let key = format!("w-{}-{stamp}", std::process::id());
                     match create_reader(target, &mut context, proxy.clone(), &url, &origin, &key, "", &json!({}), background) {
-                        Ok(r) => { last_focused = r.window.id(); windows.insert(last_focused, r); save_windows(&windows); }
+                        Ok(r) => {
+                            if !background { bring_to_front(&r.window); }
+                            last_focused = r.window.id(); windows.insert(last_focused, r); save_windows(&windows);
+                        }
                         Err(e) => crate::migration::notify(&e),
                     }
                 }
@@ -576,7 +596,10 @@ pub fn run(url: String, background: bool, shell_launch: bool) -> ! {
                 }
                 let key = (1..).map(|n| format!("shell-{n}")).find(|k| windows.values().all(|r| &r.key != k)).unwrap();
                 match create_reader(target, &mut context, proxy.clone(), &url, &origin, &key, "", &json!({"shellPdf":path}), background) {
-                    Ok(r) => { windows.insert(r.window.id(), r); }
+                    Ok(r) => {
+                        if !background { bring_to_front(&r.window); }
+                        last_focused = r.window.id(); windows.insert(last_focused, r);
+                    }
                     Err(e) => crate::migration::notify(&e),
                 }
             }
@@ -653,7 +676,7 @@ pub fn run(url: String, background: bool, shell_launch: bool) -> ! {
                     },
                     WindowAction::Focus(key) => {
                         if let Some(r) = windows.values().find(|r| r.key == key) {
-                            if !background { r.window.set_minimized(false); r.window.set_focus(); }
+                            if !background { bring_to_front(&r.window); }
                         }
                     },
                     WindowAction::Place { x, y, width, height } => {

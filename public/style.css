@@ -360,6 +360,13 @@ body:not(.no-right) #railRight { border-left-color: transparent; }
 .splitter:focus-visible { outline: 2px solid var(--accent); outline-offset: -1px; background: var(--accent-soft); }
 body.dragging { cursor: col-resize; user-select: none; }
 body.dragging .viewer { pointer-events: none; }
+/* Live drags (dividers, tabs, file rows): WebView2 re-blurs every
+   backdrop-filter region and re-runs layout transitions on each frame, which
+   is what made drags stutter. glass-material.js beginDragEffects() sets this
+   class only while a drag runs; the glass returns on release. */
+html.is-dragging *, html.is-dragging *::before, html.is-dragging *::after {
+  backdrop-filter: none !important; -webkit-backdrop-filter: none !important; transition: none !important;
+}
 
 
 .side-head { padding: var(--panel-pad) var(--panel-pad) calc(var(--panel-pad) - 4px); }

@@ -1,4 +1,5 @@
 import { t as tr } from './i18n.js';
+import { beginDragEffects } from './glass-material.js';
 import { windowStorage as localStorage } from './window-storage.js';
 /**
  * 多标签工作区（B 线 P0/P1 骨架）：工作区存储 + 标签条 + Welcome 语义。
@@ -204,33 +205,34 @@ export function createTabBar({ mount, onActivate, onClose, onOpenDoc, onReorder,
   const startDrag = (e, tab, el) => {
     if (e.button !== 0) return;
     if (e.target.closest('.tab-close')) return;
-    drag = { tab, el, startX: e.clientX, startY: e.clientY, moved: false, pointerId: e.pointerId };
+    drag = { tab, el, startX: e.clientX, startY: e.clientY, moved: false, pointerId: e.pointerId, endEffects: null, frame: 0 };
     el.setPointerCapture?.(e.pointerId);
     el.addEventListener('pointermove', onDragMove);
-    el.addEventListener('pointerup', (ev) => endDrag(ev));
-    el.addEventListener('pointercancel', (ev) => endDrag(ev));
+    // 直接挂 endDrag（不是匿名包装）：这样 endDrag 里的 removeEventListener 才真能摘掉，
+    // 不会每拖一次就在标签上多攒一对监听器。
+    el.addEventListener('pointerup', endDrag);
+    el.addEventListener('pointercancel', endDrag);
   };
-  const hitIndex = (clientX) => {
-    const tabs = [...strip.querySelectorAll('.doc-tab')];
-    for (let i = 0; i < tabs.length; i++) {
-      const r = tabs[i].getBoundingClientRect();
-      if (clientX < r.left + r.width / 2) return i;
-    }
-    return tabs.length;
+  /** 拖动期间的几何快照：标签条在拖动中不重排，所以量一次就够
+      （每次 pointermove 都 querySelectorAll + getBoundingClientRect 会把布局算爆）。 */
+  const measureTabs = () => [...strip.querySelectorAll('.doc-tab')].map(node => {
+    const r = node.getBoundingClientRect();
+    return { mid: r.left + r.width / 2, left: node.offsetLeft, right: node.offsetLeft + node.offsetWidth };
+  });
+  const hitIndex = (clientX, boxes = measureTabs()) => {
+    for (let i = 0; i < boxes.length; i++) if (clientX < boxes[i].mid) return i;
+    return boxes.length;
   };
-  const showLine = (index) => {
-    const tabs = [...strip.querySelectorAll('.doc-tab')];
-    if (!tabs.length) { line.classList.add('hidden'); return; }
-    let x;
-    if (index >= tabs.length) x = tabs.at(-1).offsetLeft + tabs.at(-1).offsetWidth;
-    else x = tabs[index].offsetLeft;
+  const showLine = (index, boxes = measureTabs()) => {
+    if (!boxes.length) { line.classList.add('hidden'); return; }
+    const x = index >= boxes.length ? boxes.at(-1).right : boxes[index].left;
     line.style.left = `${x}px`;
     line.classList.remove('hidden');
   };
   /** 指针是否已离开标签条：拖出标签条 = 把这篇论文移到新窗口（m00244）。 */
-  const isOutsideBar = (e) => {
+  const isOutsideBar = (e, box = null) => {
     if (!e) return false;
-    const r = strip.getBoundingClientRect();
+    const r = box || strip.getBoundingClientRect();
     const pad = 24;
     return e.clientY > r.bottom + pad || e.clientX < r.left - pad || e.clientX > r.right + pad;
   };
@@ -238,17 +240,34 @@ export function createTabBar({ mount, onActivate, onClose, onOpenDoc, onReorder,
     if (!drag) return;
     if (Math.abs(e.clientX - drag.startX) + Math.abs(e.clientY - drag.startY) > 4) drag.moved = true;
     if (!drag.moved) return;
-    drag.el.classList.add('dragging');
-    drag.out = isOutsideBar(e);
-    document.body.classList.toggle('tab-dragging-out', drag.out);
-    if (drag.out) { line.classList.add('hidden'); return; }
-    const idx = hitIndex(e.clientX);
-    drag.insertAt = idx;
-    showLine(idx);
+    if (!drag.endEffects) {
+      drag.endEffects = beginDragEffects();
+      drag.el.classList.add('dragging');
+      drag.boxes = measureTabs();
+      drag.bar = strip.getBoundingClientRect();
+    }
+    drag.x = e.clientX; drag.y = e.clientY;
+    // 一帧一次：插入线的位置只需要跟上渲染，不需要跟上每个指针事件。
+    if (drag.frame) return;
+    drag.frame = requestAnimationFrame(() => {
+      if (!drag) return;
+      drag.frame = 0;
+      drag.out = isOutsideBar({ clientX: drag.x, clientY: drag.y }, drag.bar);
+      document.body.classList.toggle('tab-dragging-out', drag.out);
+      if (drag.out) { line.classList.add('hidden'); return; }
+      drag.insertAt = hitIndex(drag.x, drag.boxes);
+      showLine(drag.insertAt, drag.boxes);
+    });
   }
   function endDrag(e) {
     if (!drag) return;
-    const { tab, moved, insertAt, out, el } = drag;
+    const { tab, moved, el } = drag;
+    if (drag.frame) cancelAnimationFrame(drag.frame);
+    drag.endEffects?.();
+    // 松手时按最后一次指针位置补算，别用「还没跑的那一帧」之前的结果
+    const last = drag.boxes ? { clientX: drag.x, clientY: drag.y } : null;
+    const out = last ? isOutsideBar(last, drag.bar) : drag.out;
+    const insertAt = last ? hitIndex(last.clientX, drag.boxes) : drag.insertAt;
     el.removeEventListener('pointermove', onDragMove);
     el.removeEventListener('pointerup', endDrag);
     el.removeEventListener('pointercancel', endDrag);

@@ -5,6 +5,22 @@ export const CARD_MATERIAL_DEFAULTS = Object.freeze({
   frosted: Object.freeze({ transparency: 71, blur: 9.4, refraction: 60 }),
 });
 
+/* WebView2 recomposites every backdrop-filter region on each frame of a live
+   drag, which is what makes dividers, tabs and file drags stutter. A drag
+   calls this when it really starts and the returned function when it ends
+   (safe to call twice); while any drag runs, <html> carries `is-dragging` and
+   style.css flattens the glass and freezes transitions. */
+const activeDrags = new Set();
+export function beginDragEffects() {
+  const token = {};
+  activeDrags.add(token);
+  document.documentElement.classList.add('is-dragging');
+  return () => {
+    if (!activeDrags.delete(token)) return;
+    if (!activeDrags.size) document.documentElement.classList.remove('is-dragging');
+  };
+}
+
 let controller;
 export function updateTranslationMaterial(options) {
   const card = document.getElementById('translationCard');
@@ -44,6 +60,10 @@ function createMaterial(card) {
   const resize = () => {
     timer = 0;
     if (!current.enabled || current.mode !== 'liquid') return;
+    // Rebuilding the displacement map costs a full-card pixel loop plus a data
+    // URL. Never do that in the middle of a drag; the last map keeps the look
+    // until the pointer is released.
+    if (activeDrags.size) { schedule(); return; }
     const width = card.clientWidth, height = card.clientHeight;
     if (!width || !height) return;
     const key = `${width}/${height}`;

@@ -41,7 +41,7 @@ import { createPaperOrganizer } from './paper-organizer.js';
 import { initLibrarySidebar } from './library-sidebar.js';
 import { createOrganizerHistory } from './organizer-history.js';
 import { groupPaperCollection } from './paper-classifier.js';
-import { CARD_MATERIAL_DEFAULTS, updateTranslationMaterial } from './glass-material.js';
+import { CARD_MATERIAL_DEFAULTS, updateTranslationMaterial, beginDragEffects } from './glass-material.js';
 import { tabsFeatureEnabled, loadWorkspace, saveWorkspace, createTabBar, pushClosedTab, popClosedTab, TABS_MAX } from './tabs.js';
 import { OPS, opById } from './ops.js';
 import {
@@ -2479,6 +2479,7 @@ function bindSplitter(node, cssVar, min, max, collapseBelow) {
   let startW = 0;
   let dragFrame = 0;
   let pendingW = null;
+  let endEffects = null;
   let lastDownAt = 0;      // 双击判定：两次 pointerdown 挨得很近、且位置几乎没动
   let lastDownX = 0;
   let lastToggleAt = 0;    // pointerdown 自检和原生 dblclick 只能有一个生效，别翻两次
@@ -2508,6 +2509,7 @@ function bindSplitter(node, cssVar, min, max, collapseBelow) {
     if (dragFrame) cancelAnimationFrame(dragFrame);
     dragFrame = 0;
     if (pendingW !== null) { setW(pendingW); pendingW = null; }
+    endEffects?.(); endEffects = null;
     node.classList.remove('dragging', 'will-collapse');
     document.body.classList.remove('dragging');
     window.removeEventListener('pointermove', move);
@@ -2546,6 +2548,7 @@ function bindSplitter(node, cssVar, min, max, collapseBelow) {
     startW = parseInt(getComputedStyle(document.documentElement).getPropertyValue(cssVar), 10) || 240;
     node.classList.add('dragging');
     document.body.classList.add('dragging');
+    endEffects?.(); endEffects = beginDragEffects();
     viewer?.setViewportResizing(true);
     window.addEventListener('pointermove', move);
     window.addEventListener('pointerup', up);
@@ -4449,11 +4452,26 @@ function bindPaperDrag(list) {
   if (!list) return;
   let from = null; // { path, kind }
   let startPt = null; // 拖拽起点（判断「轻轻一拖」用）
+  let endEffects = null;
+  // 落点处理可能同步重绘列表、把源 <li> 摘掉，之后 dragend 就冒不到 list 上了：
+  // 所以 window 捕获阶段的 drop 也要收尾，别让 is-dragging 卡住。
+  const stopEffects = () => {
+    endEffects?.(); endEffects = null;
+    window.removeEventListener('drop', stopEffects, true);
+  };
+  let shownMark = null; // { node, cls }：dragover 每 ~50ms 触发一次，落点没变就别动 DOM
   const clearMarks = () => {
-    for (const n of list.querySelectorAll('li')) {
+    shownMark = null;
+    for (const n of list.querySelectorAll('li:is(.dragging, .drop-before, .drop-after, .folder-target, .drag-no)')) {
       n.classList.remove('dragging', 'drop-before', 'drop-after', 'folder-target', 'drag-no');
     }
     list.classList.remove('root-target');
+  };
+  const showMark = (node, cls) => {
+    if (shownMark && shownMark.node === node && shownMark.cls === cls) return;
+    clearMarks();
+    node.classList.add(cls);
+    shownMark = { node, cls };
   };
 
   list.addEventListener('dragstart', (e) => {
@@ -4477,13 +4495,15 @@ function bindPaperDrag(list) {
     startPt = { x: Number(e.clientX) || 0, y: Number(e.clientY) || 0 };
     li.classList.add('dragging');
     for (const other of list.querySelectorAll('li.selected')) other.classList.add('dragging');
+    stopEffects(); endEffects = beginDragEffects();
+    window.addEventListener('drop', stopEffects, true);
     e.dataTransfer.effectAllowed = 'move';
     try {
       e.dataTransfer.setData(PRT_DRAG_MIME, JSON.stringify(group ? { kind: 'files', paths: group } : { path, kind }));
       e.dataTransfer.setData('text/plain', path);
     } catch { /* 忽略 */ }
   });
-  list.addEventListener('dragend', () => { from = null; startPt = null; clearMarks(); });
+  list.addEventListener('dragend', () => { from = null; startPt = null; stopEffects(); clearMarks(); });
 
   list.addEventListener('dragover', (e) => {
     // 无条件 preventDefault + 显式 dropEffect：fileList 内部任何位置都不弹 no-drop。
@@ -4492,15 +4512,15 @@ function bindPaperDrag(list) {
     const internal = isInternalPrtDrag(e);
     e.dataTransfer.dropEffect = (internal || from) ? 'move' : 'copy';
     if (!internal && !from && !isExternalFileDrag(e)) return; // 无关拖拽：仅 preventDefault，不渲染高亮
-    clearMarks();
+    // 先算落点（只读），落点真的变了才改 class（showMark），避免每次 dragover 先写后读强制重排
     // 1. 文件夹行 → 移入该文件夹
     const folderLi = e.target.closest?.('li.folder[data-path]');
     if (folderLi) {
       if (from?.kind === 'folder'
         && (from.path === folderLi.dataset.path || folderLi.dataset.path.startsWith(`${from.path}/`))) {
-        folderLi.classList.add('drag-no'); // 禁区：自身/子孙
+        showMark(folderLi, 'drag-no'); // 禁区：自身/子孙
       } else {
-        folderLi.classList.add('folder-target');
+        showMark(folderLi, 'folder-target');
       }
       return;
     }
@@ -4511,17 +4531,17 @@ function bindPaperDrag(list) {
         if (folderOf(from.path) === folderOf(li.dataset.path)) {
           // 同目录 → 排序插入线
           const r = li.getBoundingClientRect();
-          li.classList.add(e.clientY > r.top + r.height / 2 ? 'drop-after' : 'drop-before');
+          showMark(li, e.clientY > r.top + r.height / 2 ? 'drop-after' : 'drop-before');
         } else {
-          li.classList.add('folder-target'); // 跨目录 → 移入该行所在文件夹
+          showMark(li, 'folder-target'); // 跨目录 → 移入该行所在文件夹
         }
       } else {
-        li.classList.add('folder-target');
+        showMark(li, 'folder-target');
       }
       return;
     }
     // 3. 根区域空白
-    list.classList.add('root-target');
+    showMark(list, 'root-target');
   });
 
   list.addEventListener('dragleave', (e) => {
@@ -7151,6 +7171,8 @@ function initTextEdgeHandle() {
     window.removeEventListener('pointermove', moveDuringDrag);
     window.removeEventListener('pointerup', endDrag);
     window.removeEventListener('pointercancel', endDrag);
+    window.removeEventListener('blur', endDrag);
+    endTextEdgeEffects?.(); endTextEdgeEffects = null;
     document.body.classList.remove('text-edge-dragging');
     side.classList.remove('text-edge-dragging');
     if (changed) {
@@ -7162,6 +7184,7 @@ function initTextEdgeHandle() {
     hideBar();
   };
 
+  let endTextEdgeEffects = null;
   const startIfNear = (e) => {
     if (drag || e.button !== 0 || e.pointerType === 'touch') return;
     const m = geo();
@@ -7175,11 +7198,13 @@ function initTextEdgeHandle() {
     lastY = e.clientY;
     const startWidth = (m.right - m.left) / m.scale;
     drag = { edge, width: Math.round(startWidth), startWidth, startX: e.clientX, moved: false };
+    endTextEdgeEffects?.(); endTextEdgeEffects = beginDragEffects();
     document.body.classList.add('text-edge-dragging');
     side.classList.add('text-edge-dragging');
     window.addEventListener('pointermove', moveDuringDrag);
     window.addEventListener('pointerup', endDrag);
     window.addEventListener('pointercancel', endDrag);
+    window.addEventListener('blur', endDrag);
     paint();
   };
 
@@ -7287,12 +7312,21 @@ function ensureSplit(belowId) {
   let aboveH = 0;
   let belowH = 0;
 
+  let endEffects = null;
+  let frame = 0;
+  let lastY = 0;
+  // fitBlockSizes() 会读写布局：一帧最多算一次
   const move = (e) => {
+    lastY = e.clientY;
+    if (!frame) frame = requestAnimationFrame(() => { frame = 0; apply(); });
+  };
+  const apply = () => {
+    if (startAbove === null) return;
     const pair = visibleSplitPair(belowId);
     // 可见集合在拖动途中变过（两块里有一块被藏/被换）：两个基准高度都对不上了，整次拖动作废
     if (!pair || pair.above !== startAbove) return;
     const min = 60;
-    const dy = e.clientY - startY;
+    const dy = lastY - startY;
     let a = aboveH + dy;
     let b = belowH - dy;
     if (a < min) { b -= min - a; a = min; }
@@ -7303,10 +7337,14 @@ function ensureSplit(belowId) {
     fitBlockSizes();
   };
   const up = () => {
+    if (frame) { cancelAnimationFrame(frame); frame = 0; apply(); }
+    endEffects?.(); endEffects = null;
     node.classList.remove('dragging');
     document.body.classList.remove('row-dragging');
     window.removeEventListener('pointermove', move);
     window.removeEventListener('pointerup', up);
+    window.removeEventListener('pointercancel', up);
+    window.removeEventListener('blur', up);
     startAbove = null;
     savePanels();
   };
@@ -7332,10 +7370,14 @@ function ensureSplit(belowId) {
     startY = e.clientY;
     aboveH = state.blockEls[pair.above].getBoundingClientRect().height;
     belowH = state.blockEls[pair.below].getBoundingClientRect().height;
+    lastY = e.clientY;
+    endEffects?.(); endEffects = beginDragEffects();
     node.classList.add('dragging');
     document.body.classList.add('row-dragging');
     window.addEventListener('pointermove', move);
     window.addEventListener('pointerup', up);
+    window.addEventListener('pointercancel', up);
+    window.addEventListener('blur', up);
   });
   state.splitEls[belowId] = node;
   return node;
@@ -10123,11 +10165,14 @@ function makeDraggable(el, handleSel, { fromAnywhere = false, remember = true } 
   let armed = false;      // 已按下，但还没越过阈值
   let sx = 0; let sy = 0; let ox = 0; let oy = 0;
   let suppressClick = false;
+  let frame = 0; let px = 0; let py = 0;
+  let endEffects = null;
 
   const begin = () => {
     const r = el.getBoundingClientRect();
     dragging = true;
     armed = false;
+    endEffects?.(); endEffects = beginDragEffects();
     el.classList.add('dragging');
     // 设置弹窗平时是靠 flex 居中的，要拖它得先转成 fixed 定位；
     // 用测量到的 rect 当 left/top，视觉上原地不动。
@@ -10182,11 +10227,15 @@ function makeDraggable(el, handleSel, { fromAnywhere = false, remember = true } 
       capture(e.pointerId);
       suppressClick = true;
     }
-    placeCard(el, ox + dx, oy + dy, remember);
+    // placeCard 先量卡片尺寸再写 left/top：每帧一次就够，别跟着每个指针事件跑
+    px = ox + dx; py = oy + dy;
+    if (!frame) frame = requestAnimationFrame(() => { frame = 0; if (dragging) placeCard(el, px, py, remember); });
   });
 
   const end = (e) => {
     if (!dragging && !armed) return;
+    if (frame) { cancelAnimationFrame(frame); frame = 0; if (dragging) placeCard(el, px, py, remember); }
+    endEffects?.(); endEffects = null;
     armed = false;
     dragging = false;
     el.classList.remove('dragging');

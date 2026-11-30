@@ -1,3 +1,5 @@
+import { beginDragEffects } from './glass-material.js';
+
 const initialized = new WeakSet();
 const KEY = 'reader.library.sidebarWidth';
 
@@ -7,7 +9,7 @@ export function initLibrarySidebar(home, { storage = window.localStorage, label 
   const sidebar = home.querySelector('.home-sidebar');
   if (!sidebar) return;
   initialized.add(home);
-  let preferred = null, drag = null;
+  let preferred = null, drag = null, frame = 0;
   try { const value = Number(storage.getItem(KEY)); if (Number.isFinite(value) && value >= 160) preferred = Math.min(420, value); } catch {}
   const grip = document.createElement('div');
   grip.className = 'home-sidebar-resize'; grip.tabIndex = 0;
@@ -27,6 +29,8 @@ export function initLibrarySidebar(home, { storage = window.localStorage, label 
   const finish = (cancel = false) => {
     if (!drag) return;
     const previous = drag; drag = null;
+    if (frame) { cancelAnimationFrame(frame); frame = 0; }
+    previous.endEffects();
     if (cancel) preferred = previous.preferred; else save();
     document.documentElement.classList.remove('library-sidebar-dragging');
     if (grip.hasPointerCapture(previous.id)) grip.releasePointerCapture(previous.id);
@@ -36,13 +40,21 @@ export function initLibrarySidebar(home, { storage = window.localStorage, label 
     if (event.button !== 0 || drag || getComputedStyle(home).display !== 'grid') return;
     event.preventDefault(); grip.focus({ preventScroll: true });
     drag = { id: event.pointerId, x: event.clientX, width: sidebar.offsetWidth, preferred,
-      scale: home.getBoundingClientRect().width / home.offsetWidth };
+      scale: home.getBoundingClientRect().width / home.offsetWidth, endEffects: beginDragEffects() };
     grip.setPointerCapture(event.pointerId);
     document.documentElement.classList.add('library-sidebar-dragging');
   });
+  // `fit()` measures and then writes the width variable, so it belongs in a
+  // frame callback rather than on every pointermove.
   grip.addEventListener('pointermove', event => {
     if (!drag || event.pointerId !== drag.id) return;
-    preferred = Math.max(160, Math.min(maximum(), drag.width + (event.clientX - drag.x) / drag.scale)); fit();
+    drag.point = event.clientX;
+    if (frame) return;
+    frame = requestAnimationFrame(() => {
+      frame = 0;
+      if (!drag) return;
+      preferred = Math.max(160, Math.min(maximum(), drag.width + (drag.point - drag.x) / drag.scale)); fit();
+    });
   });
   grip.addEventListener('pointerup', () => finish());
   grip.addEventListener('pointercancel', () => finish(true));

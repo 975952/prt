@@ -42,6 +42,7 @@ try {
   };
   const initial = await width();
   await drag(140);
+  assert.equal(await page.$eval('html', n => n.classList.contains('is-dragging')), false);
   assert.ok(Math.abs((await width()) - initial - 100) <= 2, '140 screen pixels = 100 layout pixels at 140% zoom');
   const saved = await width();
   await page.reload({ waitUntil: 'domcontentloaded' }); await page.waitForSelector('.home-sidebar-resize');
@@ -64,8 +65,13 @@ try {
   await drag(100); const beforeCancel = await width();
   const rect = await grip.boundingBox();
   await page.mouse.move(rect.x + 4, rect.y + 70); await page.mouse.down(); await page.mouse.move(rect.x + 80, rect.y + 70);
+  const isDragging = () => page.$eval('html', n => n.classList.contains('is-dragging'));
+  assert.equal(await isDragging(), true, 'a live drag flattens the glass via html.is-dragging');
+  assert.equal(await page.$eval('.home-sidebar', n => getComputedStyle(n).transitionDuration.split(',').every(d => parseFloat(d) === 0)), true,
+    'transitions are frozen while dragging');
   await page.keyboard.press('Escape'); await page.mouse.up(); assert.equal(await width(), beforeCancel);
   assert.equal(await page.$eval('html', n => n.classList.contains('library-sidebar-dragging')), false);
+  assert.equal(await isDragging(), false, 'the drag-effects class never outlives the drag');
   assert.equal(await page.$$eval('.home-sidebar-resize', nodes => nodes.length), 1);
   await page.screenshot({ path: path.join(scratch, 'sidebar.png') });
   assert.deepEqual(errors, []);
