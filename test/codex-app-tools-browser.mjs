@@ -165,7 +165,7 @@ await withChatHarness({ tag: 'codex-app-tools', papers }, async h => {
   pass('window loop executes appCall and posts window/app-result with windowId');
 
   /* ── Codex answer pipeline ── */
-  await page.evaluate(() => { __ctx.setPanelVisible('chat', true); __ctx.setScopeRange('paper-web');
+  await page.evaluate(() => { __ctx.setCitationDisplay('section'); __ctx.setPanelVisible('chat', true); __ctx.setScopeRange('paper-web');
     const input = document.querySelector('#chatInput'); input.value = 'What does the analog paper say on page two?';
     input.dispatchEvent(new Event('input', { bubbles: true })); window.__codexSend = __ctx.send(); });
   await page.waitForFunction(() => document.querySelector('.msg .codex-timeline[data-running="true"]'), { timeout: 15000 });

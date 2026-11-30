@@ -72,18 +72,41 @@ function quoteLink(reference, content) {
   return button;
 }
 
-/** Rendered citations are collected after each heading-delimited section.
- * The supplied HTML is already sanitized by the Markdown renderer. Run this on
- * complete answers only: streaming keeps its cheap incremental rendering path.
+/** Many answers use a bold lead-in paragraph instead of a real heading. Such a
+ * paragraph starts a new section just like an H1-H6 does, so its sources do not
+ * travel to the end of the answer. Prose that merely begins in bold is not one.
  */
-export function compactCitationDisplay(html, { label = 'Sources' } = {}) {
+function isPseudoHeading(node) {
+  if (node.nodeName !== 'P') return false;
+  const parts = [...node.childNodes].filter(child => child.nodeType !== 3 || child.textContent.trim());
+  if (!parts.length || !/^(STRONG|B)$/.test(parts[0].nodeName)) return false;
+  if (parts.length === 1) return true;
+  return parts.length === 2 && parts[1].nodeType === 3 && /^[:：]?$/.test(parts[1].textContent.trim());
+}
+
+/** Where a new citation group starts. 'paragraph' ends a group after every
+ * top-level block; 'section' keeps whole sections together, delimited by real
+ * headings, thematic breaks and bold pseudo-headings.
+ */
+export function citationGroupBreak(node, mode = 'section') {
+  if (mode === 'paragraph') return true;
+  return /^H[1-6]$/.test(node.nodeName) || node.nodeName === 'HR' || isPseudoHeading(node);
+}
+
+/** Rendered citations are collected after each section or paragraph, as the
+ * 「引用显示」preference asks. The supplied HTML is already sanitized by the
+ * Markdown renderer. Run this on complete answers only: streaming keeps its
+ * cheap incremental rendering path, and 'inline' keeps every reference in place.
+ */
+export function compactCitationDisplay(html, { label = 'Sources', mode = 'section' } = {}) {
+  if (mode === 'inline') return html;
   if (!String(html || '').includes('class="page-ref')) return html;
   const holder = document.createElement('div');
   holder.innerHTML = html;
   const groups = [];
   let group = [];
   for (const node of [...holder.childNodes]) {
-    if (/^H[1-6]$/.test(node.nodeName) && group.length) { groups.push(group); group = []; }
+    if (group.length && citationGroupBreak(node, mode)) { groups.push(group); group = []; }
     group.push(node);
   }
   if (group.length) groups.push(group);

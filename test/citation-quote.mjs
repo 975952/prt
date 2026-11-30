@@ -459,7 +459,32 @@ try {
     JSON.stringify(comboRefs.refs));
   check('组合页码不残留原始〔p. 文本', !/〔\s*p\./.test(comboRefs.text), comboRefs.text.slice(0, 120));
 
-  /* Repeated inline page labels become one source per section, including saved answers. */
+  /* Citation display defaults to inline: page labels stay inside their sentence. */
+  const inlineInfo = await page.evaluate(() => {
+    const box = document.createElement('div');
+    box.innerHTML = window.__ctx.renderAnswerHTML('First claim.〔p.5〕 Second claim.〔p.3〕\n\nThird claim.〔p.5〕');
+    return { mode: window.__ctx.citationDisplay, rows: box.querySelectorAll('.citation-sources').length,
+      prose: [...box.querySelectorAll('p .page-ref')].map(button => button.dataset.page) };
+  });
+  check('引用显示默认句中页码，不生成来源行', inlineInfo.mode === 'inline' && inlineInfo.rows === 0
+    && JSON.stringify(inlineInfo.prose) === JSON.stringify(['5', '3', '5']), JSON.stringify(inlineInfo));
+  const paragraphInfo = await page.evaluate(() => {
+    window.__ctx.setCitationDisplay('paragraph');
+    const box = document.createElement('div');
+    box.innerHTML = window.__ctx.renderAnswerHTML('First claim.〔p.5〕 Second claim.〔p.3〕\n\nThird claim.〔p.5〕');
+    return [...box.children].map(node => node.classList.contains('citation-sources')
+      ? [...node.querySelectorAll('.page-ref')].map(button => button.dataset.page).join(',') : node.nodeName);
+  });
+  check('段落模式在每个含引用的段落之后放来源行', JSON.stringify(paragraphInfo) === JSON.stringify(['P', '5,3', 'P', '5']), JSON.stringify(paragraphInfo));
+  const pseudoInfo = await page.evaluate(() => {
+    window.__ctx.setCitationDisplay('section');
+    const box = document.createElement('div');
+    box.innerHTML = window.__ctx.renderAnswerHTML('**Problem**\n\nA claim.〔p.5〕\n\n**Method:**\n\nAnother claim.〔p.3〕\n\n---\n\nA closing claim.〔p.7〕');
+    return [...box.querySelectorAll('.citation-sources')].map(node => [...node.querySelectorAll('.page-ref')].map(button => button.dataset.page).join(','));
+  });
+  check('小节模式也按加粗伪标题与分隔线分组，而不是全部堆到末尾', JSON.stringify(pseudoInfo) === JSON.stringify(['5', '3', '7']), JSON.stringify(pseudoInfo));
+
+  /* Section display: repeated inline page labels become one source per section, including saved answers. */
   answerOverride = `## Problem\n\nA first finding.〔p.5〕 Another observation.〔p.5〕\n\n`
     + `> ${snippet}〔p.5‖${snippet}〕\n\nThe same page supports the conclusion.〔p.5〕\n\n`
     + `## Method\n\nA separate section still has its own source.〔p.5〕 Additional evidence.〔p.3〕`;
