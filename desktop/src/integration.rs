@@ -169,9 +169,10 @@ pub fn legacy_notes(params: &Value) -> Result<Value> {
     let hub = HUB.get().ok_or(error("INTEGRATION_UNAVAILABLE"))?;
     Ok(hub.library.legacy_notes(params, &local_actor())?)
 }
-pub fn pin_pdf(params: &Value) -> Result<Vec<u8>> {
+/// `/api/pdf` 用：共享同一份已校验字节，Range 请求不再重读重算整本书。
+pub fn pin_pdf_shared(params: &Value) -> Result<std::sync::Arc<Vec<u8>>> {
     let hub = HUB.get().ok_or(error("INTEGRATION_UNAVAILABLE"))?;
-    Ok(hub.library.pin_pdf(params, &local_actor())?)
+    Ok(hub.library.pin_pdf_shared(params, &local_actor(), &|| Ok(()))?)
 }
 pub fn import_pdf(destination: &str, bytes: &[u8], operation_id: &str) -> Result<Value> {
     let hub = HUB.get().ok_or(error("INTEGRATION_UNAVAILABLE"))?;

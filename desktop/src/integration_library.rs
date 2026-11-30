@@ -4,7 +4,7 @@ use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 #[path = "integration_library_fs.rs"]
@@ -201,8 +201,27 @@ impl IntegrationLibrary {
     pub fn migration_enabled(&self) -> Result<bool> {
         self.run(|service| Ok(service.value["migration"]["enabled"] == true))
     }
-    pub fn pin_pdf(&self, params: &Value, actor: &Value) -> Result<Vec<u8>> {
-        self.pin_pdf_checked(params, actor, &unchecked)
+    /// 返回共享字节：/api/pdf 的 Range 请求一次打开要来几百次，
+    /// 每次都重读 + 重算整份 SHA-256 的话，上百 MB 的书要卡上一分钟。
+    pub fn pin_pdf_shared(&self, params: &Value, actor: &Value, check: Check) -> Result<Arc<Vec<u8>>> {
+        keys(params, &["paperId", "documentRevision"])?;
+        let paper_id = id(&params["paperId"])?;
+        let requested = revision(&params["documentRevision"])?;
+        authorize(actor, "read", Some(paper_id), check)?;
+        self.run(|service| {
+            service.scan()?;
+            let paper = service.raw_paper(paper_id, false)?;
+            if paper["documentRevision"] != requested { return Err(err("DOCUMENT_CHANGED")); }
+            let path = service.papers.join(pdf_path(text(&paper["path"])?, false)?);
+            let expected = paper["contentHash"].clone();
+            let (verified, bytes) = service.pinned_bytes(&path)?;
+            if expected != format!("sha256:{}", verified.hash) {
+                service.pinned = None;
+                return Err(err("DOCUMENT_CHANGED"));
+            }
+            authorize(actor, "read", Some(paper_id), check)?;
+            Ok(bytes)
+        })
     }
     pub fn import_pdf(&self, destination: &str, bytes: &[u8], operation_id: &str, actor: &Value) -> Result<Value> {
         local_admin(actor, &unchecked)?;
@@ -213,20 +232,7 @@ impl IntegrationLibrary {
         self.run(|service| service.legacy_notes(params, actor))
     }
     pub fn pin_pdf_checked(&self, params: &Value, actor: &Value, check: Check) -> Result<Vec<u8>> {
-        keys(params, &["paperId", "documentRevision"])?;
-        let paper_id = id(&params["paperId"])?;
-        let requested = revision(&params["documentRevision"])?;
-        authorize(actor, "read", Some(paper_id), check)?;
-        self.run(|service| {
-            service.scan()?;
-            let paper = service.raw_paper(paper_id, false)?;
-            if paper["documentRevision"] != requested { return Err(err("DOCUMENT_CHANGED")); }
-            let path = service.papers.join(pdf_path(text(&paper["path"])?, false)?);
-            let (verified, bytes) = read_verified(&path, MAX_PDF, true, true, None)?;
-            if paper["contentHash"] != format!("sha256:{}", verified.hash) { return Err(err("DOCUMENT_CHANGED")); }
-            authorize(actor, "read", Some(paper_id), check)?;
-            Ok(bytes)
-        })
+        Ok(self.pin_pdf_shared(params, actor, check)?.as_ref().clone())
     }
 }
 
@@ -237,8 +243,23 @@ struct Service {
     file: PathBuf,
     value: Value,
     cache: HashMap<PathBuf, VerifiedPdf>,
+    /// 最近一次交出去的 PDF 字节（只留一份）。文件身份戳没变就直接复用，不重读不重算哈希。
+    pinned: Option<(PathBuf, VerifiedPdf, Arc<Vec<u8>>)>,
 }
 impl Service {
+    /// 拿到 `path` 的已校验字节：身份戳（文件 ID / 长度 / 修改时间）与上次一致时复用缓存，
+    /// 只做一次 stat 与目录链校验；变了才整份重读并重新计算哈希。
+    fn pinned_bytes(&mut self, path: &Path) -> Result<(VerifiedPdf, Arc<Vec<u8>>)> {
+        if let Some((saved_path, saved, bytes)) = self.pinned.as_ref().filter(|(p, _, _)| p == path) {
+            let (fresh, _) = read_verified(saved_path, MAX_PDF, false, true, Some(saved))?;
+            if fresh.stamp == saved.stamp && fresh.hash == saved.hash { return Ok((fresh, Arc::clone(bytes))); }
+        }
+        self.pinned = None;
+        let (verified, bytes) = read_verified(path, MAX_PDF, true, true, None)?;
+        let bytes = Arc::new(bytes);
+        self.pinned = Some((path.to_path_buf(), verified.clone(), Arc::clone(&bytes)));
+        Ok((verified, bytes))
+    }
     fn legacy_notes(&mut self, params: &Value, actor: &Value) -> Result<Value> {
         local_admin(actor, &unchecked)?;
         keys(params, &["legacyDocId", "paperId", "action", "items"])?;
@@ -286,7 +307,7 @@ impl Service {
         if data == papers { return Err(err("UNSAFE_PATH")); }
         let root = subdirectory(&data, ROOT)?;
         let file = root.join("library.json");
-        let mut service = Self { data, papers, root, file, value: Value::Null, cache: HashMap::new() };
+        let mut service = Self { data, papers, root, file, value: Value::Null, cache: HashMap::new(), pinned: None };
         if optional_metadata(&service.file)?.is_some() {
             let (value, _) = read_json(&service.file)?;
             if value["format"] != 1 || !value["plans"].is_object() || !value["removed"].is_object() || !value["operations"].is_object()

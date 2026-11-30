@@ -129,6 +129,25 @@ async function check(backend) {
     const range = await raw(current.url, { headers: { Range: 'bytes=0-4' } });
     assert.equal(range.status, 206);
     assert.equal(await range.text(), '%PDF-');
+    // pdf.js 对大文件按块来几百个 Range 请求，后端现在复用同一份已校验字节（修前每块都
+    // 重读 + 重算整份 SHA-256，94 MB 的书要 62 s 才打开）。耗时由 test/perf/exe-open-big.mjs 量；
+    // 这里盯正确性：复用缓存后的分块必须拼回原文件，文件被换掉时不能再交旧字节。
+    const whole = Buffer.from(await (await raw(current.url)).arrayBuffer());
+    const chunks = [];
+    const step = Math.max(1, Math.floor(whole.length / 12));
+    for (let i = 0; i < 12; i++) {
+      const start = i * step, end = i === 11 ? whole.length - 1 : start + step - 1;
+      const slice = await raw(current.url, { headers: { Range: `bytes=${start}-${end}` } });
+      assert.equal(slice.status, 206);
+      chunks.push(Buffer.from(await slice.arrayBuffer()));
+    }
+    assert.deepEqual(Buffer.concat(chunks), whole, 'cached ranges must reassemble the exact file');
+    // 文件被换掉时缓存不能继续交旧字节：改内容后同一个 revision 必须报 409。
+    const pdfOnDisk = path.join(papers, 'renamed', 'same.pdf');
+    const original = await fs.readFile(pdfOnDisk);
+    await fs.writeFile(pdfOnDisk, Buffer.concat([original, Buffer.from('\n% changed\n')]));
+    assert.equal((await raw(current.url, { headers: { Range: 'bytes=0-4' } })).status, 409);
+    await fs.writeFile(pdfOnDisk, original);
     await request('/api/folders?path=renamed&mode=recursive', 'DELETE');
     assert(!((await request('/api/papers')).papers.some(entry => entry.paperId === initial.paperId)));
     const history = await call('list_operations');

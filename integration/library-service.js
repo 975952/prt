@@ -1119,14 +1119,44 @@ class IntegrationLibrary {
       keys(params, ['paperId', 'documentRevision']);
       authorize(actor, 'read', id(params.paperId));
       const requested = revision(params.documentRevision);
-      await this.scan();
-      const paper = this.rawPaper(params.paperId);
+      // 已经取过的同一份文件（Range 请求会来几百次）跳过整库扫描：下面的
+      // pinnedBytes 仍会 stat 一次身份戳，contentHash 也仍要对上，文件被换掉照样报错。
+      let paper = this.pinned
+        ? this.state.registry.papers.find((candidate) => candidate.paperId === params.paperId && candidate.status === 'active')
+        : null;
+      if (!paper || paper.documentRevision !== requested
+        || this.pinned.target !== path.join(this.papers, pdfPath(paper.path))) {
+        await this.scan();
+        paper = this.rawPaper(params.paperId);
+      }
       if (requested !== paper.documentRevision) fail('DOCUMENT_CHANGED');
-      const verified = await readVerified(path.join(this.papers, pdfPath(paper.path)), MAX_PDF, { pdf: true });
-      if ('sha256:' + verified.hash !== paper.contentHash) fail('DOCUMENT_CHANGED');
+      const target = path.join(this.papers, pdfPath(paper.path));
+      const verified = await this.pinnedBytes(target);
+      if ('sha256:' + verified.hash !== paper.contentHash) {
+        this.pinned = null;
+        fail('DOCUMENT_CHANGED');
+      }
       authorize(actor, 'read', paper.paperId);
       return { paper: this.publicPaper(paper), bytes: verified.bytes };
     });
+  }
+
+  /**
+   * 已校验的 PDF 字节，只留最近一份。/api/pdf 的 Range 请求一次打开要来几百次，
+   * 每次都重读 + 重算整份 SHA-256 的话，上百 MB 的书要卡上一分钟。
+   * 身份戳（文件 ID / 长度 / 修改时间）没变就复用，变了才整份重读。
+   */
+  async pinnedBytes(target) {
+    const saved = this.pinned?.target === target ? this.pinned : null;
+    if (saved) {
+      const probe = new Map([[target, { hash: saved.hash, stamp: saved.stamp, fileId: saved.fileId }]]);
+      const fresh = await readVerified(target, MAX_PDF, { keep: false, pdf: true, cache: probe });
+      if (fresh.stamp === saved.stamp && fresh.hash === saved.hash) return { ...fresh, bytes: saved.bytes };
+    }
+    this.pinned = null;
+    const verified = await readVerified(target, MAX_PDF, { keep: true, pdf: true });
+    this.pinned = { target, hash: verified.hash, stamp: verified.stamp, fileId: verified.fileId, bytes: verified.bytes };
+    return verified;
   }
 
   legacyNotes(params, actor) {
