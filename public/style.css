@@ -1818,6 +1818,44 @@ body.text-edge-dragging { user-select: none; -webkit-user-select: none; }
 .page.cite-hot .textLayer,
 .page.cite-hot .textLayer :is(span, br) { cursor: pointer; }
 
+/* PDF 自带链接（目录 / 图表引用 / 网址）：和 [n] 一样不吃鼠标事件，点击按坐标判（pdfview.js linkAt） */
+.pdf-link { position: absolute; border-radius: 2px; pointer-events: none; transition: background .1s, box-shadow .1s; }
+.pdf-link.hot { background: color-mix(in srgb, var(--accent) 12%, transparent); box-shadow: inset 0 -1.5px 0 color-mix(in srgb, var(--accent) 70%, transparent); }
+/* 悬停在位图上：提示可以点开看大图 */
+.page.figure-hot .textLayer,
+.page.figure-hot .textLayer :is(span, br) { cursor: zoom-in; }
+/* 文内链接跳转后出现几秒的「返回」按钮（Alt+← 同效） */
+.link-back {
+  position: absolute; left: 16px; bottom: 16px; z-index: 6;
+  border: 1px solid var(--border-strong); border-radius: 999px; padding: 6px 14px;
+  background: var(--bg-elev); color: var(--fg); box-shadow: var(--shadow);
+  font-size: var(--ui-fs-sm, 12.5px); cursor: pointer;
+}
+.link-back:hover, .link-back:focus-visible { background: var(--accent-soft); color: var(--accent); }
+.link-back.hidden { display: none; }
+
+/* 看大图（image-viewer.js） */
+.image-viewer {
+  position: fixed; inset: 0; z-index: 10000; display: flex; flex-direction: column;
+  background: rgba(12, 12, 10, .88); color: #f3f1ea; outline: none;
+}
+.image-viewer-bar { display: flex; align-items: center; gap: 12px; padding: 8px 12px; flex: 0 0 auto; font-size: 13px; }
+.image-viewer-title { font-weight: 600; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.image-viewer-hint { flex: 1 1 auto; min-width: 0; opacity: .65; font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.image-viewer-close {
+  flex: 0 0 auto; width: 32px; height: 32px; border-radius: 50%; border: 1px solid rgba(255, 255, 255, .25);
+  background: rgba(255, 255, 255, .08); color: inherit; font-size: 15px; cursor: pointer;
+}
+.image-viewer-close:hover, .image-viewer-close:focus-visible { background: rgba(255, 255, 255, .2); }
+.image-viewer-stage { position: relative; flex: 1 1 auto; min-height: 0; overflow: hidden; touch-action: none; cursor: grab; }
+.image-viewer.panning .image-viewer-stage { cursor: grabbing; }
+.image-viewer-media {
+  position: absolute; left: 50%; top: 50%; max-width: none; max-height: none;
+  transform-origin: center center; will-change: transform; user-select: none;
+  background: #fff; box-shadow: 0 8px 40px rgba(0, 0, 0, .5);
+}
+.msg .text img { cursor: zoom-in; }
+
 .cite-actions { display: flex; gap: 6px; padding: 8px 10px; border-bottom: 1px solid var(--border); background: var(--bg-sunken); }
 .cite-actions button {
   border: 1px solid var(--border-strong); background: var(--bg); color: var(--fg-dim);

@@ -1148,4 +1148,14 @@ Object.assign(en, {
   '在书架里找到了，点击论文卡片即可打开。': 'Found in your library. Click a paper card to open it.',
   '找到了这些论文来源。': 'Here are the matching paper sources.',
   '这次的查找结果如下。': 'Here is the result of this search.',
+  /* 正文链接跳转 / 看大图（pdf-link-actions.js、image-viewer.js） */
+  '没有可显示的图片': 'No image to show',
+  '查看图片': 'View image',
+  '滚轮缩放 · 拖动平移 · 双击切换原始大小 · Esc 关闭': 'Scroll to zoom · drag to pan · double-click for actual size · Esc to close',
+  '返回': 'Back',
+  '返回跳转前的位置（Alt+←）': 'Back to where you were (Alt+Left)',
+  '这个链接指向的位置在文档里找不到': 'This link points to a place that is not in the document',
+  '这个链接不能在应用外打开': 'This link cannot be opened outside the app',
+  '第 {0} 页的图片': 'Image on page {0}',
+  '图片渲染失败：{0}': 'Could not render the image: {0}',
 });

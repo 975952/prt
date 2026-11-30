@@ -4370,16 +4370,19 @@ pub fn open_url(rq: Request, raw_query: &str) {
     if url.chars().count() > 2000 {
         return send_json(rq, 400, &err_json("url 过长"));
     }
-    if !is_external_url(&url) {
-        return send_json(rq, 400, &err_json("只允许打开 http/https 链接"));
+    if !is_openable_url(&url) {
+        return send_json(rq, 400, &err_json("只允许打开 http/https/mailto 链接"));
     }
     match open_in_browser(&url) {
         Ok(()) => {
-            store::log_line(&format!("[open] 已交给系统浏览器: {}", url));
+            // 邮件地址属于个人信息：日志里只记协议
+            let shown = if is_mailto_url(&url) { "mailto:…" } else { url.as_str() };
+            store::log_line(&format!("[open] 已交给系统浏览器: {}", shown));
             send_json(rq, 200, &json!({ "ok": true, "url": url }))
         }
         Err(e) => {
-            store::log_line(&format!("[open] 打开失败: {} ({})", url, e));
+            let shown = if is_mailto_url(&url) { "mailto:…" } else { url.as_str() };
+            store::log_line(&format!("[open] 打开失败: {} ({})", shown, e));
             send_json(rq, 500, &err_json(&e))
         }
     }

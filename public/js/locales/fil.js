@@ -1843,5 +1843,14 @@ export const fil = {
   "已删除文件夹「{0}」，子文件夹与论文已保留结构并移至「{1}」": "Nabura ang folder na “{0}”; napanatili ang istruktura ng mga subfolder at papel at nailipat sa “{1}”",
   "在书架里找到了，点击论文卡片即可打开。": "Nakita sa aklatan mo. I-click ang card ng papel upang buksan.",
   "找到了这些论文来源。": "Narito ang mga katugmang pinagmulan ng papel.",
-  "这次的查找结果如下。": "Narito ang resulta ng paghahanap na ito."
+  "这次的查找结果如下。": "Narito ang resulta ng paghahanap na ito.",
+  "没有可显示的图片": "Walang larawang maipapakita",
+  "查看图片": "Tingnan ang larawan",
+  "滚轮缩放 · 拖动平移 · 双击切换原始大小 · Esc 关闭": "Mag-scroll para mag-zoom · i-drag para igalaw · i-double-click para sa tunay na laki · Esc para isara",
+  "返回": "Bumalik",
+  "返回跳转前的位置（Alt+←）": "Bumalik sa dating posisyon (Alt+Kaliwa)",
+  "这个链接指向的位置在文档里找不到": "Tumuturo ang link na ito sa lugar na wala sa dokumento",
+  "这个链接不能在应用外打开": "Hindi mabubuksan ang link na ito sa labas ng app",
+  "第 {0} 页的图片": "Larawan sa pahina {0}",
+  "图片渲染失败：{0}": "Hindi ma-render ang larawan: {0}"
 };

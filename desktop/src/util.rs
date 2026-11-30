@@ -417,6 +417,20 @@ pub fn is_external_url(url: &str) -> bool {
     lower.starts_with("http://") || lower.starts_with("https://")
 }
 
+/// PDF 里的「联系作者」链接：`mailto:` 交给系统默认邮件程序。
+/// 只放行没有空白 / 控制字符 / 引号的地址，其它协议仍然一律拒绝。
+pub fn is_mailto_url(url: &str) -> bool {
+    let s = url.trim();
+    s.len() > 7
+        && s.get(..7).is_some_and(|p| p.eq_ignore_ascii_case("mailto:"))
+        && !s.chars().any(|c| c.is_whitespace() || c.is_control() || c == '"')
+}
+
+/// `/api/open-url` 能交给系统处理的地址：http(s) 或 mailto。
+pub fn is_openable_url(url: &str) -> bool {
+    is_external_url(url) || is_mailto_url(url)
+}
+
 /// 用系统默认浏览器打开链接。
 ///
 /// 为什么需要它：应用是 WebView2 外壳，页面里的 `<a target="_blank">` 默认什么都不会发生
@@ -428,8 +442,8 @@ pub fn is_external_url(url: &str) -> bool {
 /// （`?q=a&b=c`），用 cmd 会被截断甚至执行到半截命令。
 pub fn open_in_browser(url: &str) -> Result<(), String> {
     let url = url.trim();
-    if !is_external_url(url) {
-        return Err("只允许打开 http/https 链接".to_string());
+    if !is_openable_url(url) {
+        return Err("只允许打开 http/https/mailto 链接".to_string());
     }
     #[cfg(windows)]
     {
@@ -491,6 +505,19 @@ pub fn normalize_chat_url(base_url: &str) -> Result<String, String> {
 mod tests {
     use super::*;
     use std::time::{SystemTime, UNIX_EPOCH};
+
+    #[test]
+    fn openable_urls_allow_only_web_and_mail() {
+        assert!(is_openable_url("https://example.com/a?b=1&c=2"));
+        assert!(is_openable_url("mailto:author@example.com"));
+        assert!(is_openable_url("MAILTO:author@example.com?subject=Paper"));
+        assert!(!is_openable_url("mailto:"));
+        assert!(!is_openable_url("mailto:a@b.com\" & calc"));
+        assert!(!is_openable_url("mailto:a@b.com x"));
+        assert!(!is_openable_url("file:///C:/Windows/win.ini"));
+        assert!(!is_openable_url("javascript:alert(1)"));
+        assert!(!is_external_url("mailto:author@example.com"), "fetch paths stay http(s)-only");
+    }
 
     #[test]
     fn portable_storage_stays_next_to_executable() {

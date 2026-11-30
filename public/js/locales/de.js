@@ -1843,7 +1843,16 @@ export const de = {
   "已删除文件夹「{0}」，子文件夹与论文已保留结构并移至「{1}」": "Ordner „{0}“ gelöscht; Unterordner und Dokumente mit gleicher Struktur nach „{1}“ verschoben",
   "在书架里找到了，点击论文卡片即可打开。": "In der Bibliothek gefunden. Zum Öffnen auf eine Dokumentkarte klicken.",
   "找到了这些论文来源。": "Hier sind die passenden Dokumentquellen.",
-  "这次的查找结果如下。": "Hier ist das Ergebnis dieser Suche."
+  "这次的查找结果如下。": "Hier ist das Ergebnis dieser Suche.",
+  "没有可显示的图片": "Kein Bild zum Anzeigen",
+  "查看图片": "Bild ansehen",
+  "滚轮缩放 · 拖动平移 · 双击切换原始大小 · Esc 关闭": "Scrollen zoomt · Ziehen verschiebt · Doppelklick für Originalgröße · Esc schließt",
+  "返回": "Zurück",
+  "返回跳转前的位置（Alt+←）": "Zurück zur vorherigen Stelle (Alt+Links)",
+  "这个链接指向的位置在文档里找不到": "Dieser Link zeigt auf eine Stelle, die es im Dokument nicht gibt",
+  "这个链接不能在应用外打开": "Dieser Link kann nicht außerhalb der App geöffnet werden",
+  "第 {0} 页的图片": "Bild auf Seite {0}",
+  "图片渲染失败：{0}": "Bild konnte nicht gerendert werden: {0}"
 };
 
 export const deSingular = {
