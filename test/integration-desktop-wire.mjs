@@ -89,6 +89,7 @@ try {
   assert.equal((await request('/api/integration/conversation', { ...accessOptions, expectedRevision: 1 })).accessMode, 'full');
   assert.equal((await request('/api/integration/conversation', { ...accessOptions, accessMode: 'read-only', expectedRevision: 2 })).accessMode, 'read-only');
   // The chosen connection stays the default for new conversations; automatic preparation does not overwrite it.
+  // The last chosen permission is remembered too (read-only here, after the toggle above ended on read-only).
   const inherited = await request('/api/integration/conversation', { action: 'get', conversationId: 'fixture-desktop-next' });
   assert.equal(inherited.accessMode, 'read-only');
   assert.deepEqual([inherited.provider, inherited.paperIds, inherited.revision], ['codex', '*', 0]);

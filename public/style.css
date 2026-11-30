@@ -58,12 +58,16 @@
   --ai-opacity: 1;
   --surface-opacity: 1;
 
-  /* ── 界面尺度 —— 由「设置 → 阅读助手样式」控制，和阅读字号互相独立 ──
+  /* ── 界面尺度 —— --ui-fs-app 由「设置 → 阅读外观 → 界面字号」控制，和阅读字号互相独立 ──
      --ui-fs     只带界面文字（body / 列表 / 标签 / 状态栏 / 面板头 / 文本框文字），
-                 它的派生档位一律是「--ui-fs ± npx」；
+                 它自己与所有派生档位都从 --ui-fs-app calc 出来；
      --ctl-scale 只带控件尺寸（高度 / 内边距 / 控件字号），
-     两者都不出现 --ai-fs / --ai-lh / --ai-code-fs（阅读字号），也不互相引用。 */
-  --ui-fs: 13.5px;        /* 界面基准字号（body） */
+     两者都不出现 --ai-fs / --ai-lh / --ai-code-fs（阅读字号），也不互相引用，
+     也都不参与 PDF 页面的渲染比例。 */
+  /* --ui-fs-app = 「设置 → 阅读外观 → 界面字号」（app.js applyUiStyle / startup.js 写入），
+     其余界面字号一律由它 calc 派生；PDF 页面渲染比例不读这些变量。 */
+  --ui-fs-app: 13.5px;
+  --ui-fs: var(--ui-fs-app);  /* 界面基准字号（body） */
   --ui-fs-lg: calc(var(--ui-fs) - 1px);      /* 12.5px 档：文档名 / 副标题 / 文本框 */
   --ui-fs-md: calc(var(--ui-fs) - 1.5px);    /* 12px 档：左栏列表 / 小标题 */
   --ui-fs-sm: calc(var(--ui-fs) - 2px);      /* 11.5px 档：面板头 / 状态栏 / 标签 */
@@ -1050,7 +1054,7 @@ body.reading .home { display: none; }
 .library-sidebar-dragging, .library-sidebar-dragging * { cursor: col-resize !important; user-select: none !important; }
 .home-brand { display: flex; align-items: center; gap: 10px; padding: 0 12px 34px; }
 .home-brand > div { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
-.home-brand strong { font-size: 24px; font-weight: 650; letter-spacing: -.8px; line-height: 1.2; }
+.home-brand strong { font-size: calc(var(--ui-fs-app) + 10.5px); font-weight: 650; letter-spacing: -.8px; line-height: 1.2; }
 .home-brand span { font-size: var(--ui-fs-sm); color: var(--fg-dim); }
 .home-nav { display: grid; gap: 5px; }
 .home-nav-btn { display: flex; align-items: center; gap: 10px; width: 100%; min-width: 0; min-height: 40px; padding: 9px 12px; border: 1px solid transparent; border-radius: 7px; background: none; text-align: left; color: var(--fg-dim); font-size: var(--ui-fs); }
@@ -1080,7 +1084,7 @@ body.reading .home { display: none; }
 .home-head-title { min-width: 0; }
 .home-head-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 10px; min-width: 0; max-width: 100%; }
 .home-eyebrow { margin: 0 0 10px; font-size: var(--ui-fs-sm); color: var(--fg-faint); }
-.home-head h1 { font-size: 25px; line-height: 1.3; font-weight: 650; margin: 0; overflow-wrap: anywhere; }
+.home-head h1 { font-size: calc(var(--ui-fs-app) + 11.5px); line-height: 1.3; font-weight: 650; margin: 0; overflow-wrap: anywhere; }
 .home-description { margin: 9px 0 0; color: var(--fg-dim); font-size: var(--ui-fs); line-height: 1.6; }
 .home-open {
   display: inline-flex; align-items: center; gap: 8px; justify-content: center; flex-shrink: 0;
@@ -1184,7 +1188,7 @@ body.reading .home { display: none; }
   .home-sidebar { padding: 28px 10px 18px; }
   .home-workspace { padding: 30px 24px 24px; }
   .home-head { gap: 16px; }
-  .home-head h1 { font-size: 25px; }
+  .home-head h1 { font-size: calc(var(--ui-fs-app) + 11.5px); }
   .home-list.home-card-list { grid-template-columns: repeat(auto-fill, minmax(min(100%, 190px), 1fr)); gap: 14px; }
 }
 @container bookshelf (max-width: 700px) {
@@ -1680,14 +1684,16 @@ body.text-edge-dragging { user-select: none; -webkit-user-select: none; }
 /* 设置：左列竖排分类 + 右侧对应面板（替代原来一长条滚动的字段表）。
    窄窗口自动变成「上排分类横滑 + 下面内容」。 */
 .settings-box {
-  --ui-fs: 16px; --ui-fs-lg: 15px; --ui-fs-md: 15px; --ui-fs-sm: 14px; --ui-fs-xs: 13px; --ui-fs-2xs: 12px;
+  /* 设置弹窗比正文大一档，但同样跟随界面字号（默认值即 16/15/15/14/13/12px） */
+  --ui-fs: calc(var(--ui-fs-app) + 2.5px); --ui-fs-lg: calc(var(--ui-fs-app) + 1.5px); --ui-fs-md: calc(var(--ui-fs-app) + 1.5px);
+  --ui-fs-sm: calc(var(--ui-fs-app) + .5px); --ui-fs-xs: calc(var(--ui-fs-app) - .5px); --ui-fs-2xs: calc(var(--ui-fs-app) - 1.5px);
   display: flex; flex-direction: column; width: min(1000px, 94vw);
   height: min(820px, 90vh); height: min(820px, 90dvh); max-height: calc(100dvh - 24px);
   overflow: hidden; padding: 22px 24px 16px; border-radius: 20px; font-size: var(--ui-fs);
 }
-.settings-box .field :is(input:not([type="range"]), select, textarea) { font-size: 15px; line-height: 1.5; }
-.settings-box .modal-foot :is(button, .primary) { font-size: 14px; }
-.settings-box .modal-head { font-size: 18px; margin-bottom: 20px; }
+.settings-box .field :is(input:not([type="range"]), select, textarea) { font-size: var(--ui-fs-lg); line-height: 1.5; }
+.settings-box .modal-foot :is(button, .primary) { font-size: var(--ui-fs-sm); }
+.settings-box .modal-head { font-size: calc(var(--ui-fs-app) + 4.5px); margin-bottom: 20px; }
 .settings-box .modal-head { flex: 0 0 auto; }
 .settings-body { display: flex; align-items: stretch; flex: 1 1 auto; min-height: 0; overflow: hidden; }
 @media (max-height: 600px) {
@@ -1708,7 +1714,7 @@ body.text-edge-dragging { user-select: none; -webkit-user-select: none; }
 .settings-nav-item.on { background: var(--accent-soft); border-color: var(--border); color: var(--accent); font-weight: 600; }
 .settings-nav-item:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 .settings-panes { flex: 1 1 auto; min-width: 0; min-height: 0; overflow-y: auto; scrollbar-gutter: stable; padding: 2px 4px 16px 24px; }
-.settings-pane-title { color: var(--fg); font-size: 21px; font-weight: 650; margin-bottom: 6px; }
+.settings-pane-title { color: var(--fg); font-size: calc(var(--ui-fs-app) + 7.5px); font-weight: 650; margin-bottom: 6px; }
 .settings-pane-sub { color: var(--fg-dim); font-size: var(--ui-fs-sm); line-height: 1.65; margin-bottom: 22px; }
 .settings-pane > .field { margin-bottom: 13px; }
 .settings-pane > .field:last-child { margin-bottom: 0; }

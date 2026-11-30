@@ -56,17 +56,24 @@ try {
   assert.equal(newFull.paperIds, '*');
   assert.equal(newFull.accessMode, 'full');
   assert.equal((await config({ ...accessSettings, expectedRevision: 1 })).accessMode, 'full');
-  // The chosen connection and model stay the default for every later conversation.
+  // The chosen connection, model and permission stay the default for every later conversation
+  // (a new conversation that dropped back to read-only read as "full access reverted by itself").
   const inherited = await config({ action: 'get', conversationId: 'new_after_choice' });
-  assert.equal(inherited.accessMode, 'read-only');
+  assert.equal(inherited.accessMode, 'full');
   assert.deepEqual([inherited.provider, inherited.model, inherited.paperIds, inherited.revision], ['codex', 'gpt-fixture', '*', 0]);
   // Automatic first-send preparation (remember:false) does not overwrite the user's choice.
   await config({ action: 'configure', conversationId: 'legacy_local', provider: 'local', model: '', paperIds: [], expectedRevision: 0, remember: false });
   assert.equal((await config({ action: 'get', conversationId: 'new_after_legacy' })).provider, 'codex');
   await config({ action: 'configure', conversationId: 'chose_local', provider: 'local', model: '', paperIds: [], expectedRevision: 0 });
   assert.equal((await config({ action: 'get', conversationId: 'new_after_local' })).provider, 'local');
+  // Selecting the original model connection stores read-only for that conversation but keeps the
+  // remembered Codex permission, so a later Codex conversation still opens with full access.
+  assert.equal((await config({ action: 'get', conversationId: 'chose_local' })).accessMode, 'read-only');
+  assert.equal((await config({ action: 'get', conversationId: 'new_after_local' })).accessMode, 'full');
   await config({ action: 'configure', conversationId: 'chose_codex_again', provider: 'codex', model: 'gpt-fixture', paperIds: '*', expectedRevision: 0 });
-  assert.equal((await config({ action: 'configure', provider: 'codex', model: '', paperIds: [paperId], expectedRevision: 0 })).revision, 1);
+  assert.equal((await config({ action: 'get', conversationId: 'inherits_full' })).accessMode, 'full');
+  // The rest of this suite exercises a read-only conversation, so it chooses read-only explicitly.
+  assert.equal((await config({ action: 'configure', provider: 'codex', model: '', paperIds: [paperId], expectedRevision: 0, accessMode: 'read-only' })).revision, 1);
   const gate = new Promise(resolve => { releasePaper = resolve; });
   let entered;
   const pendingPaper = new Promise(resolve => { entered = resolve; });

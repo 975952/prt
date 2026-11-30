@@ -28,6 +28,8 @@ mod tests {
     fn index_is_embedded() {
         assert!(contains("index.html"));
         assert!(contains("js/app.js"));
+        assert!(contains("js/prefs.js"), "新增前端文件不会自动触发重编译：改了 public/ 要重新 build");
+        assert!(contains("js/prefs-boot.js"));
         assert!(contains("js/glass-material.js"));
         assert!(contains("js/i18n.js"));
         assert!(contains("js/locales/en.js"));

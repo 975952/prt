@@ -41,6 +41,8 @@ fn body_limit(path: &str) -> usize {
         "/api/attachment" => limits::BODY_ATTACHMENT,
         // 学习档案：正常几 KB，上限与 server.js 的 BODY_LIMITS.profile 一致
         "/api/profile" => limits::BODY_PROFILE,
+        // 界面偏好：全是短字符串，上限与 server.js 的 BODY_LIMITS.prefs 一致
+        "/api/prefs" => 1024 * 1024,
         "/api/update" | "/api/update/check" | "/api/update/download" => 1024,
         _ => MAX_BODY,
     }
@@ -227,6 +229,7 @@ fn handle(mut rq: Request, ctx: &Ctx) {
             return send_json(rq, 200, &serde_json::json!({ "status": crate::powerpoint::status(&id) }));
         },
         "/api/config" => return api::config(rq, &method, &body),
+        "/api/prefs" => return api::prefs(rq, &method, &body),
         "/api/state" => return api::state(rq, &method, &raw_query, &body),
         "/api/organizer-history" => return api::organizer_history(rq, &method, &body),
         "/api/profile" => return api::profile(rq, &method, &body),

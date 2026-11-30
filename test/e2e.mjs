@@ -841,9 +841,9 @@ const ui = await page.evaluate(() => {
     glossary: document.querySelectorAll('#cfgGlossary').length,
   };
 });
-check('设置是弹窗：AI 字段与主题 / 阅读字号 / 缩放速度核心项可见',
+check('设置是弹窗：AI 字段与主题 / 界面字号 / 阅读字号 / 缩放速度核心项可见',
   ui.open && ui.visible.includes('cfgApiKey') && ui.visible.includes('cfgModel')
-    && ui.coreVisible.join() === 'uiTheme,uiFontSize,uiZoomSpeed',
+    && ui.coreVisible.join() === 'uiTheme,uiInterfaceSize,uiFontSize,uiZoomSpeed',
   `核心=${ui.coreVisible.join(', ')} · 可见=${ui.visible.join(', ')}`);
 check('下架的低频样式控件确实都不在', ui.removedPresent.length === 0, ui.removedPresent.join(', '));
 check('恢复默认只剩一个入口（#resetSettings）', ui.resets.join() === 'resetSettings', ui.resets.join(', '));

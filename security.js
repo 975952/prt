@@ -396,9 +396,38 @@ const BODY_LIMITS = {
   attachment: 8 * 1024 * 1024,
   // 学习档案：全局一份，正常几 KB；给足余量但不允许被当成大数据仓库
   profile: 512 * 1024,
+  // 界面偏好（/api/prefs 的 POST）：与 Rust 版 server.rs 的上限一致
+  prefs: 1 * 1024 * 1024,
   chat: 64 * 1024 * 1024,
   upload: 256 * 1024 * 1024,
 };
+
+/**
+ * 界面偏好（data/preferences.json）的合并补丁。与 Rust 版 api::merge_prefs 逐条对齐：
+ * 键只允许 [A-Za-z0-9._:-]{1,120}，值必须是字符串（null = 删除），任何一项不合法都整体拒绝。
+ */
+const PREFS_LIMITS = { maxKeys: 256, maxValue: 64 * 1024, maxTotal: 512 * 1024 };
+const prefKeyOk = (key) => typeof key === 'string' && /^[A-Za-z0-9._:-]{1,120}$/.test(key);
+function mergePrefs(current, patch) {
+  if (!patch || typeof patch.prefs !== 'object' || patch.prefs === null || Array.isArray(patch.prefs)) {
+    return { error: '请求体缺少 prefs 对象' };
+  }
+  const next = {};
+  const saved = current && typeof current.prefs === 'object' && current.prefs ? current.prefs : {};
+  for (const [key, value] of Object.entries(saved)) if (prefKeyOk(key) && typeof value === 'string') next[key] = value;
+  for (const [key, value] of Object.entries(patch.prefs)) {
+    if (!prefKeyOk(key)) return { error: `偏好键不合法：${String(key).slice(0, 40)}` };
+    if (value === null) { delete next[key]; continue; }
+    if (typeof value !== 'string') return { error: `偏好值必须是字符串：${key}` };
+    if (Buffer.byteLength(value, 'utf8') > PREFS_LIMITS.maxValue) return { error: `偏好值过大：${key}` };
+    next[key] = value;
+  }
+  const keys = Object.keys(next);
+  if (keys.length > PREFS_LIMITS.maxKeys) return { error: '偏好条目过多' };
+  const total = keys.reduce((sum, key) => sum + key.length + Buffer.byteLength(next[key], 'utf8'), 0);
+  if (total > PREFS_LIMITS.maxTotal) return { error: '偏好总量过大' };
+  return { value: { version: 1, prefs: next } };
+}
 
 /** notes / session 的条目数与总字符数上限 */
 const CONTENT_LIMITS = {
@@ -606,6 +635,8 @@ module.exports = {
   CONFIG_FIELDS,
   BODY_LIMITS,
   CONTENT_LIMITS,
+  PREFS_LIMITS,
+  mergePrefs,
   clampNumber,
   finiteNumber,
   pickTemperature,

@@ -1,3 +1,5 @@
+// Must stay first: durable preferences are mirrored before any module writes one.
+import './prefs-boot.js';
 import { t as tr, locale, localizeStaticDocument, localizedError, LOCALE_KEY, RESPONSE_LANGUAGE_KEY, storedLocale, responseLanguage, translateForLocale } from './i18n.js';
 import { isSupportedLocale, languageInfo, translationTarget } from './languages.js';
 import { windowStorage as localStorage, storageKey, windowId, desktopWindows, startWindows, finishWindowBoot, windowReady, openReaderWindow, canWrite, allowEdit, isWindowClosed, releaseDocument, notifySessionSaved } from './windows.js';
@@ -726,8 +728,15 @@ const READ_FS_MAX = 30;
 const TEXT_COL_MIN = 320;
 const TEXT_COL_MAX = 1600;
 
-/** 界面字号：老存档（localStorage reader.ui）里没有这个字段时回落默认值，不能变 NaN */
-const uiFontSizePx = (v) => clamp(Number(v) || DEFAULT_UI_STYLE.uiFontSize, 12, 17);
+/** 界面字号：老存档（localStorage reader.ui）里没有这个字段时回落默认值，不能变 NaN。
+ *  设置里是四档（小 / 标准 / 大 / 特大），范围 12–20px；只走 --ui-fs-app，不碰 PDF 渲染比例。 */
+const UI_FS_MIN = 12;
+const UI_FS_MAX = 20;
+const UI_FS_STEPS = [12, 13.5, 16, 19];
+const uiFontSizePx = (v) => clamp(Number(v) || DEFAULT_UI_STYLE.uiFontSize, UI_FS_MIN, UI_FS_MAX);
+/** 存档里的任意值对回最近的一档，老存档（13.5 以外的数）也能让 select 显示正确的档位 */
+const nearestUiFontStep = (v) => UI_FS_STEPS.reduce((best, step) =>
+  Math.abs(step - uiFontSizePx(v)) < Math.abs(best - uiFontSizePx(v)) ? step : best, UI_FS_STEPS[0]);
 /** 控件大小：存档里是百分比（80–130），CSS 里是缩放系数（0.8–1.3） */
 const ctlScaleOf = (v) => clamp(Number(v) || DEFAULT_UI_STYLE.controlSize, 80, 130) / 100;
 
@@ -2121,6 +2130,9 @@ function initLayout() {
     try { localStorage.setItem('reader.ui', JSON.stringify({ ...saved, style: uiStyle })); } catch {}
   }
   applyUiStyle();
+  // 外观是所有窗口共用的长期偏好：别的窗口改了（storage 事件只发给其他窗口），这里当场跟上，
+  // 也避免本窗口下次 saveUi() 用过期的 uiStyle 把别人刚改的主题 / 字号写回去。
+  window.addEventListener('storage', syncUiStyleFromStorage);
   if (saved.leftW) { sideBaseW.left = saved.leftW; document.documentElement.style.setProperty('--left-w', `${saved.leftW}px`); }
   if (saved.rightW) {
     /**
@@ -2585,6 +2597,19 @@ function readUi() {
   try { return JSON.parse(localStorage.getItem('reader.ui') || '{}'); } catch { return {}; }
 }
 
+function syncUiStyleFromStorage(event) {
+  // The shared style lives in the main record; secondary windows read it through windowStorage.
+  if (event.key !== 'reader.ui' || event.storageArea !== window.localStorage) return;
+  const style = readUi().style;
+  if (!style || typeof style !== 'object') return;
+  const old = uiStyle;
+  uiStyle = { ...DEFAULT_UI_STYLE, ...style };
+  applyUiStyle();
+  if (old.theme !== uiStyle.theme || old.paper !== uiStyle.paper || old.nightSaturation !== uiStyle.nightSaturation
+    || old.nightBrightness !== uiStyle.nightBrightness) viewer?.refreshPaper?.();
+  if (!$('#settingsModal')?.classList.contains('hidden')) fillUiSettings();
+}
+
 /**
  * 左栏「上次选中的是哪一块」。用途只有一个：活动栏收起时，点已被选中的那个图标要能
  * 原样展开回同一块，而不是随便挑一个。所以它必须持久化，跟着 reader.ui 一起走。
@@ -2671,9 +2696,10 @@ function applyUiStyle() {
   root.style.setProperty('--ai-max-width', `${clamp(Number(style.maxWidth) || DEFAULT_UI_STYLE.maxWidth, TEXT_COL_MIN, TEXT_COL_MAX)}px`);
   root.style.setProperty('--ai-opacity', `${clamp(Number(style.opacity) || 1, .82, 1)}`);
   root.style.setProperty('--surface-opacity', `${clamp(Number(style.opacity) || 1, .82, 1)}`);
-  // 界面尺度：--ui-fs 只带界面文字（不碰 --ai-fs，也不影响控件高度），
+  // 界面尺度：--ui-fs-app 只带界面文字（设置里的「界面字号」；--ui-fs 及其派生档由它 calc 出来，
+  // 不碰 --ai-fs，也不影响控件高度与 PDF 渲染比例），
   // --ctl-scale 只带控件尺寸（不影响界面文字，也不影响阅读字号）
-  root.style.setProperty('--ui-fs', `${uiFontSizePx(style.uiFontSize)}px`);
+  root.style.setProperty('--ui-fs-app', `${uiFontSizePx(style.uiFontSize)}px`);
   root.style.setProperty('--ctl-scale', `${ctlScaleOf(style.controlSize)}`);
   root.style.setProperty('--home-scale', String(clamp(Number(style.homeZoom) || DEFAULT_UI_STYLE.homeZoom, 70, 160) / 100));
   root.style.setProperty('--agent-scale', String(clamp(Number(style.agentZoom) || DEFAULT_UI_STYLE.agentZoom, 70, 160) / 100));
@@ -8413,17 +8439,31 @@ function persistCurrentFolder() {
    - global：所有论文共用一个会话空间，换论文、换文件夹也不丢上下文。（文档级译文不受影响。）
    存储：folder 按文件夹键；paper 按论文 docId；global 统一存到 doc=default。 */
 const SESSION_SCOPE_MODE_KEY = 'reader.session.scopeMode';
+/** 默认「所有论文共用」：换论文、换文件夹都接着同一段对话（2026-11-30 起的默认） */
+const SESSION_SCOPE_DEFAULT = 'global';
+const SESSION_SCOPE_NOTICE_KEY = 'reader.codex.scopeNotice.v1';
 const AI_TITLE_KEY = 'reader.session.aiTitle';
 function readSessionScopeMode() {
   try {
     const v = localStorage.getItem(SESSION_SCOPE_MODE_KEY);
-    return ['paper', 'folder', 'global'].includes(v) ? v : 'paper';
-  } catch { return 'paper'; }
+    if (['paper', 'folder', 'global'].includes(v)) return v;
+  } catch { /* fall through to the default */ }
+  return SESSION_SCOPE_DEFAULT;
 }
 function writeSessionScopeMode(mode) {
-  const next = mode === 'paper' || mode === 'global' ? mode : 'folder';
+  const next = ['paper', 'folder', 'global'].includes(mode) ? mode : SESSION_SCOPE_DEFAULT;
   try { localStorage.setItem(SESSION_SCOPE_MODE_KEY, next); } catch { /* 忽略 */ }
   return next;
+}
+/**
+ * 「会话归属」第一次被用到时（首次打开 Codex 设置 / 首次进入设置的会话分类）解释一次：
+ * 默认是「所有论文共用」，并说明改的地方。只提示一次，标记跟着长期偏好走（见 prefs.js）。
+ */
+function noticeSessionScopeDefault() {
+  try { if (localStorage.getItem(SESSION_SCOPE_NOTICE_KEY)) return; } catch { return; }
+  try { localStorage.setItem(SESSION_SCOPE_NOTICE_KEY, '1'); } catch { /* 存不下就下次再提示 */ }
+  toastAction(tr("会话默认「所有论文共用」：换论文也接着同一段对话。可在设置 → 会话 → 会话归属里改。"),
+    tr("去设置"), async () => { await openSettings(); showSettingsPane('session'); }, 'ok', 9000);
 }
 /** 问答会话存到哪个 doc 键：folder 按文件夹；paper 真正按论文（docId）；global 统一 default。
  *  传 docId 时按那篇论文算（切换文档过程中 state.doc 可能已经换过，但旧的会话仍要写回旧 scope）。 */
@@ -15020,6 +15060,7 @@ async function sendWithDraft(retryPending = null, retryDraft = null) {
       activeCodexTurns.set(conversation.id, turn);
       pending.codexTurn = turn;
       timeline(true);
+      noticeSessionScopeDefault();
       const run = await runCodexTurn({ conversation, ...pending.codexInput, requestId: pending.codexRequestId, signal: ctl.signal,
         onRun: value => {
           if (job.discarded) return;
@@ -16219,6 +16260,8 @@ function fillUiSettings() {
   if (theme) theme.value = uiStyle.theme;
   const size = $('#uiFontSize');
   if (size) size.value = uiStyle.fontSize;
+  const interfaceSize = $('#uiInterfaceSize');
+  if (interfaceSize) interfaceSize.value = String(nearestUiFontStep(uiStyle.uiFontSize));
   const zoom = $('#uiZoomSpeed');
   if (zoom) zoom.value = String(clampZoomSpeed(uiStyle.zoomSpeed));
   if ($('#uiGlassCardMode')) $('#uiGlassCardMode').value = uiStyle.glassCardMode;
@@ -16435,6 +16478,7 @@ function applyUiSettingsFromControls() {
     ...uiStyle,
     ...(theme ? { theme: theme.value } : {}),
     ...(size ? { fontSize: clamp(Number(size.value), READ_FS_MIN, READ_FS_MAX) } : {}),
+    ...($('#uiInterfaceSize') ? { uiFontSize: uiFontSizePx($('#uiInterfaceSize').value) } : {}),
     ...(full ? { useFullText: !!full.checked } : {}),
     ...(web ? { useWeb: !!web.checked } : {}),
     ...(zoom ? { zoomSpeed: clampZoomSpeed(zoom.value) } : {}),
@@ -16527,7 +16571,8 @@ function showSettingsPane(name) {
   try { localStorage.setItem(SETTINGS_PANE_KEY, pane); } catch (e) { /* 隐私模式写不了，忽略 */ }
   if (pane === 'library') void renderOrganizerHistory();
   if (pane === 'updates') void appUpdates?.refresh();
-  if (pane === 'codex') void codexSettings?.refresh();
+  if (pane === 'codex') { void codexSettings?.refresh(); noticeSessionScopeDefault(); }
+  if (pane === 'session') noticeSessionScopeDefault();
   if (pane === 'memory') {
     setSessionMemoryContext(hasChatScope());
     void profileStore.load();
@@ -16560,6 +16605,11 @@ async function openSettings(hint) {
 function closeSettings() {
   settingsTestAbort?.abort();
   agentWorkspace?.resetProfileDraft();
+  // A chosen connection / model / permission must not be lost by closing the dialog:
+  // without this, picking 完全权限 and closing looked like the choice reverted by itself.
+  if (codexSettings?.hasDraft()) {
+    codexSettings.saveDraft().catch(error => toast(errText(error), 'err', 4500));
+  }
   $('#settingsModal').classList.add('hidden');
   $('#testResult').textContent = '';
 }
@@ -16690,7 +16740,7 @@ function initSettings() {
   // 设置页里「即时生效」的控件：主题、阅读字号、双指缩放速度，以及两个默认发送范围偏好
   // （输入框旁的临时切换按钮已于 2026-11-04 移除；这里的两个勾就是唯一入口，
   //   勾选走 applyUiSettingsFromControls → syncScopePrefs → updateComposerHint）。
-  ['uiTheme', 'uiFontSize', 'uiCitationDisplay', 'uiZoomSpeed', 'cfgUseFullText', 'cfgUseWeb', 'cfgFollowUpDirect']
+  ['uiTheme', 'uiInterfaceSize', 'uiFontSize', 'uiCitationDisplay', 'uiZoomSpeed', 'cfgUseFullText', 'cfgUseWeb', 'cfgFollowUpDirect']
     .forEach((id) => document.getElementById(id)?.addEventListener('input', applyUiSettingsFromControls));
   [...Object.values(GLASS_CONTROLS).map(({ id }) => id), 'uiMotion']
     .forEach((id) => document.getElementById(id)?.addEventListener('input', applyGlassSettingsFromControls));

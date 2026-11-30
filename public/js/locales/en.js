@@ -1161,4 +1161,13 @@ Object.assign(en, {
   '这个链接不能在应用外打开': 'This link cannot be opened outside the app',
   '第 {0} 页的图片': 'Image on page {0}',
   '图片渲染失败：{0}': 'Could not render the image: {0}',
+  // Interface font size (Settings → Reading appearance) and the one-time conversation scope notice.
+  '界面字号': 'Interface size',
+  '小': 'Small',
+  '标准': 'Standard',
+  '大': 'Large',
+  '特大': 'Extra large',
+  '会话默认「所有论文共用」：换论文也接着同一段对话。可在设置 → 会话 → 会话归属里改。':
+    'Conversations are shared across all papers by default, so switching papers continues the same conversation. Change it in Settings → Conversations → Conversation scope.',
+  '去设置': 'Open settings',
 });

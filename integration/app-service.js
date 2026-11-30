@@ -137,9 +137,12 @@ async function createAppService({ dataDir, papersDir, publicDir, settingsDir, co
         return { file, value: { accessMode: 'read-only', ...value } };
       } catch (failure) {
         if (failure.code !== 'ENOENT' && failure.code !== 'FILE_NOT_FOUND') throw failure;
-        // A new conversation starts with the last connection and model the user chose.
+        // A new conversation starts with the last connection, model and permission the user chose.
+        // The permission is offered even while the connection is local, so switching that new
+        // conversation to Codex shows the remembered choice; configure stores read-only for local.
         const preferred = await readPreference();
-        return { file, value: { conversationId, provider: preferred.provider, model: preferred.model, accessMode: 'read-only',
+        return { file, value: { conversationId, provider: preferred.provider, model: preferred.model,
+          accessMode: preferred.accessMode,
           paperIds: preferred.provider === 'codex' ? '*' : [], revision: 0 } };
       }
     }
@@ -148,10 +151,11 @@ async function createAppService({ dataDir, papersDir, publicDir, settingsDir, co
       try {
         const { value } = await readJson(preferenceFile);
         if (['local', 'codex'].includes(value?.provider) && typeof value.model === 'string' && value.model.length <= 200) {
-          return { provider: value.provider, model: value.provider === 'codex' ? value.model : '' };
+          return { provider: value.provider, model: value.provider === 'codex' ? value.model : '',
+            accessMode: validAccessMode(value.accessMode) ? value.accessMode : 'read-only' };
         }
       } catch { /* Missing or unreadable: fall back to the existing model connection. */ }
-      return { provider: 'local', model: '' };
+      return { provider: 'local', model: '', accessMode: 'read-only' };
     }
     async function conversation(value) {
       if (!validConversation(value.conversationId)) throw error('INVALID_ARGUMENT');
@@ -178,8 +182,11 @@ async function createAppService({ dataDir, papersDir, publicDir, settingsDir, co
           accessMode: value.provider === 'codex' ? value.accessMode ?? previous.accessMode : 'read-only',
           ...(paperIds === '*' && scopePaperIds ? { scopePaperIds } : {}), revision: previous.revision + 1 };
         await writeJson(saved.file, next);
-        // Explicit choices persist as the default for later conversations (all windows).
-        if (value.remember !== false) await writeJson(preferenceFile, { provider: next.provider, model: next.provider === 'codex' ? next.model : '' }).catch(() => {});
+        // Explicit choices persist as the default for later conversations (all windows), including
+        // the permission mode: otherwise every new conversation silently dropped back to read-only.
+        // Choosing the original model connection keeps the remembered Codex permission for later.
+        if (value.remember !== false) await writeJson(preferenceFile, { provider: next.provider, model: next.provider === 'codex' ? next.model : '',
+          accessMode: next.provider === 'codex' ? next.accessMode : (await readPreference()).accessMode }).catch(() => {});
         return next;
       });
     }

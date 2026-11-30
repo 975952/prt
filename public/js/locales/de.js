@@ -1859,7 +1859,14 @@ export const de = {
   "这个链接指向的位置在文档里找不到": "Dieser Link zeigt auf eine Stelle, die es im Dokument nicht gibt",
   "这个链接不能在应用外打开": "Dieser Link kann nicht außerhalb der App geöffnet werden",
   "第 {0} 页的图片": "Bild auf Seite {0}",
-  "图片渲染失败：{0}": "Bild konnte nicht gerendert werden: {0}"
+  "图片渲染失败：{0}": "Bild konnte nicht gerendert werden: {0}",
+  "界面字号": "Schriftgröße der Oberfläche",
+  "小": "Klein",
+  "标准": "Standard",
+  "大": "Groß",
+  "特大": "Sehr groß",
+  "会话默认「所有论文共用」：换论文也接着同一段对话。可在设置 → 会话 → 会话归属里改。": "Gespräche sind standardmäßig für alle Dokumente gemeinsam: Beim Wechsel des Dokuments geht dasselbe Gespräch weiter. Änderbar unter Einstellungen → Gespräche → Gesprächsumfang.",
+  "去设置": "Einstellungen öffnen"
 };
 
 export const deSingular = {

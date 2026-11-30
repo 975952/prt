@@ -104,7 +104,9 @@ try {
   await b.evaluate(() => window.__viewer.goToPage(9));
   check('Scrolling one window preserves the other position', (await read(a)).page === 4 && (await read(b)).page === 9);
   await b.evaluate(async () => { const { windowStorage } = await import('/js/window-storage.js'); windowStorage.setItem('reader.ui', JSON.stringify({ style: { theme: 'dark' } })); });
-  check('Appearance writes stay in their own window', await a.evaluate(() => !JSON.parse(localStorage.getItem('reader.ui') || '{}').style?.theme?.includes('dark')));
+  // Appearance is a durable preference, so it is one shared choice: a new window must not reset
+  // the theme, and changing it in any window reaches the others (see public/js/prefs.js).
+  check('Appearance is shared by every window', await a.evaluate(() => JSON.parse(localStorage.getItem('reader.ui') || '{}').style?.theme === 'dark'));
   // ---- 跨窗口同步：同一会话在两个窗口都打开时，一边的改动要出现在另一边 ----
   await a.evaluate(() => window.__ctx.newSession({ silent: true }));
   const aSid = await a.evaluate(() => window.__ctx.activeSession);
@@ -115,8 +117,8 @@ try {
   }, aSid);
   await b.evaluate(async (sid, key) => {
     const { windowStorage } = await import('/js/window-storage.js');
-    // 'reader.session.scopeMode' is window-scoped storage, so each window needs the folder
-    // scope that lets two papers share one conversation (per-paper became the default in 9902210).
+    // 'reader.session.scopeMode' is one shared preference; this suite needs the folder
+    // scope that lets two papers share one conversation (all-shared became the default in this change).
     windowStorage.setItem('reader.session.scopeMode', 'folder');
     const map = JSON.parse(windowStorage.getItem('reader.activeSession') || '{}');
     map[key] = sid;

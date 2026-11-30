@@ -144,8 +144,8 @@ try {
     removed: removedIds.filter((id) => document.getElementById(id)),
     resets: ['resetLayout', 'resetStyle', 'resetSettings'].filter((id) => document.getElementById(id)),
   }), REMOVED_STYLE_IDS);
-  check('「阅读助手样式」只剩主题与阅读字号两项',
-    settingsCore.core.join() === 'uiTheme,uiFontSize', JSON.stringify(settingsCore.core));
+  check('「阅读助手样式」只剩主题、界面字号与阅读字号三项',
+    settingsCore.core.join() === 'uiTheme,uiInterfaceSize,uiFontSize', JSON.stringify(settingsCore.core));
   check('下架的低频样式控件确实都不在', settingsCore.removed.length === 0, settingsCore.removed.join(','));
   check('恢复默认只剩一个入口（#resetSettings）',
     settingsCore.resets.join() === 'resetSettings', settingsCore.resets.join(','));

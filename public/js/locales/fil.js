@@ -1859,5 +1859,12 @@ export const fil = {
   "这个链接指向的位置在文档里找不到": "Tumuturo ang link na ito sa lugar na wala sa dokumento",
   "这个链接不能在应用外打开": "Hindi mabubuksan ang link na ito sa labas ng app",
   "第 {0} 页的图片": "Larawan sa pahina {0}",
-  "图片渲染失败：{0}": "Hindi ma-render ang larawan: {0}"
+  "图片渲染失败：{0}": "Hindi ma-render ang larawan: {0}",
+  "界面字号": "Laki ng teksto ng interface",
+  "小": "Maliit",
+  "标准": "Karaniwan",
+  "大": "Malaki",
+  "特大": "Napakalaki",
+  "会话默认「所有论文共用」：换论文也接着同一段对话。可在设置 → 会话 → 会话归属里改。": "Bilang default, iisa ang pag-uusap para sa lahat ng papel: magpapatuloy ito kahit lumipat ka ng papel. Baguhin ito sa Mga setting → Mga pag-uusap → Saklaw ng pag-uusap.",
+  "去设置": "Buksan ang mga setting"
 };
