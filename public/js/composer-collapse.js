@@ -78,20 +78,31 @@ export function createComposerCollapse({ form, input, hasPending = () => false, 
     // focusout fires before the next element receives focus; wait for it.
     timer = setTimeout(() => { timer = 0; collapse(); }, 0);
   };
-  const onFocusIn = () => { clearTimeout(timer); expand(); };
+  const CONTROL = 'button, a, input, select, textarea, label, summary, img, [role="button"], [contenteditable]';
+  let claimPress = false, deferExpand = false;
+  const onFocusIn = () => {
+    clearTimeout(timer);
+    // A pressed pill button keeps its place until its click lands (see onPointerUp).
+    if (!deferExpand) expand();
+  };
   const onFocusOut = event => {
     if (event.relatedTarget && form.contains(event.relatedTarget)) return;
     schedule();
   };
-  const CONTROL = 'button, a, input, select, textarea, label, summary, img, [role="button"], [contenteditable]';
-  let claimPress = false;
   const onPointerDown = event => {
     pressing = true;
     clearTimeout(timer);
     if (!collapsed) return;
+    const control = event.target.closest?.(CONTROL);
+    if (control && control !== input) {
+      // Expanding now would move the button away before pointerup, and the
+      // browser would then deliver the click to the form instead of the button.
+      deferExpand = true;
+      return;
+    }
     expand();
-    // Anywhere on the pill means "type here"; real controls keep their own action.
-    if (!event.target.closest?.(CONTROL)) {
+    // Anywhere else on the pill means "type here".
+    if (!control) {
       claimPress = true;
       input.focus({ preventScroll: true });
     }
@@ -102,6 +113,12 @@ export function createComposerCollapse({ form, input, hasPending = () => false, 
     claimPress = false;
     if (!pressing) return;
     pressing = false;
+    if (deferExpand) {
+      deferExpand = false;
+      // After the click has run: stay open only if the user is still in the composer.
+      setTimeout(() => { if (focusedInside()) expand(); else collapse(); }, 0);
+      return;
+    }
     if (!focusedInside()) schedule();
   };
   const onClick = event => {

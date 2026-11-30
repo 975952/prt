@@ -91,6 +91,13 @@ assert.equal(isCollapsed(), false, 'never collapses while files are dragged over
 form.emit('dragleave', { dataTransfer: files }); await tick();
 assert.equal(isCollapsed(), true, 'collapses again once the drag leaves without dropping');
 
+button.emit('pointerdown'); button.focus();
+assert.equal(isCollapsed(), true, 'a pill button keeps its place while pressed, so its click is not lost');
+doc.dispatchEvent(new Event('pointerup')); await tick();
+assert.equal(isCollapsed(), false, 'after the click lands, a composer button that holds focus expands it');
+outside.focus(); await tick();
+assert.equal(isCollapsed(), true);
+
 input.value = 'restored draft'; collapse.sync();
 assert.equal(isCollapsed(), false, 'a programmatically restored draft expands it');
 input.value = '';

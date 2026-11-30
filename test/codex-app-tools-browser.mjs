@@ -256,6 +256,7 @@ await withChatHarness({ tag: 'codex-app-tools', papers }, async h => {
   const selectedFile = path.join(h.scratch, 'sample.jpg');
   await writeFile(selectedFile, Buffer.from(jpeg.split(',')[1], 'base64'));
   const chooser = page.waitForFileChooser();
+  // An idle composer rests as a pill; its toolbar buttons stay clickable (composer-collapse.js).
   await page.click('#chatImageBtn');
   await (await chooser).accept([selectedFile]);
   await page.waitForFunction(() => __state.attachments.some(item => item.label === 'sample.jpg'));
