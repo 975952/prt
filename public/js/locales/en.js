@@ -481,6 +481,7 @@ export const en = {
   "文件夹操作：{0}": "Folder actions: {0}", "正在处理文件夹，请稍后再试": "A folder operation is running. Try again shortly.",
   "文件夹路径未返回，请刷新列表": "No folder path was returned. Refresh the list.",
   "会话迁移失败，原会话仍已保留。": "Could not migrate the conversations. The originals are still saved.",
+  "展开文件夹「{0}」": "Expand folder {0}", "收起文件夹「{0}」": "Collapse folder {0}",
   "新建子文件夹": "New subfolder", "删除文件夹（保留论文）": "Delete folder (keep papers)",
   "其中 {0} 篇论文将移到根目录；同名冲突或其他文件会保留原文件夹。": "Move its {0} papers to the library root. Name conflicts or other files keep the original folder.",
   "只删除空文件夹；其他文件会保留，取消不会删除任何内容。": "Only empty folders are removed. Other files are kept; Cancel changes nothing.",

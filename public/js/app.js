@@ -39,6 +39,8 @@ import { createLibraryReader } from './chat-source.js';
 import { createPaperTitleIndex } from './paper-titles.js';
 import { createPaperOrganizer } from './paper-organizer.js';
 import { initLibrarySidebar } from './library-sidebar.js';
+import { createShelfThumbnails, createIdbThumbnailStore, shelfThumbnailWidth, shelfThumbnailKey } from './shelf-thumbnails.js';
+import { shelfSections, createSectionCollapse } from './shelf-sections.js';
 import { createOrganizerHistory } from './organizer-history.js';
 import { groupPaperCollection } from './paper-classifier.js';
 import { CARD_MATERIAL_DEFAULTS, updateTranslationMaterial } from './glass-material.js';
@@ -3210,11 +3212,11 @@ function updateAgentReadingCover(paper) {
   agentReadingCoverRequest = null;
   host.querySelector('img')?.remove();
   if (!key) return;
-  const cached = homeThumbnailCache.get(`${book.docId || book.path || book.name}:${book.mtime || ''}:${book.size || ''}`);
+  const cached = shelfCovers.peek(shelfThumbnailKey(book));
   const show = dataUrl => {
     if (host.dataset.cover === key) host.append(el('img', { src: dataUrl, alt: '', decoding: 'async' }));
   };
-  if (cached?.dataUrl) { show(cached.dataUrl); return; }
+  if (cached?.url) { show(cached.url); return; }
   const request = new AbortController();
   agentReadingCoverRequest = request;
   renderPdfPageImage(book.url, 1, { signal: request.signal, maxDim: 120, quality: .7 })
@@ -3623,14 +3625,23 @@ let homeThumbnailObserver = null;
 let homeThumbnailResizeObserver = null;
 let stopHomeThumbnailDensityWatch = null;
 let homeThumbnailGeneration = 0;
-let homeThumbnailQueue = [];
-let homeThumbnailActive = 0;
-const homeThumbnailControllers = new Set();
-const homeThumbnailCache = new Map();
+// Previews near the Library viewport. Only these may start or keep a cover render.
+const homeThumbnailNearby = new Set();
+// Covers come from memory, then IndexedDB (path + mtime + size), and only then from pdf.js.
+const shelfCovers = createShelfThumbnails({
+  store: createIdbThumbnailStore(),
+  concurrency: 2,
+  render: async (url, { signal, width }) => {
+    const { dataUrl, numPages } = await renderPdfPageImage(url, 1, { signal, targetWidth: width, maxDim: 2400, quality: .9 });
+    return { blob: await fetch(dataUrl).then(response => response.blob()), numPages };
+  },
+});
 
 function showHomeThumbnail(target, thumbnail) {
-  target.querySelector('img').src = thumbnail.dataUrl;
+  const img = target.querySelector('img');
+  if (img.getAttribute('src') !== thumbnail.url) img.src = thumbnail.url;
   target.classList.add('has-preview');
+  target.classList.remove('preview-fallback');
   const page = Number(target.dataset.page);
   if (!page || !thumbnail.numPages || page > thumbnail.numPages) return;
   const status = target.closest('.home-item').querySelector('.hi-status');
@@ -3648,101 +3659,88 @@ function stopHomeThumbnailWork() {
   homeThumbnailResizeObserver = null;
   stopHomeThumbnailDensityWatch?.();
   stopHomeThumbnailDensityWatch = null;
-  homeThumbnailQueue = [];
-  for (const controller of homeThumbnailControllers) controller.abort();
-  homeThumbnailControllers.clear();
+  homeThumbnailNearby.clear();
+  shelfCovers.cancelAll();
   return homeThumbnailGeneration;
 }
 
-function pumpHomeThumbnailQueue(generation) {
-  while (generation === homeThumbnailGeneration && homeThumbnailActive < 2 && homeThumbnailQueue.length) {
-    const { target, width } = homeThumbnailQueue.shift();
-    if (!target.isConnected || width !== Number(target.dataset.previewWidth)) continue;
-    const cached = homeThumbnailCache.get(target.dataset.cacheKey);
-    const img = target.querySelector('img');
-    if (cached && img) {
-      homeThumbnailCache.delete(target.dataset.cacheKey);
-      homeThumbnailCache.set(target.dataset.cacheKey, cached);
-      showHomeThumbnail(target, cached);
-      if (cached.width >= width) continue;
-    }
-    const controller = new AbortController();
-    homeThumbnailControllers.add(controller);
-    homeThumbnailActive++;
-    renderPdfPageImage(target.dataset.url, 1, { signal: controller.signal, targetWidth: width, maxDim: 2400, quality: .94 })
-      .then(({ dataUrl, numPages }) => {
-        if (generation !== homeThumbnailGeneration || !target.isConnected || width !== Number(target.dataset.previewWidth)) return;
-        const thumbnail = { dataUrl, numPages, width };
-        homeThumbnailCache.set(target.dataset.cacheKey, thumbnail);
-        while (homeThumbnailCache.size > 24) homeThumbnailCache.delete(homeThumbnailCache.keys().next().value);
-        showHomeThumbnail(target, thumbnail);
-      })
-      .catch(() => {
-        if (generation === homeThumbnailGeneration && target.isConnected && !controller.signal.aborted) target.classList.add('preview-fallback');
-      })
-      .finally(() => {
-        homeThumbnailControllers.delete(controller);
-        homeThumbnailActive--;
-        pumpHomeThumbnailQueue(homeThumbnailGeneration);
-      });
-  }
+function requestHomeThumbnail(target) {
+  const key = target.dataset.cacheKey;
+  const img = target.querySelector('img');
+  // The image fills the preview's content width and its bounds include Library zoom.
+  // Before the preview is laid out, estimate from the card box the grid already sized.
+  let css = img.getBoundingClientRect().width;
+  if (!(css > 0)) css = (target.closest('.home-item')?.getBoundingClientRect().width || 0) * .78;
+  if (!(css > 0)) return;
+  const width = shelfThumbnailWidth(css, window.devicePixelRatio || 1);
+  if (width <= (Number(target.dataset.previewWidth) || 0)) return;
+  target.dataset.previewWidth = width;
+  const generation = homeThumbnailGeneration;
+  const current = () => generation === homeThumbnailGeneration && target.isConnected && target.dataset.cacheKey === key;
+  const wanted = () => current() && homeThumbnailNearby.has(target) && Number(target.dataset.previewWidth) === width;
+  const early = shelfCovers.peek(key);
+  if (early) showHomeThumbnail(target, early);
+  shelfCovers.request({ key, url: target.dataset.url, width, wanted,
+    onPartial: record => { if (current()) showHomeThumbnail(target, record); } })
+    .then(record => {
+      if (record && current()) showHomeThumbnail(target, record);
+      // Dropped while off screen: allow a later request when the card comes back.
+      else if (!record && current() && Number(target.dataset.previewWidth) === width) delete target.dataset.previewWidth;
+    })
+    .catch(() => { if (current()) target.classList.add('preview-fallback'); });
 }
 
+/** (Re)attach cover observers after renderHome; reused cards keep their covers and in-flight renders. */
 function observeHomeThumbnails(list) {
+  homeThumbnailObserver?.disconnect();
+  homeThumbnailResizeObserver?.disconnect();
+  homeThumbnailObserver = homeThumbnailResizeObserver = null;
+  for (const target of homeThumbnailNearby) if (!target.isConnected) homeThumbnailNearby.delete(target);
+  shelfCovers.cancelUnwanted();
   const generation = homeThumbnailGeneration;
-  const targets = [...list.querySelectorAll('.hi-preview[data-url]')];
-  if (!targets.length) return;
-  const nearby = new Set();
-  const enqueue = target => {
-    // The image fills the preview's content width. Its bounds include Library zoom.
-    const pixels = target.querySelector('img').getBoundingClientRect().width * Math.max(2, window.devicePixelRatio || 1);
-    const width = Math.min(1792, Math.max(768, Math.ceil(pixels / 128) * 128));
-    if (width <= (Number(target.dataset.previewWidth) || 0)) return;
-    target.dataset.previewWidth = width;
-    homeThumbnailQueue.push({ target, width });
-  };
+  const items = [...list.querySelectorAll('.home-item')].filter(item => item.querySelector('.hi-preview[data-url]'));
+  if (!items.length) return;
+  const preview = item => item.querySelector('.hi-preview');
   if ('ResizeObserver' in window) {
     homeThumbnailResizeObserver = new ResizeObserver(entries => {
       if (generation !== homeThumbnailGeneration) return;
-      for (const entry of entries) enqueue(entry.target);
-      pumpHomeThumbnailQueue(generation);
+      for (const entry of entries) requestHomeThumbnail(entry.target);
     });
   }
   const box = window.ResizeObserverEntry && 'devicePixelContentBoxSize' in ResizeObserverEntry.prototype
     ? { box: 'device-pixel-content-box' } : undefined;
-  const observeSize = target => {
-    nearby.add(target);
+  const near = target => {
+    homeThumbnailNearby.add(target);
     if (homeThumbnailResizeObserver) homeThumbnailResizeObserver.observe(target, box);
-    else enqueue(target);
+    requestHomeThumbnail(target);
   };
-  // Moving the window between displays can change density without a layout resize.
-  const watchDensity = () => {
-    if (generation !== homeThumbnailGeneration) return;
-    const query = window.matchMedia(`(resolution: ${window.devicePixelRatio || 1}dppx)`);
-    query.addEventListener('change', watchDensity, { once: true });
-    stopHomeThumbnailDensityWatch = () => query.removeEventListener('change', watchDensity);
-    nearby.forEach(enqueue);
-    pumpHomeThumbnailQueue(generation);
-  };
-  watchDensity();
+  if (!stopHomeThumbnailDensityWatch) {
+    // Moving the window between displays can change density without a layout resize.
+    const watchDensity = () => {
+      if (generation !== homeThumbnailGeneration) return;
+      const query = window.matchMedia(`(resolution: ${window.devicePixelRatio || 1}dppx)`);
+      query.addEventListener('change', watchDensity, { once: true });
+      stopHomeThumbnailDensityWatch = () => query.removeEventListener('change', watchDensity);
+      homeThumbnailNearby.forEach(requestHomeThumbnail);
+    };
+    watchDensity();
+  }
   if (!('IntersectionObserver' in window)) {
-    targets.forEach(observeSize);
-    pumpHomeThumbnailQueue(generation);
+    items.forEach(item => near(preview(item)));
     return;
   }
+  // Observe the card: one observer entry per paper, and its box is sized by the grid.
   homeThumbnailObserver = new IntersectionObserver(entries => {
     if (generation !== homeThumbnailGeneration) return;
     for (const entry of entries) {
-      if (entry.isIntersecting) observeSize(entry.target);
-      else {
-        nearby.delete(entry.target);
-        homeThumbnailResizeObserver?.unobserve(entry.target);
-      }
+      const target = preview(entry.target);
+      if (!target) continue;
+      if (entry.isIntersecting) near(target);
+      else if (homeThumbnailNearby.delete(target)) homeThumbnailResizeObserver?.unobserve(target);
     }
-    pumpHomeThumbnailQueue(generation);
-  }, { root: $('#home .home-content'), rootMargin: '180px 0px' });
-  targets.forEach(target => homeThumbnailObserver.observe(target));
-  pumpHomeThumbnailQueue(generation);
+    shelfCovers.cancelUnwanted();
+  }, { root: $('#home .home-content'), rootMargin: '200px 0px' });
+  items.forEach(item => homeThumbnailObserver.observe(item));
 }
 
 function chooseHomeView(filter, folder = null) {
@@ -3764,13 +3762,16 @@ function homeFolderDot(folder) {
   });
 }
 
+// Collapsed subfolder sections in folder views, remembered across launches.
+const shelfSectionCollapse = createSectionCollapse(localStorage);
+
 /** 书架来自磁盘文件，阅读状态来自 serverState；所有入口共用 openDoc。 */
 function renderHome({ navigation = true } = {}) {
   refreshReadingEntries();
   initLibrarySidebar($('#home'), { storage: localStorage, label: tr('调整 Library 侧栏宽度'), resetLabel: tr('拖动调整宽度，双击恢复默认；方向键微调') });
   const list = $('#homeList');
   if (!list) return;
-  stopHomeThumbnailWork();
+  // Cards are reused below, so cover work for papers that stay on the shelf keeps running.
   const rows = recentDocs();
   const recById = new Map(rows.map((r) => [r.docId, r]));
   const allPapers = state.papers || [];
@@ -3820,9 +3821,7 @@ function renderHome({ navigation = true } = {}) {
   for (const button of $$('#home [data-home-filter]')) button.setAttribute('aria-pressed', String(homeView.folder === null && button.dataset.homeFilter === homeView.filter));
   for (const button of $$('#home [data-home-folder]')) button.setAttribute('aria-pressed', String(button.dataset.homeFolder === homeView.folder));
 
-  // Folder selection is the sole hierarchy control; keep one continuous paper grid.
-  list.replaceChildren();
-  list.classList.remove('home-card-list');
+  // Inside a folder, papers directly in it come first, then one collapsible section per subfolder.
   const query = homeView.query.trim().toLocaleLowerCase();
   const visible = allPapers.filter(p => {
     if (homeView.folder !== null && !inFolder(p, homeView.folder)) return false;
@@ -3837,6 +3836,9 @@ function renderHome({ navigation = true } = {}) {
     resultCount.textContent = showCount ? query ? tr("找到 {0} 篇论文", visible.length) : tr("{0} 篇论文", visible.length) : '';
   }
   if (!visible.length) {
+    list.replaceChildren();
+    list.classList.remove('home-card-list', 'home-shelf-sections');
+    observeHomeThumbnails(list);
     if (!allPapers.length) {
       list.append(el('li', { class: 'home-start' },
         el('h2', { text: tr('从一篇论文，或一个问题开始') }),
@@ -3865,34 +3867,93 @@ function renderHome({ navigation = true } = {}) {
       : sort === 'modified' ? (b.mtime || 0) - (a.mtime || 0) : 0;
     return newerFirst || collator.compare(paperTitles.label(a), paperTitles.label(b));
   });
-  for (const paper of visible) {
-      const rec = recById.get(paper.docId);
-      const page = rec ? Math.max(1, Number(rec.page) || 1) : 0;
-      const title = paperTitles.label(paper);
-      const folder = paper.folder || '';
-      const folderLabel = folder.split('/').pop() || tr('未分组');
-      const position = rec ? tr('第 {0} 页', page) : tr('未读');
-      const cacheKey = `${paper.path || paper.name}:${paper.mtime || ''}:${paper.size || ''}`;
-      const item = el('li', { class: 'home-item', dataset: { id: paper.docId, path: paper.path || paper.name } },
-        el('button', { type: 'button', class: 'home-item-go', title: `${paper.path || paper.name}${rec ? tr(" · 第 {0} 页", page) : ''}`, 'aria-label': `${title} · ${folder || folderLabel} · ${position}` },
-          el('span', { class: 'hi-preview', dataset: { url: paper.url, cacheKey, page }, 'aria-hidden': 'true' },
+  // Incremental update: unchanged papers keep their card node, cover image and in-flight cover work.
+  const previousCards = new Map([...list.querySelectorAll('.home-item')].map(node => [node.dataset.cardKey, node]));
+  const card = paper => {
+    const rec = recById.get(paper.docId);
+    const page = rec ? Math.max(1, Number(rec.page) || 1) : 0;
+    const title = paperTitles.label(paper);
+    const folder = paper.folder || '';
+    const folderLabel = folder.split('/').pop() || tr('未分组');
+    const position = rec ? tr('第 {0} 页', page) : tr('未读');
+    const cacheKey = shelfThumbnailKey(paper);
+    const cardKey = JSON.stringify([cacheKey, paper.docId, paper.url, paper.paperId || '', paper.documentRevision || '']);
+    let item = previousCards.get(cardKey);
+    previousCards.delete(cardKey);
+    const reused = !!item;
+    if (!item) {
+      item = el('li', { class: 'home-item', dataset: { cardKey } },
+        el('button', { type: 'button', class: 'home-item-go' },
+          el('span', { class: 'hi-preview', dataset: { url: paper.url, cacheKey }, 'aria-hidden': 'true' },
             el('span', { class: 'hi-placeholder' }, iconEl('book', { size: 20 })),
             el('img', { class: 'hi-page', alt: '', decoding: 'async' })),
           el('span', { class: 'hi-main' },
-            el('span', { class: 'hi-name', text: title }),
+            el('span', { class: 'hi-name' }),
             el('span', { class: 'hi-meta' },
-              homeFolderDot(folder), el('span', { class: 'hi-folder', text: folderLabel, title: folder || folderLabel }),
-              el('span', { class: `hi-status${rec ? '' : ' is-unread'}`, text: position, title: position })))),
+              homeFolderDot(folder), el('span', { class: 'hi-folder' }), el('span', { class: 'hi-status' })))),
+        el('button', { type: 'button', class: 'home-item-x', 'aria-hidden': 'false' }, iconEl('trash', { size: 14 })));
+    }
+    item.dataset.id = paper.docId;
+    item.dataset.path = paper.path || paper.name;
+    const go = item.querySelector('.home-item-go');
+    go.title = `${paper.path || paper.name}${rec ? tr(" · 第 {0} 页", page) : ''}`;
+    go.setAttribute('aria-label', `${title} · ${folder || folderLabel} · ${position}`);
+    go.onclick = () => openDoc({ name: paper.name, url: paper.url, docId: paper.docId, path: paper.path });
+    const remove = item.querySelector('.home-item-x');
+    remove.title = tr("删除「{0}」", paper.name);
+    remove.setAttribute('aria-label', tr("删除「{0}」", paper.name));
+    remove.onclick = (e) => { e.stopPropagation(); void deletePaper(paper); };
+    const name = item.querySelector('.hi-name');
+    if (name.textContent !== title) name.textContent = title;
+    const folderNode = item.querySelector('.hi-folder');
+    folderNode.textContent = folderLabel;
+    folderNode.title = folder || folderLabel;
+    const preview = item.querySelector('.hi-preview');
+    const status = item.querySelector('.hi-status');
+    const pageChanged = preview.dataset.page !== String(page);
+    preview.dataset.page = String(page);
+    status.classList.toggle('is-unread', !rec);
+    if (!reused || pageChanged || !preview.classList.contains('has-progress')) {
+      status.textContent = position;
+      status.title = position;
+      preview.classList.remove('has-progress');
+      const cover = shelfCovers.peek(cacheKey);
+      if (cover) showHomeThumbnail(preview, cover);
+    }
+    return item;
+  };
+  const scope = homeView.folder;
+  const grouped = scope === null ? { direct: visible, sections: [] }
+    : shelfSections(visible, scope, { folderOrder: folders.map(f => f.path),
+      compareNames: sort === 'library' ? null : (a, b) => collator.compare(a, b) });
+  if (!grouped.sections.length) {
+    list.replaceChildren(...grouped.direct.map(card));
+    list.classList.remove('home-shelf-sections');
+    list.classList.add('home-card-list');
+  } else {
+    const grid = papers => el('ul', { class: 'home-list home-card-list' }, papers.map(card));
+    const blocks = grouped.direct.length ? [el('li', { class: 'home-section home-section-direct' }, grid(grouped.direct))] : [];
+    for (const section of grouped.sections) {
+      // A search shows every section that has matches, whatever its saved state.
+      const collapsed = !query && shelfSectionCollapse.has(section.path);
+      const action = collapsed ? tr('展开文件夹「{0}」', section.name) : tr('收起文件夹「{0}」', section.name);
+      const count = tr('{0} 篇论文', section.papers.length);
+      blocks.push(el('li', { class: `home-section${collapsed ? ' is-collapsed' : ''}`, dataset: { section: section.path } },
         el('button', {
-          type: 'button', class: 'home-item-x', 'aria-hidden': 'false',
-          title: tr("删除「{0}」", paper.name),
-          'aria-label': tr("删除「{0}」", paper.name),
-          onclick: (e) => { e.stopPropagation(); void deletePaper(paper); },
-        }, iconEl('trash', { size: 14 })));
-      item.querySelector('.home-item-go').onclick = () => openDoc({ name: paper.name, url: paper.url, docId: paper.docId, path: paper.path });
-      list.append(item);
+          type: 'button', class: 'home-section-head', 'aria-expanded': String(!collapsed), title: `${section.path} · ${action}`,
+          'aria-label': `${action} · ${count}`,
+          onclick: () => { shelfSectionCollapse.toggle(section.path); renderHome({ navigation: false }); },
+        },
+        el('span', { class: 'home-section-caret', 'aria-hidden': 'true' }, iconEl('next', { size: 12 })),
+        homeFolderDot(section.path),
+        el('span', { class: 'home-section-name', text: section.name }),
+        el('span', { class: 'home-section-count', text: count })),
+        collapsed ? null : grid(section.papers)));
+    }
+    list.replaceChildren(...blocks);
+    list.classList.remove('home-card-list');
+    list.classList.add('home-shelf-sections');
   }
-  list.classList.add('home-card-list');
   observeHomeThumbnails(list);
 }
 
