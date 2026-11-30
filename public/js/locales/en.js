@@ -897,6 +897,8 @@ export const en = {
   "三种主题都可调节，自动保存。纯图片页保留原色与直角。": "Adjustments are saved for each theme. Image-only pages keep their original colors and square corners.",
   "上一个结果": "Previous result", "上一页": "Previous page", "下一个结果": "Next result", "下一页": "Next page",
   "个人背景与偏好（最多 4000 字）": "Background and preferences (up to 4,000 characters)", "中文": "Chinese", "主题": "Theme", "主题与文字": "Theme and text",
+  "引用显示": "Citation display", "句中页码（默认）": "Inline page numbers (default)", "段落末尾汇总": "Collected after each paragraph",
+  "小节末尾汇总": "Collected after each section", "回答中的页码可以留在句中，也可以收进段落或小节末尾的来源行。": "Page citations can stay inside sentences or be collected into a source row after each paragraph or section.",
   "交互动效": "Animations", "会话列表": "Conversations", "会话历史（Ctrl+Shift+H）": "Conversation history (Ctrl+Shift+H)", "会话归属": "Conversation scope", "会话标题": "Conversation titles",
   "例如：我在读多模态方向，解释术语时保留英文原词；先给直觉再给公式……": "For example: I study multimodal learning. Explain the intuition before equations…",
   "例如：日常阅读、图表识读": "For example: Daily reading, Image analysis", "侧栏控制": "Sidebars",

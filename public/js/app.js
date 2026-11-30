@@ -63,6 +63,7 @@ import { readingIntent, resolveReadingRequest, resolvePageRole, snapshotReadingR
   restoreReadingHistory, replaceReadingTurn, citedSources, stripPageLabels } from './reading-context.js';
 import { validateCitations, collectAvailablePages, planFor, pagesFromText, formatPageList, CITATION_RE, validatePaperCitations, paperCitationKey } from './citation-validator.js';
 import { compactCitationDisplay, transformCitationHtml } from './citation-display.js';
+import { createComposerCollapse } from './composer-collapse.js';
 import { runAgentLoop, agentStats, AGENT_TOOL_SPECS, AGENT_SYSTEM_NOTE, toolStepLabel, stripAgentMarkup } from './agent.js';
 import { lastPromptDebug as __promptDebug } from './prompts/index.js';
 import {
@@ -695,8 +696,12 @@ const DEFAULT_UI_STYLE = Object.freeze({
   zoomSpeed: 1,
   // 双页显示：PDF 两页并排（页宽减半、按行换行）。属于用户偏好，跟着 reader.ui 存。
   twoUp: false,
+  // 引用显示：inline = 页码留在句中（默认）；paragraph / section = 收进段落或小节末尾的来源行。
+  citationDisplay: 'inline',
 });
 let uiStyle = { ...DEFAULT_UI_STYLE };
+const CITATION_DISPLAY_MODES = ['inline', 'paragraph', 'section'];
+const citationDisplayMode = () => (CITATION_DISPLAY_MODES.includes(uiStyle.citationDisplay) ? uiStyle.citationDisplay : 'inline');
 
 const GLASS_CONTROLS = Object.freeze({
   glassTransparency: { id: 'uiGlassTransparency', min: 0, max: 100, unit: '%' },
@@ -730,6 +735,8 @@ const draftPersistence = createDraftPersistence({ windowId });
 const composerDraftStates = new Map();
 let composerOwner = null;
 let composerRevision = 0;
+// 折叠输入框（Gemini 风格药丸）：初始化在 initComposer 里
+let composerCollapse = null;
 const translationBatches = new Map();
 let activeTranslationBatch = null;
 let agentWorkspace = null;
@@ -2639,6 +2646,7 @@ function applyUiStyle() {
   }
   if (!['light', 'dark', 'glass'].includes(style.theme)) style.theme = 'glass';
   root.dataset.theme = style.theme;
+  root.dataset.citationDisplay = citationDisplayMode();
   if (style.theme !== 'dark') style.lastLightTheme = style.theme;
   $('#themeToggle')?.setAttribute('aria-pressed', String(style.theme === 'dark'));
   document.body.dataset.density = ['compact', 'standard', 'comfortable'].includes(style.density) ? style.density : 'standard';
@@ -2807,6 +2815,16 @@ function initViewer() {
     jumpToPageWithHistory, jumpToDestWithHistory, returnToPreviousPosition,
     // 引用定位：〔p.N‖原文片段〕 → 跳页 + 橙色高亮 + 取消
     jumpToQuote, clearQuoteHighlight, decoratePageRefs,
+    // 引用显示偏好（inline / paragraph / section）：自动化切换后验证排版
+    get citationDisplay() { return citationDisplayMode(); },
+    setCitationDisplay(mode) {
+      if (!CITATION_DISPLAY_MODES.includes(mode)) return citationDisplayMode();
+      uiStyle.citationDisplay = mode; applyUiStyle(); saveUi(); fillUiSettings(); rerenderAnswerCitations();
+      return citationDisplayMode();
+    },
+    // 折叠输入框：自动化读状态 / 程序改完内容后重算
+    get composerCollapsed() { return !!composerCollapse?.collapsed; },
+    syncComposerCollapse: () => composerCollapse?.sync(),
     get quoteState() { return { ...quoteState }; },
     // B 线多标签工作区（P1）：标签列表 / 活动标签 / 开关 / 直接操作
     get tabs() { return tabsStore.tabs.slice(); },
@@ -3260,6 +3278,7 @@ function setAgentLanding(on) {
   const recent = on ? latestAgentConversation() : null;
   agentWorkspace?.setLanding(!!on, { hasRecent: !!recent, recentTitle: recent?.title || '',
     recentDetail: recent ? tr('{0} 条消息 · {1}', recent.count, relTime(recent.updatedAt)) : '' });
+  composerCollapse?.sync();
 }
 function dismissAgentHandoff() {
   agentHandoff = null;
@@ -7700,6 +7719,8 @@ function resizeComposer() {
   if (!input) return;
   input.style.height = 'auto';
   input.style.height = `${Math.min(130, input.scrollHeight)}px`;
+  // 程序写入草稿（恢复 / 切换会话 / 发送后清空）都会走这里：折叠状态跟着内容重算
+  composerCollapse?.sync();
 }
 function activateComposerDraft(mode) {
   const owner = currentComposerOwner(mode);
@@ -12435,7 +12456,8 @@ function renderAnswerHTML(text, view = {}) {
   const source = split.text || '';
   const render = (s) => {
     const html = decorateOtherPaperRefs(decoratePageRefs(view.streaming ? renderStreamingMarkdown(s) : renderMarkdown(s)));
-    return view.streaming ? html : compactCitationDisplay(html, { label: tr('来源') });
+    const mode = citationDisplayMode();
+    return view.streaming || mode === 'inline' ? html : compactCitationDisplay(html, { label: tr('来源'), mode });
   };
   // Only the explicit multi-question heading contract activates cards; ordinary sections stay intact.
   const grouped = splitAnswerSections(source);
@@ -12938,6 +12960,7 @@ function refreshBusyState(hint = '') {
   updateSendScope();
   sessionsSetBusy(on);
   renderTranslationBatch();
+  composerCollapse?.sync();
 }
 
 function renderTranslationBatch() {
@@ -13724,6 +13747,7 @@ function renderAttachments() {
     row.classList.add('hidden');
     row.replaceChildren();
     updateSendScope();
+    composerCollapse?.sync();
     return;
   }
   row.classList.remove('hidden');
@@ -13743,6 +13767,7 @@ function renderAttachments() {
   )));
   $$('#attachRow .at-x').forEach((button) => { button.disabled = state.busy && composerMode() !== 'translate'; });
   updateSendScope();
+  composerCollapse?.sync();
 }
 
 let hintTimer = null;
@@ -13815,6 +13840,17 @@ function initComposer() {
     resizeComposer();
     updateSendScope();
   });
+  /* 不用的时候收成一行药丸；点击 / 聚焦 / Tab / 拖文件进来就展开（见 composer-collapse.js）。
+     起始页那只大输入框是主角，不参与折叠。 */
+  composerCollapse = createComposerCollapse({
+    form: $('#composer'),
+    input: ta,
+    // 生成中 / 截图中 / 有待发附件或整批翻译时保持展开，避免停止按钮与附件跟着跳动
+    hasPending: () => !!state.busy || !!state.attachments?.length || !!activeTranslationBatch
+      || !$('#translationBatch')?.classList.contains('hidden'),
+    allowed: () => !document.body.classList.contains('agent-landing'),
+  });
+  composerCollapse.sync();
 }
 
 
@@ -16166,6 +16202,7 @@ function fillUiSettings() {
   const zoom = $('#uiZoomSpeed');
   if (zoom) zoom.value = String(clampZoomSpeed(uiStyle.zoomSpeed));
   if ($('#uiGlassCardMode')) $('#uiGlassCardMode').value = uiStyle.glassCardMode;
+  if ($('#uiCitationDisplay')) $('#uiCitationDisplay').value = citationDisplayMode();
   for (const [key, { id }] of Object.entries(GLASS_CONTROLS)) {
     const input = document.getElementById(id);
     if (input) input.value = String(glassValue(key));
@@ -16370,6 +16407,8 @@ function applyUiSettingsFromControls() {
   const web = $('#cfgUseWeb');
   const follow = $('#cfgFollowUpDirect');
   const zoom = $('#uiZoomSpeed');
+  const citations = $('#uiCitationDisplay');
+  const oldCitations = citationDisplayMode();
   const wasFullText = state.useFullText;
   if (follow) writeFlag('reader.followUpDirect', !!follow.checked);
   uiStyle = {
@@ -16379,6 +16418,7 @@ function applyUiSettingsFromControls() {
     ...(full ? { useFullText: !!full.checked } : {}),
     ...(web ? { useWeb: !!web.checked } : {}),
     ...(zoom ? { zoomSpeed: clampZoomSpeed(zoom.value) } : {}),
+    ...(citations && CITATION_DISPLAY_MODES.includes(citations.value) ? { citationDisplay: citations.value } : {}),
   };
   /* 缩放速度当场推给 viewer：触摸屏捏合下一帧就用新速度，不用重开论文、不打断手势 */
   viewer?.setZoomSpeed?.(uiStyle.zoomSpeed);
@@ -16393,7 +16433,20 @@ function applyUiSettingsFromControls() {
    */
   if (!wasFullText && state.useFullText && state.doc) warmDocText();
   renderAiArea();
+  if (oldCitations !== citationDisplayMode()) rerenderAnswerCitations();
   updateUiRangeLabels();
+}
+
+/** 「引用显示」改了以后，已显示的完整回答按新排版重画；原始回答文本不变，流式中的回答由它自己的渲染循环接手。 */
+function rerenderAnswerCitations() {
+  for (const node of $$('#aiArea .msg.assistant')) {
+    const record = node.__sessionRecord;
+    const body = node.querySelector(':scope > .text');
+    if (!record || !body || record.status === 'pending' || record.block === 'translate' || !String(record.text || '').trim()) continue;
+    const previous = renderingChatJob;
+    renderingChatJob = node.__chatJob?.paperCitationPlan ? node.__chatJob : (codexRenderJob(record) || node.__chatJob || null);
+    try { updateRenderedContent(body, renderAnswerHTML(record.text)); } finally { renderingChatJob = previous; }
+  }
 }
 
 function resetPanels() {
@@ -16617,7 +16670,7 @@ function initSettings() {
   // 设置页里「即时生效」的控件：主题、阅读字号、双指缩放速度，以及两个默认发送范围偏好
   // （输入框旁的临时切换按钮已于 2026-11-04 移除；这里的两个勾就是唯一入口，
   //   勾选走 applyUiSettingsFromControls → syncScopePrefs → updateComposerHint）。
-  ['uiTheme', 'uiFontSize', 'uiZoomSpeed', 'cfgUseFullText', 'cfgUseWeb', 'cfgFollowUpDirect']
+  ['uiTheme', 'uiFontSize', 'uiCitationDisplay', 'uiZoomSpeed', 'cfgUseFullText', 'cfgUseWeb', 'cfgFollowUpDirect']
     .forEach((id) => document.getElementById(id)?.addEventListener('input', applyUiSettingsFromControls));
   [...Object.values(GLASS_CONTROLS).map(({ id }) => id), 'uiMotion']
     .forEach((id) => document.getElementById(id)?.addEventListener('input', applyGlassSettingsFromControls));

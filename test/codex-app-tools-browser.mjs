@@ -165,7 +165,7 @@ await withChatHarness({ tag: 'codex-app-tools', papers }, async h => {
   pass('window loop executes appCall and posts window/app-result with windowId');
 
   /* ── Codex answer pipeline ── */
-  await page.evaluate(() => { __ctx.setPanelVisible('chat', true); __ctx.setScopeRange('paper-web');
+  await page.evaluate(() => { __ctx.setCitationDisplay('section'); __ctx.setPanelVisible('chat', true); __ctx.setScopeRange('paper-web');
     const input = document.querySelector('#chatInput'); input.value = 'What does the analog paper say on page two?';
     input.dispatchEvent(new Event('input', { bubbles: true })); window.__codexSend = __ctx.send(); });
   await page.waitForFunction(() => document.querySelector('.msg .codex-timeline[data-running="true"]'), { timeout: 15000 });
@@ -256,6 +256,7 @@ await withChatHarness({ tag: 'codex-app-tools', papers }, async h => {
   const selectedFile = path.join(h.scratch, 'sample.jpg');
   await writeFile(selectedFile, Buffer.from(jpeg.split(',')[1], 'base64'));
   const chooser = page.waitForFileChooser();
+  // An idle composer rests as a pill; its toolbar buttons stay clickable (composer-collapse.js).
   await page.click('#chatImageBtn');
   await (await chooser).accept([selectedFile]);
   await page.waitForFunction(() => __state.attachments.some(item => item.label === 'sample.jpg'));

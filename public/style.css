@@ -3626,3 +3626,62 @@ body.reading:not(.agent-full) .main-row .splitter.will-collapse::before { opacit
 .codex-timeline[data-running="false"][data-expanded="true"] .codex-timeline-body { display: block; margin: 4px 0 0 4px; padding-left: 8px; border-left: 1px solid var(--border); }
 @keyframes codex-timeline-spin { to { transform: rotate(360deg); } }
 @keyframes codex-timeline-shimmer { from { background-position: 100% 0; } to { background-position: -100% 0; } }
+
+/* ═══════════ 折叠输入框（Gemini 风格）═══════════
+   不用的时候输入框收成一行药丸：工具按钮淡出、选项行收起、文字只留一行。
+   点击 / 聚焦 / Tab 进来、拖文件进来或开始打字时，composer-collapse.js 去掉
+   .composer-collapsed 展开回原样。过渡只走 transform / opacity / max-height
+   等轻量属性；reduce motion 下直接切换，不做动画。 */
+/* 只过渡不参与布局测算的属性（圆角 / 透明度 / 变换 / max-height）：
+   内边距与最小高度直接切换，免得起始页那只大输入框的入场测量被过渡中的尺寸干扰。 */
+.composer-row {
+  transition: border-color .14s ease, background-color .14s ease,
+    border-radius .22s cubic-bezier(.22, .8, .25, 1);
+}
+.composer-opts,
+.composer :is(.clip, #chatImageBtn, #clipBtn) {
+  transition: opacity .18s ease, transform .22s cubic-bezier(.22, .8, .25, 1), max-height .22s cubic-bezier(.22, .8, .25, 1);
+}
+#composer.composer-collapsed { cursor: text; }
+:root[data-theme] #composer.composer-collapsed .composer-row {
+  min-height: 0;
+  padding: 4px 6px 4px 14px;
+  border-radius: 999px;
+  gap: 0 6px;
+  align-items: center;
+  flex-wrap: nowrap;
+}
+:root[data-theme] #composer.composer-collapsed #chatInput {
+  grid-column: 1;
+  /* One line exactly: min-height also outranks the inline height the autosizer
+     writes, which can be 0 when it measured a hidden panel. */
+  min-height: 1.75em;
+  max-height: 1.9em;
+  padding: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+/* 工具按钮不是藏起来，是收小、变淡 —— 收起状态下照样点得到；只动 transform / opacity，不改布局尺寸。 */
+:root[data-theme] #composer.composer-collapsed :is(.clip, #chatImageBtn, #clipBtn) {
+  opacity: .58;
+  transform: scale(.84);
+}
+:root[data-theme] #composer.composer-collapsed :is(.clip, #chatImageBtn, #clipBtn):is(:hover, :focus-visible) { opacity: 1; transform: none; }
+:root[data-theme] #composer.composer-collapsed :is(.send, .stop) { align-self: center; }
+:root[data-theme] #composer.composer-collapsed .composer-opts {
+  min-height: 0;
+  max-height: 0;
+  padding: 0;
+  opacity: 0;
+  overflow: hidden;
+  pointer-events: none;
+}
+/* 折叠时不会有待发送附件（有附件就不折叠），这一条只是保险。 */
+:root[data-theme] #composer.composer-collapsed .attach-row:not(.hidden) { display: none; }
+@media (prefers-reduced-motion: reduce) {
+  .composer-row,
+  .composer-opts,
+  .composer :is(.clip, #chatImageBtn, #clipBtn) { transition: none; }
+}
+:root[data-motion="off"] :is(.composer-row, .composer-opts, .composer .clip) { transition: none; }

@@ -2,7 +2,7 @@
  * node test/citation-display.mjs
  */
 import assert from 'node:assert/strict';
-import { citationAlreadyVisible, transformCitationHtml } from '../public/js/citation-display.js';
+import { citationAlreadyVisible, citationGroupBreak, transformCitationHtml } from '../public/js/citation-display.js';
 
 const resnet = 'with the network depth increasing, accuracy gets saturated (which might be unsurprising) and then degrades rapidly';
 const cases = [
@@ -47,3 +47,19 @@ assert.equal(decorate(protectedMarkup), expectedMarkup, 'only prose is transform
 assert.equal(decorate('\uE100citation0\uE101 <code>〔p.1〕</code> 〔p.1〕'),
   '\uE100citation0\uE101 <code>〔p.1〕</code> <button>p.1</button>', 'literal text cannot collide with parked markup placeholders');
 console.log('PASS citation syntax remains literal inside code and existing interactive elements');
+
+/* Grouping boundaries for the 「引用显示」 paragraph / section modes (no DOM needed). */
+const text = value => ({ nodeType: 3, nodeName: '#text', textContent: value });
+const el = (nodeName, ...childNodes) => ({ nodeType: 1, nodeName, childNodes, textContent: childNodes.map(n => n.textContent).join('') });
+const prose = el('P', text('A claim.'));
+const boldLead = el('P', el('STRONG', text('Method')), text(' : '));
+const boldColonInside = el('P', el('STRONG', text('Results:')));
+const boldProse = el('P', el('STRONG', text('Note')), text(' the deeper network degrades.'));
+assert.equal(citationGroupBreak(el('H2', text('Problem'))), true, 'headings start a section');
+assert.equal(citationGroupBreak(el('HR')), true, 'thematic breaks start a section');
+assert.equal(citationGroupBreak(boldLead), true, 'a bold pseudo-heading starts a section');
+assert.equal(citationGroupBreak(boldColonInside), true, 'a bold pseudo-heading may carry its own colon');
+assert.equal(citationGroupBreak(boldProse), false, 'prose that only begins in bold does not split a section');
+assert.equal(citationGroupBreak(prose), false, 'ordinary paragraphs stay in their section');
+assert.equal(citationGroupBreak(prose, 'paragraph'), true, 'paragraph mode ends a group after every top-level block');
+console.log('PASS citation display groups at headings, thematic breaks and bold pseudo-headings');

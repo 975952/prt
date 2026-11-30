@@ -62,7 +62,10 @@ try {
   assert.notEqual(restingInput.shadow, 'none'); assert.notEqual(focusedInput.shadow, restingInput.shadow);
   assert(restingInput.shadow.includes('26px')); assert(focusedInput.shadow.includes('32px'));
   assert.notEqual(focusedInput.background, restingInput.background);
-  assert.equal(focusedInput.width, restingInput.width); assert.equal(focusedInput.height, restingInput.height);
+  assert.equal(focusedInput.width, restingInput.width);
+  // An idle composer rests as a compact pill (composer-collapse.js) and expands on focus.
+  assert.equal(await page.evaluate(() => window.__ctx.composerCollapsed), false, 'focus expands the composer');
+  assert.ok(restingInput.height < focusedInput.height, `idle pill is shorter than the expanded composer: ${restingInput.height} / ${focusedInput.height}`);
   assert.equal(await page.$eval('#chatInput', n => getComputedStyle(n).outlineStyle), 'none');
   await page.screenshot({ path: path.join(scratch, 'composer-focused.png') });
   console.log('PASS normalized 0–100% background range and visible input surface lighting without focus outlines or layout shift');

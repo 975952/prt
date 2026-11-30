@@ -139,6 +139,8 @@ const REQUIRED_PUBLIC = [
   'public/js/prompts/capabilities/teach.js',
   'public/js/app.js',
   'public/js/app-updates.js',
+  'public/js/citation-display.js',
+  'public/js/composer-collapse.js',
   'public/js/folder-import.js',
   'public/js/glass-material.js',
   'public/js/i18n.js',

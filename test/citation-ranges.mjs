@@ -8,7 +8,7 @@ import path from 'node:path';
 import http from 'node:http';
 import { spawn } from 'node:child_process';
 import puppeteer from 'puppeteer-core';
-import { ROOT, SANDBOX, assertIsolatedDataDir } from './_env.mjs';
+import { ROOT, SANDBOX, assertIsolatedDataDir, isIntegrationWorkerRequest } from './_env.mjs';
 import { stageExe, spawnReader, stopChild } from './_exe.mjs';
 
 const desktop = process.argv.includes('--desktop');
@@ -51,6 +51,7 @@ try {
   await page.setRequestInterception(true);
   page.on('request', request => {
     const url = new URL(request.url());
+    if (isIntegrationWorkerRequest(url)) return request.continue();
     if ((['http:', 'https:'].includes(url.protocol) && url.origin !== base) || /\/api\/(?:chat|web-search|ref-search)/.test(url.pathname)) {
       forbidden.push(`${url.origin}${url.pathname}`); return request.abort();
     }
@@ -60,6 +61,8 @@ try {
   await page.waitForFunction(() => window.__ctx && window.__viewer?.numPages === 16
     && window.__state.viewerDocId === window.__state.doc?.docId && document.querySelector('#docLoading').classList.contains('hidden'));
   await wait(700);
+  // These checks cover the collected source rows; the inline default is checked at the end.
+  assert.equal(await page.evaluate(() => window.__ctx.setCitationDisplay('section')), 'section');
   const render = async text => page.evaluate(async text => {
     const sessions = await import('/js/sessions.js'); sessions.sessionsHideEntryCard();
     window.__ctx.setPanelVisible('chat', true);
@@ -132,6 +135,13 @@ try {
     await page.evaluate(second => window.__viewer._quote.extra[6].replace(/\s+/g, '') === second.replace(/\s+/g, ''), across.second));
   await render(raw);
   await page.screenshot({ path: path.join(scratch, 'cross-paper-ranges.png') });
+  await page.evaluate(() => window.__ctx.setCitationDisplay('inline'));
+  await render(raw);
+  const inlineState = await page.evaluate(() => ({
+    rows: window.__citationRangeEntry.querySelectorAll('.citation-sources').length,
+    prose: window.__citationRangeEntry.querySelectorAll('p .page-ref').length,
+  }));
+  check('inline citation display keeps every recognized page label inside its sentence', inlineState.rows === 0 && inlineState.prose === 10, JSON.stringify(inlineState));
   check('no browser error or model/network call occurred', errors.length === 0 && forbidden.length === 0, [...errors, ...forbidden].join('\n'));
   fs.writeFileSync(path.join(scratch, 'evidence.json'), JSON.stringify({ mode: desktop ? 'desktop' : 'node', checks, errors, forbidden, refs, payload }, null, 2), 'utf8');
   assert.ok(checks.every(row => row.passed), checks.filter(row => !row.passed).map(row => row.label).join('\n'));

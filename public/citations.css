@@ -1,4 +1,22 @@
 /* Source navigation stays at the end of each answer section. */
+/* Inline citation display (the default): 「p.N」 stays next to its claim as a
+   compact chip that does not interrupt the sentence's rhythm. */
+.msg .text .page-ref:not(.citation-sources .page-ref) {
+  margin: 0 1px;
+  padding: 0 .36em;
+  border: 0;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--accent-soft) 72%, transparent);
+  color: var(--accent);
+  font-size: .76em;
+  font-weight: 500;
+  line-height: 1.5;
+  vertical-align: .08em;
+  white-space: nowrap;
+}
+.msg .text .page-ref:not(.citation-sources .page-ref):hover,
+.msg .text .page-ref:not(.citation-sources .page-ref).active { background: var(--accent-soft); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 45%, transparent); }
+.msg .text .page-ref.other-paper-ref:not(.citation-sources .page-ref) { white-space: normal; }
 .citation-sources {
   display: flex;
   align-items: baseline;
