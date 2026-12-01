@@ -198,9 +198,7 @@ fn main() {
     // 保证「注入页面的 token」和「校验用的 token」是同一个。
     auth::init();
     if !want_help {
-        if let Err(error) = integration::init(&dirs.data, &dirs.papers) {
-            log_line(&format!("[integration] unavailable ({})", error.code));
-        }
+        integration::init_async(&dirs.data, &dirs.papers);
     }
 
     if console {

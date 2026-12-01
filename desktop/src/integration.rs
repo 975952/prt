@@ -29,6 +29,25 @@ const APP_RESULT_ROUTE: &str = "/api/integration/window/app-result";
 const MAX_APP_RESULT_BODY: usize = broker::MAX_APP_RESULT + 4096;
 const WORKER_CSP: &str = "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self' blob:; connect-src 'self' blob:; img-src 'self' blob: data:; style-src 'unsafe-inline'; font-src 'self' blob: data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
 static HUB: OnceLock<Arc<Hub>> = OnceLock::new();
+static INIT_DONE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+/// Waits for the background `init_async` to finish (at most 120 s) before handing out the hub.
+fn hub() -> Result<&'static Arc<Hub>> {
+    let deadline = Instant::now() + std::time::Duration::from_secs(120);
+    while !INIT_DONE.load(std::sync::atomic::Ordering::Acquire) && Instant::now() < deadline {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    HUB.get().ok_or(error("INTEGRATION_UNAVAILABLE"))
+}
+/// Runs `init` on a background thread so the window and HTTP server start without waiting for the library scan.
+pub fn init_async(data: &Path, papers: &Path) {
+    INIT_DONE.store(false, std::sync::atomic::Ordering::Release);
+    let (data, papers) = (data.to_path_buf(), papers.to_path_buf());
+    std::thread::spawn(move || {
+        let result = init(&data, &papers);
+        INIT_DONE.store(true, std::sync::atomic::Ordering::Release);
+        if let Err(e) = result { crate::store::log_line(&format!("[integration] unavailable ({})", e.code)); }
+    });
+}
 
 #[derive(Debug)]
 pub struct HubError { pub code: &'static str, details: Option<Value> }
@@ -160,27 +179,27 @@ pub fn init(data: &Path, papers: &Path) -> Result<()> {
         .map_err(|_| error("INTEGRATION_ALREADY_STARTED"))
 }
 pub fn local_call(method: &str, params: &Value) -> Result<Value> {
-    let hub = HUB.get().ok_or(error("INTEGRATION_UNAVAILABLE"))?;
+    let hub = hub()?;
     let result = dispatch(&hub.library, &hub.library_id, &hub.broker, method, params, &local_actor(), &|| Ok(()))?;
     record_change(&hub.changes, method, &result);
     Ok(result)
 }
 pub fn legacy_notes(params: &Value) -> Result<Value> {
-    let hub = HUB.get().ok_or(error("INTEGRATION_UNAVAILABLE"))?;
+    let hub = hub()?;
     Ok(hub.library.legacy_notes(params, &local_actor())?)
 }
 /// `/api/pdf` 用：返回已校验、已打开的 PDF 句柄与总长度，按 Range 直接读磁盘。
 pub fn open_pdf(params: &Value) -> Result<(std::fs::File, u64)> {
-    let hub = HUB.get().ok_or(error("INTEGRATION_UNAVAILABLE"))?;
+    let hub = hub()?;
     Ok(hub.library.open_pdf(params, &local_actor(), &|| Ok(()))?)
 }
 pub fn import_pdf(destination: &str, bytes: &[u8], operation_id: &str) -> Result<Value> {
-    let hub = HUB.get().ok_or(error("INTEGRATION_UNAVAILABLE"))?;
+    let hub = hub()?;
     let result = hub.library.import_pdf(destination, bytes, operation_id, &local_actor())?;
     record_change(&hub.changes, "prt_apply_library_change", &result);
     Ok(result)
 }
-pub fn worker_url() -> Option<String> { HUB.get()?.worker.bootstrap()["url"].as_str().map(str::to_owned) }
+pub fn worker_url() -> Option<String> { hub().ok()?.worker.bootstrap()["url"].as_str().map(str::to_owned) }
 pub fn worker_unhealthy() -> bool {
     HUB.get().is_some_and(|hub| hub.worker.lease.lock().is_ok_and(|lease| lease.unhealthy(Instant::now(), transport::now())))
 }
@@ -215,7 +234,7 @@ fn send_error(request: Request, failure: HubError) {
 }
 pub fn route(request: Request, path: &str, body: &[u8]) {
     let result = (|| {
-        let hub = HUB.get().ok_or(error("INTEGRATION_UNAVAILABLE"))?;
+        let hub = hub()?;
         if request.method() != &Method::Post { return Err(error("METHOD_NOT_ALLOWED")); }
         if body.len() > body_limit(path) { return Err(error("PAYLOAD_TOO_LARGE")); }
         let len = body.len();
