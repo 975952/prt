@@ -3835,7 +3835,7 @@ export class PdfViewer {
    * 把页面上的一块区域（PDF 用户坐标）单独高清渲染成画布，给看大图用。
    * 用原始颜色（不套夜间 / 纸色），长边约 maxDim 像素，总像素有上限。
    */
-  async captureRegion(pageNum, rect, { maxDim = 2400, maxPixels = 16e6 } = {}) {
+  async captureFigure(pageNum, rect, { maxDim = 2400, maxPixels = 16e6 } = {}) {
     if (!this.pdf) throw new Error(tr("没有打开的文档"));
     const page = await this.pdf.getPage(pageNum);
     const base = page.getViewport({ scale: 1 });

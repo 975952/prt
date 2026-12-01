@@ -74,9 +74,9 @@ export function createPdfLinkActions({
 
   async function openFigure(hit) {
     const viewer = getViewer();
-    if (!viewer?.captureRegion) return;
+    if (!viewer?.captureFigure) return;
     try {
-      const canvas = await viewer.captureRegion(hit.page, hit.rect);
+      const canvas = await viewer.captureFigure(hit.page, hit.rect);
       if (viewer !== getViewer()) return;   // 等渲染期间换了文档
       openImageViewer({ canvas, title: tr("第 {0} 页的图片", hit.page) });
     } catch (error) {
