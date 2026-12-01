@@ -770,11 +770,11 @@ html.is-dragging *, html.is-dragging *::before, html.is-dragging *::after {
 /* Old render-scale overlays may extend beyond the new paper while repainting.
    Only the laid-out paper defines horizontal travel. Preview transforms retain
    their own clipping at the viewer while the pointer gesture is in progress. */
-.pages:not(.zoom-preview):not(.two-up) { overflow-x: clip; }
+.pages:not(.zoom-preview):not(.book-spread) { overflow-x: clip; }
 
-/* 双页显示（用户口径 2026-11-02）：两页一行、按行换行。页宽仍由 JS 布局按比例写死，
-   这里只负责换成横向 flex 并留出页间距；间距值必须和 pdfview.js 的 TWO_UP_GAP 一致。 */
-.pages.two-up {
+/* 翻书模式：两页一摊、按摊换行。页宽仍由 JS 布局按比例写死，这里只负责换成横向
+   flex 并留出中缝。连续阅读没有双页并排，因此这个类只由翻书入口设置。 */
+.pages.book-spread {
   --page-gap: 18px;
   width: 100%; max-width: 100%;
   flex-direction: row; flex-wrap: wrap; align-items: flex-start; align-content: flex-start;

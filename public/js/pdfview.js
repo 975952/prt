@@ -92,13 +92,10 @@ const CHAR_HIT_ROW_WEIGHT = 10000;
    翻动 / 滚动时目标位置已经有画面。渲染顺序始终以视口为中心：视口下方先备 PREFETCH_AHEAD 页，
    再补视口上方 PREFETCH_BACK 页；用户一滚就重算窗口，先画当前该看的。
    KEEP_* 比预渲染窗口再宽几页，避免来回翻时刚画的页被回收、又要重画。 */
-const PREFETCH_AHEAD = 12;
-const PREFETCH_BACK = 4;
-const KEEP_AHEAD = 22;
-const KEEP_BACK = 8;
-
-/** 双页显示：两页之间的水平间距（必须和 CSS `.pages.two-up` 的 column-gap 一致；算适应宽度时要用） */
-const TWO_UP_GAP = 18;
+const PREFETCH_AHEAD = 6;
+const PREFETCH_BACK = 3;
+const KEEP_AHEAD = 14;
+const KEEP_BACK = 6;
 
 /** Paper depth belongs to the workspace, outside the content's scroll clip.
  * Only empty shadow rectangles are mirrored; PDF pixels, selection and hit
@@ -368,6 +365,8 @@ export class PdfViewer {
     /** 双指缩放速度倍率（设置项，默认 1；见 setZoomSpeed / clampZoomSpeed） */
     this.zoomSpeed = clampZoomSpeed(opts.zoomSpeed);
     this.baseSizes = [];      // [{width,height}] 按 scale=1 的尺寸，index 从 1 开始
+    this._sizeHints = null;   // 未测量页沿用最近一页的尺寸做占位，避免整本都用第 1 页
+    this._sizeLoadTimer = 0;
     this.pageEls = [];        // .page 元素，index 从 1 开始
     this.rendered = new Map();  // pageNum -> {canvas, textDiv, task, hlLayer}
     this.renderTasks = new Map();
@@ -399,8 +398,8 @@ export class PdfViewer {
     // 背景预渲染（不想「翻到了才加载」）：见 _schedulePrefetch / _runPrefetchPass
     this._prefetchTimer = 0;
     this._prefetchRunning = false;
-    // 双页显示（两页并排）：排版交给 `.pages.two-up` 的 flex 换行，布局仍按 offsets/heights 走
-    this._twoUp = !!opts.twoUp;
+    // 翻书的双页摊开排版（`.pages.book-spread`）。连续阅读不再提供双页显示。
+    this._spread = false;
     this._immersive = false;
     this._immersiveRevision = 0;
     this._immersiveRestore = null;
@@ -620,6 +619,8 @@ export class PdfViewer {
     this._resetImmersive();
     this._paperShadows?.clear();
     this._cancelPrefetch();
+    clearTimeout(this._sizeLoadTimer);
+    this._sizeLoadTimer = 0;
     this._cancelZoomPreview();
     this._gen++;            // 作废上一份文档的所有在途任务
     for (const i of Array.from(this.rendered.keys())) this._teardownPage(i);
@@ -638,6 +639,7 @@ export class PdfViewer {
     this.numPages = 0;
     this.pageEls = [];
     this.baseSizes = [];
+    this._sizeHints = null;
     this.offsets = [];
     this.heights = [];
     this.current = 1;
@@ -659,6 +661,8 @@ export class PdfViewer {
     this._paperShadows?.clear();
     if (!this.pdf) return null;
     this._cancelPrefetch();
+    clearTimeout(this._sizeLoadTimer);
+    this._sizeLoadTimer = 0;
     const handle = {
       pdf: this.pdf,
       url: this.url,
@@ -685,6 +689,7 @@ export class PdfViewer {
     this.numPages = 0;
     this.pageEls = [];
     this.baseSizes = [];
+    this._sizeHints = null;
     this.offsets = [];
     this.heights = [];
     this.current = 1;
@@ -724,7 +729,7 @@ export class PdfViewer {
     this.pagesEl.className = 'pages';
     this.container.querySelectorAll('.pages').forEach((node) => node.remove());
     this.container.append(this.pagesEl);
-    this._applyTwoUpClass();
+    this._applySpreadClass();
     this._buildPageEls();
     this._fitMode = handle.fitMode !== false;
     this.scale = Number(handle.scale) || this._computeFitScale();
@@ -740,7 +745,7 @@ export class PdfViewer {
     // 尺寸没补齐的（上次加载还没跑完就切走了）继续在后台补
     if (!this.baseSizes[this.numPages]) {
       const first = await this.pdf.getPage(1).catch(() => null);
-      if (first && gen === this._gen) this._loadRemainingSizes(first, gen);
+      if (first && gen === this._gen) this._scheduleRemainingSizes(first, gen);
     }
     await this._renderVisible(true, gen);
     if (gen !== this._gen) return { numPages: 0, stale: true };
@@ -796,7 +801,7 @@ export class PdfViewer {
     // 只清掉上一次的页面容器，保留通过 #welcome 显示的欢迎页
     this.container.querySelectorAll('.pages').forEach((n) => n.remove());
     this.container.append(this.pagesEl);
-    this._applyTwoUpClass();
+    this._applySpreadClass();
 
     this._buildPageEls();
     // 打开就自动匹配窗口大小：按页面宽度铺满阅读区，并进入「适配模式」，
@@ -808,8 +813,8 @@ export class PdfViewer {
 
     this.opts.onStatus?.(tr("共 {0} 页", this.numPages));
 
-    // 其余页尺寸后台补齐（不影响首屏）
-    this._loadRemainingSizes(first, gen);
+    // 其余页尺寸延后补齐：首屏渲染和滚动优先，避免一次性几百个 getPage 抢 worker
+    this._scheduleRemainingSizes(first, gen);
 
     await this._renderVisible(true, gen);
     if (gen !== this._gen) return { numPages: 0, stale: true };
@@ -819,11 +824,29 @@ export class PdfViewer {
     return { numPages: this.numPages };
   }
 
+  /** 首屏稳定后再补页尺寸；渲染/缩放手势期间无限延后，避免和用户抢 worker。 */
+  _scheduleRemainingSizes(firstPage, gen = this._gen) {
+    clearTimeout(this._sizeLoadTimer);
+    const run = () => {
+      this._sizeLoadTimer = 0;
+      if (gen !== this._gen || this._destroyed || !this.pdf) return;
+      if (this.renderTasks.size || this._zoomPreview) {
+        this._sizeLoadTimer = setTimeout(run, 150);
+        return;
+      }
+      void this._loadRemainingSizes(firstPage, gen);
+    };
+    this._sizeLoadTimer = setTimeout(run, 600);
+  }
+
   async _loadRemainingSizes(firstPage, gen = this._gen) {
     const total = this.numPages;
     if (total <= 1) { this.opts.onProgress?.(total, total); return; }
+    // 只预热前 60 页：继续往后翻时由预渲染/跳页按需测量。整本几千页一次性
+    // getPage 会把 worker 排满，首屏和滚动都要排在后面等。
+    const eager = Math.min(total, 60);
     // ① 先快速补前 24 页：保证首屏、前几页滚动都有真实高度
-    const FAST = Math.min(total, 24);
+    const FAST = Math.min(eager, 24);
     let next = 2;
     let done = 1;
     const fastWorker = async () => {
@@ -834,47 +857,44 @@ export class PdfViewer {
           const p = i === 1 ? firstPage : await this.pdf.getPage(i);
           if (gen !== this._gen) return;
           const vp = p.getViewport({ scale: 1 });
-          this.baseSizes[i] = { width: vp.width, height: vp.height, rotation: vp.rotation };
+          this._setBaseSize(i, { width: vp.width, height: vp.height, rotation: vp.rotation });
         } catch {
           if (gen !== this._gen) return;
-          this.baseSizes[i] = { ...this.baseSizes[1] };
+          this._setBaseSize(i, { ...this.baseSizes[1] });
         }
         done++;
       }
     };
-    await Promise.all(Array.from({ length: Math.min(4, Math.max(0, FAST - 1)) }, fastWorker));
+    await Promise.all(Array.from({ length: Math.min(3, Math.max(0, FAST - 1)) }, fastWorker));
     if (gen !== this._gen || this._destroyed) return;
     this.layout({ keepAnchor: true });
     this._handleScroll();
-    this.opts.onProgress?.(done, total);
-    // ② 超大文档（>400 页）：只补到前 60 页尺寸，其余页先用第 1 页尺寸占位；
-    //    跳页时（goToPage）会按需补目标附近页尺寸，避免一打开就发几百上千个 getPage 请求。
-    const restLimit = total > 400 ? 60 : total;
-    // ③ 中小文档：后台补齐其余页尺寸（并发 6，原行为）
+    this.opts.onProgress?.(done, eager);
+    // ② 后台继续补到第 60 页（并发 3）；之后再翻到的页由渲染路径自己测量
     let n = FAST + 1;
     let finished = done;
     const restWorker = async () => {
-      while (n <= restLimit && gen === this._gen && !this._destroyed) {
+      while (n <= eager && gen === this._gen && !this._destroyed) {
         const i = n++;
         if (this.baseSizes[i]) { finished++; continue; }
         try {
           const p = await this.pdf.getPage(i);
           if (gen !== this._gen) return;
           const vp = p.getViewport({ scale: 1 });
-          this.baseSizes[i] = { width: vp.width, height: vp.height, rotation: vp.rotation };
+          this._setBaseSize(i, { width: vp.width, height: vp.height, rotation: vp.rotation });
         } catch {
           if (gen !== this._gen) return;
-          this.baseSizes[i] = { ...this.baseSizes[1] };
+          this._setBaseSize(i, { ...this.baseSizes[1] });
         }
         finished++;
-        if (finished % 5 === 0 || finished === restLimit) this.opts.onProgress?.(finished, Math.max(finished, total));
+        if (finished % 5 === 0 || finished === eager) this.opts.onProgress?.(finished, eager);
       }
     };
-    await Promise.all(Array.from({ length: Math.min(6, Math.max(0, restLimit - FAST)) }, restWorker));
+    await Promise.all(Array.from({ length: Math.min(3, Math.max(0, eager - FAST)) }, restWorker));
     if (gen !== this._gen) return;
     this.layout({ keepAnchor: true });
     this._handleScroll();
-    this.opts.onProgress?.(total, total);
+    this.opts.onProgress?.(eager, eager);
   }
 
   /** 测量某一页的真实尺寸（按需、去重、可并发） */
@@ -889,7 +909,7 @@ export class PdfViewer {
         const p = await this.pdf.getPage(i);
         if (gen !== this._gen || this._destroyed) return null;
         const vp = p.getViewport({ scale: 1 });
-        this.baseSizes[i] = { width: vp.width, height: vp.height, rotation: vp.rotation };
+        this._setBaseSize(i, { width: vp.width, height: vp.height, rotation: vp.rotation });
         return this.baseSizes[i];
       } catch {
         return null;
@@ -937,65 +957,65 @@ export class PdfViewer {
 
   /* ------------------------------------------------------------ 布局 */
 
+  _setBaseSize(i, size) {
+    this.baseSizes[i] = size;
+    this._sizeHints = null;
+  }
+
+  /**
+   * 未测量页的占位尺寸。扫描件/论文绝大多数页同尺寸，沿用「最近一个已测量页」
+   * 比整本都用第 1 页更接近真实高度；真正渲染到该页时仍会再测量并纠正。
+   */
   _sizeOf(i) {
-    const s = this.baseSizes[i] || this.baseSizes[1];
-    return s;
+    const exact = this.baseSizes[i];
+    if (exact) return exact;
+    if (!this._sizeHints) {
+      const hints = new Array(this.numPages + 2);
+      let last = this.baseSizes[1] || null;
+      for (let n = 1; n <= this.numPages; n++) {
+        if (this.baseSizes[n]) last = this.baseSizes[n];
+        hints[n] = last;
+      }
+      let next = null;
+      for (let n = this.numPages; n >= 1; n--) {
+        if (this.baseSizes[n]) next = this.baseSizes[n];
+        else if (!hints[n]) hints[n] = next;
+      }
+      this._sizeHints = hints;
+    }
+    return this._sizeHints[i] || this.baseSizes[1];
   }
 
   _computeFitScale() {
     // Leave a narrow, symmetric gap outside the paper in every theme. This
     // changes only fit scale; the PDF's own margins and page coordinates stay intact.
     const gutter = this.container.clientWidth < 360 ? 8 : 10;
-    // 双页向下取整到完整像素，避免奇数宽度让第二页被挤到下一行。
-    const span = this._twoUp ? 2 : 1;
-    const gap = this._twoUp ? TWO_UP_GAP : 0;
-    const avail = Math.max(1, Math.floor((this.container.clientWidth - 2 * gutter - gap) / span));
+    const avail = Math.max(1, Math.floor(this.container.clientWidth - 2 * gutter));
     const size = this._sizeOf(1);
     const w = (size && size.width) || 612;   // 没有文档时 baseSizes 是空的
     return clamp(avail / w, 0.15, 6);
   }
 
-  /** 按当前是单页还是双页，给 .pages 带上/去掉 two-up 类 */
-  _applyTwoUpClass() {
+  /** 翻书模式按双页摊开排版；连续阅读永远是单页。 */
+  _applySpreadClass() {
     if (!this.pagesEl) return;
-    this.pagesEl.classList.toggle('two-up', this._twoUp);
+    this.pagesEl.classList.toggle('book-spread', this._spread);
   }
 
-  /**
-   * 单页 / 双页显示切换（用户口径 2026-11-02：可以双页并排看了）。
-   * 双页只是排版变化：两页一行、按行换行；页尺寸/虚拟化/预渲染都沿用 offsets/heights。
-   */
-  setTwoUp(on) {
-    if (this._immersive) return;
-    const next = !!on;
-    if (next === this._twoUp && this.pagesEl?.classList.contains('two-up') === next) return;
-    this._twoUp = next;
-    this._applyTwoUpClass();
-    if (!this.pdf) return;
-    this.commitZoomPreview();
-    this._cancelPrefetch();
-    // 切换排版后按新宽度重新适配：双页时每页只能占一半宽，沿用旧比例会横向溢出
-    this.fitWidth();
-    this._schedulePrefetch(80);
-  }
-
-  /** 双页时一行两页：返回某一页所在「行」的第一页（单页模式就是它自己） */
+  /** 翻书时一屏两页：返回某一页所在「摊」的第一页（连续阅读就是它自己） */
   _rowStartOf(page) {
     const i = clamp(Math.round(Number(page) || 1), 1, this.numPages || 1);
-    if (!this._twoUp || i === 1) return i;
-    // 页在 DOM 里是 1..N 顺序排的，双页时 (1,2)(3,4)… 两页一行
+    if (!this._spread || i === 1) return i;
+    // 页在 DOM 里是 1..N 顺序排的，双页时 (1,2)(3,4)… 两页一摊
     return i % 2 === 0 ? i - 1 : i;
   }
 
-  /** 翻页按钮用：双页模式一次翻一行（两页），单页模式翻一页 */
+  /** 翻页按钮用：翻书模式一次翻一摊（两页），连续阅读翻一页 */
   stepPage(delta) {
     // Resolve relative navigation only after the preceding turn has landed.
     // Several clicks in one render frame must not all target the same spread.
     if (this._immersive) return this._queueImmersiveNavigation(() => this._rowStartOf(this.current) + delta * this.immersivePageCount);
-    const cur = this.current || 1;
-    if (!this._twoUp) return this.goToPage(cur + delta);
-    const start = this._rowStartOf(cur);
-    return this.goToPage(clamp(start + delta * 2, 1, this.numPages || 1));
+    return this.goToPage((this.current || 1) + delta);
   }
 
   get immersive() { return this._immersive; }
@@ -1013,7 +1033,7 @@ export class PdfViewer {
     ++this._immersiveRevision;
     this._immersiveNavigation = null;
     this._clearImmersiveOverlays();
-    if (this._immersiveRestore) this._twoUp = this._immersiveRestore.twoUp;
+    this._spread = false;
     this._immersiveRestore = null;
     this._immersive = false;
     this._immersivePresentation = false;
@@ -1027,7 +1047,7 @@ export class PdfViewer {
     this.commitZoomPreview();
     this._cancelPrefetch();
     this._modeTransition = true;
-    if (!this._immersive) this._modeRestore = { twoUp: this._twoUp, scale: this.scale, fitMode: this._fitMode,
+    if (!this._immersive) this._modeRestore = { scale: this.scale, fitMode: this._fitMode,
       page: this.current, anchor: this._captureAnchor(), scrollTop: this.container.scrollTop, scrollLeft: this.container.scrollLeft,
       width: this.container.clientWidth, height: this.container.clientHeight };
   }
@@ -1044,7 +1064,7 @@ export class PdfViewer {
     this.commitZoomPreview();
     this._cancelPrefetch();
     if (next) {
-      this._immersiveRestore = this._modeRestore || { twoUp: this._twoUp, scale: this.scale, fitMode: this._fitMode,
+      this._immersiveRestore = this._modeRestore || { scale: this.scale, fitMode: this._fitMode,
         page: this.current, anchor: this._captureAnchor(), scrollTop: this.container.scrollTop, scrollLeft: this.container.scrollLeft,
         width: this.container.clientWidth, height: this.container.clientHeight };
       this._immersive = true;
@@ -1052,8 +1072,8 @@ export class PdfViewer {
       // window shape. Keep this choice for the session even with mixed sizes.
       const size = await this._measurePageSize(this.current || 1);
       this._immersivePresentation = !!size && size.width / size.height >= 1.2;
-      this._twoUp = !this._immersivePresentation;
-      this._applyTwoUpClass();
+      this._spread = !this._immersivePresentation;
+      this._applySpreadClass();
       this.container.classList.add('immersive-viewport');
       this.pagesEl.classList.add('immersive-spread');
       await this._goToImmersive(this.current, { animate: false });
@@ -1061,7 +1081,7 @@ export class PdfViewer {
       const restore = this._immersiveRestore;
       const finalPage = this.current;
       this._resetImmersive();
-      this._applyTwoUpClass();
+      this._applySpreadClass();
       if (!this.pdf || !restore) return;
       this.scale = restore.scale;
       this._fitMode = restore.fitMode;
@@ -1248,10 +1268,13 @@ export class PdfViewer {
       const page = this.pageEls[i];
       if (!page) continue;
       page.classList.toggle('immersive-hidden', this._immersive && (i < spreadStart || i >= spreadStart + this.immersivePageCount));
-      page.style.width = `${Math.round(width * this.scale)}px`;
-      page.style.height = `${Math.round(height * this.scale)}px`;
-      page.style.setProperty('--total-scale-factor', String(this.scale));
-      page.style.setProperty('--scale-factor', String(this.scale));
+      const cssWidth = `${Math.round(width * this.scale)}px`, cssHeight = `${Math.round(height * this.scale)}px`;
+      if (page.style.width !== cssWidth) page.style.width = cssWidth;
+      if (page.style.height !== cssHeight) page.style.height = cssHeight;
+      if (page.style.getPropertyValue('--total-scale-factor') !== String(this.scale)) {
+        page.style.setProperty('--total-scale-factor', String(this.scale));
+        page.style.setProperty('--scale-factor', String(this.scale));
+      }
     }
     // Initial loads still need page dimensions while the bookshelf is shown.
     // Hidden DOM measurements are zero; retain the last valid geometry until
@@ -1424,8 +1447,8 @@ export class PdfViewer {
   }
 
   _writePreviewTransform(preview, k, tx, ty) {
-    if (this._twoUp) {
-      /* 双页是 flex 换行布局，「逐页预演」的纵向代数不适用：手势期间只把整层缩放（以手势点为原点），
+    if (this._spread) {
+      /* 翻书的双页摊开是 flex 换行布局，「逐页预演」的纵向代数不适用：手势期间只把整层缩放（以手势点为原点），
          松手提交时再按新比例真实重排 —— 预览帧只是过渡。 */
       if (Math.abs(k - 1) < 1e-4) {
         this.pagesEl.style.transform = `translate(${tx.toFixed(2)}px, ${ty.toFixed(2)}px)`;
@@ -1969,6 +1992,9 @@ export class PdfViewer {
 
   async _renderVisible(force = false, gen = this._gen) {
     if (!this.pdf || !this.offsets.length || gen !== this._gen || this._zoomPreview || this._viewportResizing) return;
+    // 正文区还没切到阅读态时（打开文档的中间态）不渲染：此时尺寸全是 0，
+    // 画出来的首帧等窗口展开后还要按真实宽度重画一遍，白白拖慢首屏。
+    if (!(this.container.clientWidth > 0 && this.container.clientHeight > 0)) return;
     const [first, last] = this._visibleRange();
     const lo = this._immersive ? first : Math.max(1, first - 1);
     const hi = this._immersive ? last : Math.min(this.numPages, last + 1);
@@ -2140,6 +2166,19 @@ export class PdfViewer {
         return;
       }
       if (stale() || !this.pageEls[i]) return;
+
+      /* 真正要画这一页时，先按 PDF 自己的页面尺寸纠正外壳。
+         之前未测量页只借用上一页/第 1 页的尺寸；如果这页更大，画布会撑出外壳，
+         视觉上就和后面的空白页叠在一起。这里先量再画，并把布局锚点固定住。 */
+      const baseViewport = page.getViewport({ scale: 1 });
+      const known = this.baseSizes[i];
+      if (!known || Math.abs(known.width - baseViewport.width) > 0.5
+        || Math.abs(known.height - baseViewport.height) > 0.5) {
+        this._setBaseSize(i, { width: baseViewport.width, height: baseViewport.height, rotation: baseViewport.rotation });
+        pageEl.style.width = `${Math.round(baseViewport.width * this.scale)}px`;
+        pageEl.style.height = `${Math.round(baseViewport.height * this.scale)}px`;
+        this.layout({ keepAnchor: true });
+      }
 
       const { textContent, imageOnly } = await this._pageRenderContent(i, page);
       if (stale()) return;
@@ -2370,8 +2409,6 @@ export class PdfViewer {
       if (probe >= this.offsets[i]) cur = i;
       else break;
     }
-    // 双页：同一行的两页 offset 相同，页码取左边那页（回来切页时也从左页算）
-    if (this._twoUp && cur > 1 && this.offsets[cur] === this.offsets[cur - 1]) cur -= 1;
     if (cur !== this.current) {
       this.current = cur;
       this.opts.onPageChange?.(cur, this.numPages);

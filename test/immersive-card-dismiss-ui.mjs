@@ -51,7 +51,6 @@ try {
   await page.goto(`${base}/?open=Reading.pdf&topbar=static`, { waitUntil: 'domcontentloaded' });
   await page.waitForFunction(() => window.__viewer?.pdf && window.__state.viewerDocId === window.__state.doc?.docId);
   await page.evaluate(async () => {
-    __viewer.setTwoUp(true);
     await __viewer.goToPage(3);
   });
   await clickReaderTool(page, '#immersiveBtn');

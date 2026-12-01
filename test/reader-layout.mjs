@@ -130,25 +130,16 @@ try {
     const restored = await geometry();
     check(`fit clears pan after ${side} sidebar manual-zoom changes`, fitsWithGutter(restored) && restored.left === 0, restored);
   }
-  // Exercise an odd PDF viewport outside the responsive sidebars' 420px floor.
+  // Continuous reading has no two-page mode; 407px still has to fit one paper.
+  await page.setViewport({ width: 407, height: 950 });
+  await wait(250);
+  await toolbarAction('#readerZoom', '#footFitWidth');
+  await wait(300);
+  const narrow = await geometry();
+  check('narrow continuous page keeps symmetric gutters and no horizontal overflow', fitsWithGutter(narrow), narrow);
   await page.setViewport({ width: 1500, height: 950 });
   await wait(250);
   await toolbarAction('#readerZoom', '#footFitWidth');
-  await toolbarAction('#readerMore', '#footTwoUp');
-  await wait(300);
-  const spread = await page.evaluate(() => {
-    const v = window.__viewer, c = v.container, a = v.pageEls[1].getBoundingClientRect(), b = v.pageEls[2].getBoundingClientRect();
-    const contentLeft = c.getBoundingClientRect().left + c.clientLeft;
-    return { width: c.clientWidth, sameRow: Math.abs(a.top - b.top) <= 1, max: c.scrollWidth - c.clientWidth,
-      unused: c.clientWidth - (b.right - a.left), edgeLeft: a.left - contentLeft,
-      edgeRight: contentLeft + c.clientWidth - b.right,
-      center: (a.left + b.right) / 2 - (contentLeft + c.clientWidth / 2) };
-  });
-  check('two-page fit leaves narrow gutters without wrapping at odd widths', spread.width % 2 === 1 && spread.sameRow && spread.max <= 1
-    && Math.abs(spread.center) <= 1 && spread.unused >= 16 && spread.unused <= 22
-    && spread.edgeLeft >= 8 && spread.edgeLeft <= 11 && spread.edgeRight >= 8 && spread.edgeRight <= 11, spread);
-  await page.screenshot({ path: path.join(scratch, 'fit-width-two-page.png') });
-  await toolbarAction('#readerMore', '#footTwoUp');
   await wait(250);
   const numbers = await page.evaluate(() => {
     const v = window.__viewer, first = v.pageEls[1].getBoundingClientRect(), next = v.pageEls[2].getBoundingClientRect();

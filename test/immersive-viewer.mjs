@@ -51,13 +51,13 @@ try {
   const original = await page.evaluate(async () => {
     const viewer = window.__viewer;
     await viewer.goToPage(3); viewer.setScale(.9, { keepCenter: false }); viewer._fitMode = false;
-    const before = { scale: viewer.scale, twoUp: viewer._twoUp, page: viewer.current };
+    const before = { scale: viewer.scale, spread: viewer._spread, page: viewer.current };
     await viewer.setImmersive(true);
     return before;
   });
   const state = () => page.evaluate(() => {
     const v = window.__viewer, r = v.container.getBoundingClientRect();
-    return { immersive: v.immersive, current: v.current, scale: v.scale, twoUp: v._twoUp,
+    return { immersive: v.immersive, current: v.current, scale: v.scale, spread: v._spread,
       visible: v.pageEls.filter(n => n && getComputedStyle(n).display !== 'none').map(n => Number(n.dataset.page)),
       fits: v.pageEls.filter(n => n && getComputedStyle(n).display !== 'none').every(n => { const p = n.getBoundingClientRect(); return p.top >= r.top && p.bottom <= r.bottom + 1 && p.left >= r.left && p.right <= r.right + 1; }),
       overlays: document.querySelectorAll('.immersive-page-turn,.immersive-turn-snapshot').length };
@@ -151,7 +151,7 @@ try {
     await Promise.all(pending);
   });
   assert.equal((await state()).immersive, false); assert.equal((await state()).overlays, 0);
-  assert.equal((await state()).scale, original.scale); assert.equal((await state()).twoUp, original.twoUp);
+  assert.equal((await state()).scale, original.scale); assert.equal((await state()).spread, false);
   assert.equal((await state()).current, 5, 'exit keeps final reading progress');
   await page.evaluate(async () => { document.documentElement.dataset.motion = 'off'; await window.__viewer.setImmersive(true); await window.__viewer.goToPage(1); });
   assert.equal((await state()).overlays, 0);

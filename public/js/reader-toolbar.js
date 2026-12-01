@@ -3,7 +3,7 @@ import { t } from './i18n.js';
 const KEY = 'prt.readingToolbar.v1';
 const defaults = ['left', 'pager', 'zoom', 'search', 'explore', 'more', 'right'];
 const names = { left: '左栏', pager: '翻页', zoom: '缩放', search: '查找', explore: '读懂论文',
-  more: '更多阅读工具', right: '右栏', two: '双页显示', immersive: '沉浸翻书' };
+  more: '更多阅读工具', right: '右栏', immersive: '沉浸翻书' };
 const fixed = new Set(['left', 'pager', 'zoom', 'more', 'right']);
 
 export function placeToolMenu(menu, trigger) {

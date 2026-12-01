@@ -78,8 +78,8 @@ try {
   assert.ok(sidebar.search > 20 && sidebar.import > 20);
   assert.equal(sidebar.drop, 'none'); assert.equal(sidebar.folder, 'none');
   await page.screenshot({ path: path.join(scratch, 'reader-sidebar.png') });
-  await page.evaluate(async () => { __viewer.setTwoUp(false); __viewer.setScale(1.1, { keepCenter: false }); __viewer._fitMode = false; await __viewer.goToPage(3); });
-  const original = await page.evaluate(() => ({ scale: __viewer.scale, twoUp: __viewer._twoUp }));
+  await page.evaluate(async () => { __viewer.setScale(1.1, { keepCenter: false }); __viewer._fitMode = false; await __viewer.goToPage(3); });
+  const original = await page.evaluate(() => ({ scale: __viewer.scale, spread: __viewer._spread }));
   await page.evaluate(() => {
     const setImmersive = __viewer.setImmersive.bind(__viewer);
     window.modeSwitchHold = null;
@@ -291,7 +291,7 @@ try {
   await page.evaluate(() => window.releaseModeSwitchHold());
   await page.waitForFunction(() => !document.body.classList.contains('immersive-reading') && !__viewer.immersive);
   await page.waitForFunction(() => document.getElementById('immersiveTransitionCover').hidden);
-  assert.deepEqual(await page.evaluate(() => ({ scale: __viewer.scale, twoUp: __viewer._twoUp })), original);
+  assert.deepEqual(await page.evaluate(() => ({ scale: __viewer.scale, spread: __viewer._spread })), original);
   assert.equal(await page.evaluate(() => __viewer.current), 7);
   assert.equal(await page.evaluate(() => document.body.classList.contains('window-fullscreen')), false);
   await page.click('#fullscreenBtn');

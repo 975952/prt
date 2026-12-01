@@ -172,18 +172,16 @@ try {
   await page.mouse.move(tray.x, tray.y, { steps: 12 }); await page.mouse.up();
   check('long press moves Find from the reading toolbar to More',
     await page.$eval('#readerExtraTools', node => !!node.querySelector('#searchBtn')));
-  const two = await midpoint('[data-choice="two"] > span');
+  const extra = await midpoint('[data-choice="immersive"] > span');
   const insert = await midpoint('#readerZoom');
-  await page.mouse.move(two.x, two.y); await page.mouse.down();
+  await page.mouse.move(extra.x, extra.y); await page.mouse.down();
   await page.mouse.move(insert.x - 4, insert.y, { steps: 12 }); await page.mouse.up();
-  check('dragging Two-page to the toolbar inserts it in the chosen position',
-    await page.$eval('#viewerFoot', node => node.querySelector('[data-tool="zoom"]').previousElementSibling?.dataset.tool === 'two'));
+  check('dragging Book view to the toolbar inserts it in the chosen position',
+    await page.$eval('#viewerFoot', node => node.querySelector('[data-tool="zoom"]').previousElementSibling?.dataset.tool === 'immersive'));
   await page.keyboard.press('Escape');
   check('Escape exits customization and keeps the layout',
     await page.$eval('#readerToolEditor', node => !node.matches(':popover-open'))
-    && await page.evaluate(() => JSON.parse(localStorage.getItem('prt.readingToolbar.v1')).includes('two')));
-  await page.click('#footTwoUp'); await page.waitForFunction(() => document.querySelector('#footTwoUp').getAttribute('aria-pressed') === 'true');
-  await page.click('#footTwoUp');
+    && await page.evaluate(() => JSON.parse(localStorage.getItem('prt.readingToolbar.v1')).includes('immersive')));
   await page.click('#readerMore'); await page.click('#editReaderTools'); await page.click('#readerToolsReset'); await page.click('#readerToolsDone');
   check('restoring defaults returns Find to its original toolbar', await page.$eval('#viewerFoot', node => !!node.querySelector('#searchBtn')));
   const touch = await page.createCDPSession();
@@ -211,7 +209,6 @@ try {
   await swipeTo(reorderedFind, await midpoint('#readerToolChoices'));
   check('touch long-press moves Find from the toolbar back to the tray', await page.$eval('#readerExtraTools', node => !!node.querySelector('#searchBtn')));
   await page.click('#readerToolsReset');
-  await page.click('[data-choice="two"] [data-action="pin"]');
   await page.click('[data-choice="immersive"] [data-action="pin"]');
   await page.click('#readerToolsDone');
   await page.setViewport({ width: 320, height: 550 });

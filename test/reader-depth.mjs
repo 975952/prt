@@ -105,12 +105,7 @@ try {
   check('pinch preview moves shadow geometry with the paper', aligned(await geometry()), (await geometry()).shadows);
   await page.evaluate(() => window.__viewer.commitZoomPreview()); await frames();
   check('manual zoom adds no document overflow and shadows stay aligned', aligned(await geometry()) && (await geometry()).documentOverflow <= 1, await geometry());
-  await page.evaluate(() => { window.__viewer.setTwoUp(true); window.__viewer.container.scrollTop = 0; }); await wait(250); await frames();
-  const spread = await geometry();
-  check('two-page view has independently aligned paper shadows', aligned(spread) && spread.shadows.some(s => s.page === 1)
-    && spread.shadows.some(s => s.page === 2) && spread.travel <= 1, spread);
-  await page.screenshot({ path: path.join(scratch, 'reader-depth-two-up.png') });
-  await page.evaluate(() => { window.__viewer.setTwoUp(false); document.querySelector('#topbarRightToggle').click(); }); await wait(400); await frames();
+  await page.evaluate(() => { window.__viewer.container.scrollTop = 0; document.querySelector('#topbarRightToggle').click(); }); await wait(400); await frames();
   check('sidebar collapse preserves shadow geometry', aligned(await geometry()), await geometry());
   await page.evaluate(() => { document.querySelector('#topbarRightToggle').click(); }); await wait(400); await frames();
   check('sidebar restore preserves shadow geometry', aligned(await geometry()), await geometry());

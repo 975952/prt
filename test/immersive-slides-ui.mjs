@@ -70,9 +70,11 @@ try {
   });
   for (const name of ['Wide', 'Classic', 'Rotated', 'Portrait']) {
     await page.goto(`${base}/?open=${name}.pdf&topbar=static`, { waitUntil: 'domcontentloaded' });
-    await page.waitForFunction(() => window.__viewer?.pdf && window.__state.viewerDocId === window.__state.doc?.docId);
-    await page.evaluate(async () => { __viewer.setTwoUp(true); await __viewer.goToPage(2); });
-    const original = await page.evaluate(() => ({ scale: __viewer.scale, twoUp: __viewer._twoUp }));
+    await page.waitForFunction(() => window.__viewer?.pdf && window.__state.viewerDocId === window.__state.doc?.docId
+      && window.__viewer.rendered.get(1)?.complete && document.getElementById('docLoading').classList.contains('hidden')
+      && !document.documentElement.hasAttribute('data-startup'));
+    await page.evaluate(async () => { await __viewer.goToPage(2); });
+    const original = await page.evaluate(() => ({ scale: __viewer.scale }));
     // Wait for the visible toolbar controls to settle after switching documents.
     await clickReaderTool(page, '#immersiveBtn');
     await settled().catch(async error => {
@@ -140,7 +142,8 @@ try {
       await page.setViewport({ width: 1500, height: 960 });
     }
     await page.evaluate(() => __ctx.immersiveReading.setActive(false));
-    assert.deepEqual(await page.evaluate(() => ({ scale: __viewer.scale, twoUp: __viewer._twoUp })), original);
+    assert.deepEqual(await page.evaluate(() => ({ scale: __viewer.scale })), original);
+    assert.equal(await page.evaluate(() => __viewer._spread), false, 'leaving Book view restores continuous single-page reading');
     assert.equal(await page.evaluate(() => document.body.classList.contains('immersive-presentation')), false);
     console.log(`PASS ${name}: geometry, navigation, chrome, resize and restoration`);
   }

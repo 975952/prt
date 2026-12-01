@@ -587,7 +587,6 @@ export const en = {
   "点击展开或收起参考文献": "Show or hide references", "正在解析 {0}/{1} 页…": "Reading page {0}/{1}…",
   "逐步返回之前的 {0} 个阅读位置": "Go back through {0} previous reading positions",
   "返回跳转前的阅读位置": "Return to your previous reading position",
-  "切换为单页显示": "Switch to single page", "双页显示": "Two pages", "双页显示（两页并排）": "Two pages side by side",
   "阅读进度保存失败，当前进度仍在内存中。": "Could not save your reading position. It is still available in this window.",
   "重试": "Retry", "阅读进度已保存": "Reading position saved", "刚看过": "Just read", "这条记录": "this item",
   "已移除「{0}」的最近记录（文件还在 papers/）": "Removed {0} from recent items. The file is still in papers/.",
