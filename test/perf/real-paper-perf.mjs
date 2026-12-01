@@ -36,7 +36,9 @@ process.on('exit', () => { try { server.kill(); } catch { /* ignore */ } });
 const browser = await puppeteer.launch({
   executablePath: CHROME, headless: 'shell',
   protocolTimeout: 240000,
-  args: ['--no-sandbox', '--disable-gpu', '--window-size=1500,950', '--enable-pinch'],
+  // 真 exe 里 WebView2 是开着 GPU 的，这里也要开，否则量到的是软件渲染（偏慢且结论会反）。
+  // GPU=0 可以退回软件渲染做对照。
+  args: ['--no-sandbox', ...(process.env.GPU === '0' ? ['--disable-gpu'] : []), '--window-size=1500,950', '--enable-pinch'],
   defaultViewport: { width: 1500, height: 950, hasTouch: true, deviceScaleFactor: 1 },
 });
 const page = await browser.newPage();

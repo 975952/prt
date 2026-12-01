@@ -57,6 +57,20 @@ function renderRatio() {
 const MAX_FULL_MP = 9;
 const WHOLE_PAGE_TOLERANCE = 0.9;
 
+/* 视口外的预渲染页先画粗版（2026-12-01）。
+   放大之后每页位图可以涨到 9 MP，而栅格化扫描页是同步占主线程的
+   （实测模电第七版 3.5× 时单页 226~647ms，卡在 pdf.js 的 _scaleImage 里
+   同步缩放扫描大图）。预渲染一次备 6 页 → 主线程被连着占住好几秒，
+   滚动和点击全都没反应。所以屏幕外的页按一个小得多的像素预算画粗版占位，
+   滚进视口后由 _renderVisible 标成 dirty，交给重画队列升级成清晰版。
+   预算按"位图总像素"定而不是按倍率：3.5× 时页面本身就有 ~8.8M CSS 像素，
+   倍率早就被压到 ~1 了，再限倍率不起作用。
+   正常适应宽度阅读时一页只有 ~1.4 MP，低于预算 → 粗版就是清晰版，不会多一次重画。
+   注意：只限制"预渲染"，用户正在看的页永远走完整预算。 */
+const PREFETCH_MAX_MP = 2.5;
+/** 粗版相对正常倍率差多少就值得升级（小于这个差距不折腾，省一次重画） */
+const SHARPEN_MIN_GAIN = 1.05;
+
 /** 当前设置里的 PDF 纸张颜色。Canvas 不能直接读取 CSS 的 background，
  * 所以页面外壳和 pdf.js 的实际绘制都必须使用同一个颜色。 */
 function paperColor() {
@@ -778,6 +792,12 @@ export class PdfViewer {
       rangeChunkSize: big ? 512 * 1024 : 64 * 1024,
       disableAutoFetch: big,
       disableStream: big,
+      /* 让 pdf.js 的临时画布走 GPU（2026-12-01）。默认 false 时它给每张临时画布
+         都设 willReadFrequently:true，Chromium 就把画布放进 CPU 内存，扫描页的
+         _scaleImage（逐级对半缩放大图）全变成软件 drawImage —— 模电第七版放大时
+         单页栅格化 226~838ms，主线程被它占满。阅读画布从不 getImageData，
+         打开后缩放交给 GPU。 */
+      enableHWA: true,
     });
     this.opts.onStatus?.(tr("正在解析 PDF…"));
     const pdf = await task.promise;
@@ -1823,7 +1843,8 @@ export class PdfViewer {
         if (!this.baseSizes[next]) await this._measurePageSize(next);
         if (this._destroyed || gen !== this._gen || this._immersive && this._immersiveNavigation) return;
         if (!needsRender(next)) continue;
-        await this._renderPage(next, { gen, soft: !!this.rendered.get(next)?.dirty });
+        // 视口外 → 画粗版（见 PREFETCH_MAX_MP）；沉浸模式翻页就是整屏换，仍按清晰版备好
+        await this._renderPage(next, { gen, soft: !!this.rendered.get(next)?.dirty, coarse: !this._immersive });
         await nextFrame();
       }
       this._reclaimFar();
@@ -2001,6 +2022,8 @@ export class PdfViewer {
     let hasDirty = false;
     for (let i = lo; i <= hi; i++) {
       const entry = this.rendered.get(i);
+      // 预渲染留下的粗版滚进来了 → 当作 dirty 交给重画队列升级（队列按离视口中心远近排序）
+      if (entry?.coarse && entry.complete && !this.renderTasks.has(i)) entry.dirty = true;
       if (entry?.dirty) { hasDirty = true; continue; }
       if (entry && !entry.textGeometryReady && !this.renderTasks.has(i)) void this._prepareTextGeometry(i, entry);
       if (!entry && !this.renderTasks.has(i)) this._renderPage(i, { gen });
@@ -2021,10 +2044,12 @@ export class PdfViewer {
     this._schedulePrefetch(80);
   }
 
-  _renderPlan(i, cssW, cssH) {
+  _renderPlan(i, cssW, cssH, { coarse = false } = {}) {
     const base = renderRatio();          // 实际画多大（含轻微超采样）
     const need = deviceRatio();          // 屏幕真正需要多少
     const wholeCSS = cssW * cssH;
+    // 预渲染粗版：整页、按小预算封顶，不切片（切片要跟着视口，屏幕外的页没有视口可跟）
+    if (coarse) return { ratio: Math.min(base, Math.sqrt((PREFETCH_MAX_MP * 1e6) / wholeCSS)), slice: null, coarse: true };
     if (wholeCSS * base * base / 1e6 <= MAX_FULL_MP) return { ratio: base, slice: null };
     /* 整页放不下，但「降一点点倍率就能整页放下」时宁可要整页：
        滚动时不用重画（切片每滚一个边距就得重画一次，2× 屏上很痛）。
@@ -2080,6 +2105,9 @@ export class PdfViewer {
          两页并行的第二个来源（实测把排队让帧绕过去，长任务又叠成 233ms）。
          队列里那次 _renderPage(..., {soft:true}) 本来就会重算切片。 */
       if (entry.dirty) continue;
+      // 粗版是故意画小的：视口外的不该被下面的"倍率漂移"当成要重画；
+      // 进视口时由 _renderVisible 标 dirty 升级。
+      if (entry.coarse) continue;
       const plan = this._renderPlan(i, entry.cssW, entry.cssH);
       // 倍率变了（窗口/屏幕变了）或者「以前是切片、现在整页放得下了」都要重画回整页
       const ratioDrift = Math.abs(plan.ratio - (entry.ratio || 0)) > 0.01 * plan.ratio;
@@ -2126,7 +2154,7 @@ export class PdfViewer {
 
   _hasCurrentPageBitmap(i) {
     const entry = this.rendered.get(i), pageEl = this.pageEls[i];
-    if (!entry?.complete || entry.dirty || !pageEl || entry.canvas.parentElement !== pageEl
+    if (!entry?.complete || entry.dirty || entry.coarse || !pageEl || entry.canvas.parentElement !== pageEl
       || Math.abs(entry.renderScale - this.scale) > .001 || entry.paper !== readingPaperColor(pageEl)) return false;
     const isNight = document.documentElement.dataset.theme === 'dark' && pageEl.dataset.imageOnly !== 'true';
     if (entry.isNight !== isNight || isNight && (entry.nightSaturation !== (document.documentElement.dataset.nightSaturation || '50')
@@ -2136,7 +2164,7 @@ export class PdfViewer {
       && !(entry.slice && !plan.slice) && this._sliceCovers(entry.slice, plan.window);
   }
 
-  async _renderPage(i, { priority = false, gen = this._gen, force = false, soft = false } = {}) {
+  async _renderPage(i, { priority = false, gen = this._gen, force = false, soft = false, coarse = false } = {}) {
     const t0 = this._perf ? performance.now() : 0;
     if (!this.pdf || gen !== this._gen) return;
     // 无论调用方是否带 force，都不要取消一份正在生成的文本层；等它自然结束后
@@ -2196,7 +2224,7 @@ export class PdfViewer {
       const cssW = viewport.width;
       const cssH = viewport.height;
       // 倍率与区域一起定：先按 dpr 定画哪一块，再按这块的面积分配预算（见 _renderPlan）
-      const { ratio, slice } = this._renderPlan(i, cssW, cssH);
+      const { ratio, slice } = this._renderPlan(i, cssW, cssH, { coarse });
       const drawW = slice ? slice.w : cssW;
       const drawH = slice ? slice.h : cssH;
       const ox = slice ? slice.x : 0;
@@ -2244,6 +2272,8 @@ export class PdfViewer {
       const entry = {
         canvas, textDiv, hlLayer, hitLayer, quoteLayer, pinLayer, task: null, textLayer: null, paper, isNight, nightSaturation, nightBrightness,
         slice, ratio, cssW, cssH,
+        // 粗版：预渲染时按小预算画的占位，进视口后由 _renderVisible 标 dirty 升级
+        coarse: coarse && ratio * SHARPEN_MIN_GAIN < this._renderPlan(i, cssW, cssH).ratio,
         renderScale: this.scale,   // 这张位图是按哪个比例画的（软缩放拉伸时要用）
         dirty: false,
         // 下面两张是命中表（页面内局部坐标）：citeHits 由 _paintCites 填，hitBoxes 由 _tileTextHitBoxes 填
