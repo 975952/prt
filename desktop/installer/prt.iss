@@ -113,10 +113,20 @@ begin
     (Version <> '') and (Version <> '0.0.0.0');
 end;
 
+function RuntimeFilesPresent: Boolean;
+begin
+  { Some machines have the Evergreen runtime installed under Program Files (x86)
+    without the EdgeUpdate client key the check above expects. Treat a real
+    runtime directory as installed instead of refusing setup on those machines. }
+  Result := DirExists(ExpandConstant('{pf32}\Microsoft\EdgeWebView\Application')) or
+    DirExists(ExpandConstant('{pf64}\Microsoft\EdgeWebView\Application')) or
+    DirExists(ExpandConstant('{localappdata}\Microsoft\EdgeWebView\Application'));
+end;
+
 function HasWebView2: Boolean;
 begin
   Result := RuntimeInRegistry(HKCU32) or RuntimeInRegistry(HKCU64) or
-    RuntimeInRegistry(HKLM32) or RuntimeInRegistry(HKLM64);
+    RuntimeInRegistry(HKLM32) or RuntimeInRegistry(HKLM64) or RuntimeFilesPresent;
 end;
 
 function InitializeSetup: Boolean;
