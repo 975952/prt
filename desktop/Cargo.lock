@@ -1754,7 +1754,7 @@ dependencies = [
 
 [[package]]
 name = "prt"
-version = "1.5.2"
+version = "1.5.3"
 dependencies = [
  "base64",
  "dirs",

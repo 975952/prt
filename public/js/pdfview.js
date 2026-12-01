@@ -2172,11 +2172,16 @@ export class PdfViewer {
          视觉上就和后面的空白页叠在一起。这里先量再画，并把布局锚点固定住。 */
       const baseViewport = page.getViewport({ scale: 1 });
       const known = this.baseSizes[i];
-      if (!known || Math.abs(known.width - baseViewport.width) > 0.5
-        || Math.abs(known.height - baseViewport.height) > 0.5) {
+      const sizeChanged = !known || Math.abs(known.width - baseViewport.width) > 0.5
+        || Math.abs(known.height - baseViewport.height) > 0.5;
+      if (sizeChanged) {
         this._setBaseSize(i, { width: baseViewport.width, height: baseViewport.height, rotation: baseViewport.rotation });
-        pageEl.style.width = `${Math.round(baseViewport.width * this.scale)}px`;
-        pageEl.style.height = `${Math.round(baseViewport.height * this.scale)}px`;
+      }
+      // Prefetch and background measurement can update baseSizes before their
+      // next layout pass. A known size does not mean the DOM shell is current.
+      // Let layout capture the old anchor before it changes any page dimensions.
+      if (sizeChanged || pageEl.style.width !== `${Math.round(baseViewport.width * this.scale)}px`
+        || pageEl.style.height !== `${Math.round(baseViewport.height * this.scale)}px`) {
         this.layout({ keepAnchor: true });
       }
 

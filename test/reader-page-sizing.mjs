@@ -76,6 +76,36 @@ try {
   assert.equal(initial.hasTwoUp, false, 'continuous reading no longer offers a two-page button');
   assert.deepEqual(initial.canvases.filter(item => !item.inside), [], 'the first rendered page stays inside its shell');
 
+  // Prefetch measures a page separately from rendering it. Reproduce the gap
+  // where its size cache is current but its DOM shell still uses an estimate.
+  const measuredBeforePaint = await page.evaluate(async () => {
+    const viewer = window.__viewer;
+    clearTimeout(viewer._sizeLoadTimer);
+    viewer._cancelPrefetch();
+    const schedule = viewer._schedulePrefetch;
+    viewer._schedulePrefetch = () => {};
+    try {
+      await Promise.all([...viewer.renderTasks.values()]);
+      const shell = viewer.pageEls[5], first = viewer.pageEls[1];
+      viewer._teardownPage(5);
+      shell.style.width = first.style.width;
+      shell.style.height = first.style.height;
+      delete viewer.baseSizes[5];
+      viewer._sizeHints = null;
+      await viewer._measurePageSize(5);
+      await viewer._renderPage(5);
+      const paper = shell.getBoundingClientRect();
+      const canvas = viewer.rendered.get(5).canvas.getBoundingClientRect();
+      return { inside: canvas.right <= paper.right + 1 && canvas.bottom <= paper.bottom + 1,
+        measuredWidth: viewer.baseSizes[5].width,
+        shell: { width: paper.width, height: paper.height },
+        canvas: { width: canvas.width, height: canvas.height } };
+    } finally { viewer._schedulePrefetch = schedule; }
+  });
+  assert.equal(measuredBeforePaint.measuredWidth, sizes[4][0], 'prefetch already knows the real page size');
+  assert.equal(measuredBeforePaint.inside, true,
+    `a measured page must update its shell before painting: ${JSON.stringify(measuredBeforePaint)}`);
+
   // Reproduce the slow-measurement window: a larger page still carries the first
   // page's shell size when rendering starts. The render path must measure and
   // relayout before painting, not let the canvas spill over the next page.

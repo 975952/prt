@@ -6,6 +6,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import os from 'node:os';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { ROOT, SANDBOX } from './_env.mjs';
 import { deliverableExe, spawnReader, stopChild, waitForBase } from './_exe.mjs';
@@ -17,7 +18,10 @@ const option = name => {
 };
 fs.mkdirSync(SANDBOX, { recursive: true });
 const scratch = fs.mkdtempSync(path.join(SANDBOX, 'installer-'));
-const installDir = path.join(scratch, 'app');
+// Match a real per-user installation outside the Low-integrity worktree. Test
+// data stays under SANDBOX; only installed binaries use this disposable folder.
+const installRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'prt-installer-'));
+const installDir = path.join(installRoot, 'app');
 const id = `prt-test-${crypto.randomUUID()}`;
 const appName = `prt QA ${path.basename(scratch)}`;
 const version = fs.readFileSync(path.join(ROOT, 'desktop/Cargo.toml'), 'utf8').match(/^version\s*=\s*"([^"]+)"/m)[1];
@@ -34,7 +38,7 @@ const checks = [];
 const pass = name => { checks.push(name); console.log(`PASS ${name}`); };
 const sha = file => crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex');
 const inside = file => {
-  const relative = path.relative(scratch, path.resolve(file));
+  const relative = path.relative(installRoot, path.resolve(file));
   assert(relative && !relative.startsWith('..') && !path.isAbsolute(relative), `Expected isolated target: ${file}`);
 };
 const run = (command, args, extra = {}) => {
@@ -209,7 +213,7 @@ try {
   pass('uninstall after migration still retains imported and original files');
   assert.deepEqual(realAssociations(), existingAssociations);
   pass('setup, upgrade and uninstall leave the real app associations unchanged');
-  fs.writeFileSync(path.join(scratch, 'evidence.json'), JSON.stringify({ version, previousVersion, appId: id, checks, errors: [] }, null, 2) + '\n', 'utf8');
+  fs.writeFileSync(path.join(scratch, 'evidence.json'), JSON.stringify({ version, previousVersion, appId: id, installDir, checks, errors: [] }, null, 2) + '\n', 'utf8');
   console.log(`installer: ${checks.length}/${checks.length} passed; ${scratch}`);
 } finally {
   await stopChild(child);

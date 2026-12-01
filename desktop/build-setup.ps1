@@ -79,6 +79,12 @@ Write-Host '[2/3] Building the per-user setup'
 if ($LASTEXITCODE -ne 0) { throw 'Inno Setup compilation failed.' }
 $setupPath = Join-Path $OutputDir 'prt-setup.exe'
 if (-not (Test-Path -LiteralPath $setupPath -PathType Leaf)) { throw 'Inno Setup did not create prt-setup.exe.' }
+# Sandbox worktrees can carry an inheritable Low mandatory integrity label.
+# An EXE with that label starts at Low integrity even when double-clicked by the
+# user, so Inno's loader cannot create its directory in the normal user TEMP.
+# Normalize only the generated deliverable, leaving workspace permissions alone.
+& (Join-Path $env:SystemRoot 'System32\icacls.exe') $setupPath /setintegritylevel M | Out-Null
+if ($LASTEXITCODE -ne 0) { throw 'Cannot set normal user integrity on the generated setup executable.' }
 $hasher = [Security.Cryptography.SHA256]::Create()
 try {
     $hash = [BitConverter]::ToString($hasher.ComputeHash([IO.File]::ReadAllBytes($setupPath))).Replace('-', '')
