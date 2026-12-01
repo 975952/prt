@@ -119,7 +119,7 @@ begin
     without the EdgeUpdate client key the check above expects. Treat a real
     runtime directory as installed instead of refusing setup on those machines. }
   Result := DirExists(ExpandConstant('{pf32}\Microsoft\EdgeWebView\Application')) or
-    DirExists(ExpandConstant('{pf64}\Microsoft\EdgeWebView\Application')) or
+    DirExists(ExpandConstant('{pf}\Microsoft\EdgeWebView\Application')) or
     DirExists(ExpandConstant('{localappdata}\Microsoft\EdgeWebView\Application'));
 end;
 
