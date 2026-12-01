@@ -31,7 +31,7 @@ try {
   check('isolated service starts', ready);
   for (const file of ['index.html', 'style.css', 'reader-library.css', 'js/app.js', 'js/windows.js', 'js/locales/en.js']) {
     let served = await fetch(`${base}/${file}`).then(r => r.text());
-    if (file === 'index.html') served = served.replace(/\n<!-- prt-auth:[\s\S]*?<\/script>\n/, '');
+    if (file === 'index.html') served = served.replace(/\n<!-- prt-auth:[\s\S]*?<\/script>\n/, '').replace(/\n<script>window\.__PRT_PREFS__=[\s\S]*?<\/script>/, '');
     check(`current asset: ${file}`, served === fs.readFileSync(path.join(ROOT, 'public', file), 'utf8'));
   }
   browser = await puppeteer.launch({ executablePath: process.env.CHROME || 'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe', headless: true, args: ['--no-sandbox'], defaultViewport: { width: 1440, height: 960 } });

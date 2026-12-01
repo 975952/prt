@@ -3,6 +3,7 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::fs::{self, File, Metadata, OpenOptions};
 use std::io::{self, Read, Write};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 pub(super) const MAX_PDF: u64 = 256 * 1024 * 1024;
@@ -269,6 +270,61 @@ pub(super) fn read_verified(path: &Path, limit: u64, keep: bool, pdf: bool, cach
     validate_chain(&chain)?;
     Ok((VerifiedPdf { hash: format!("{:x}", hasher.finalize()), stamp: opened }, output))
 }
+const HASH_CACHE: &str = "hash-cache.json";
+/// 上次退出前记下的「文件身份戳 → SHA-256」。身份戳（文件 ID / 长度 / 写入时间 / ChangeTime）
+/// 对得上就不用重读整本书：不落盘的话每次启动都要把整个书架读一遍、重算哈希，
+/// 637 MB 就是 3~7 秒，而且发生在窗口出现之前。戳对不上的文件照常重读重算。
+pub(super) fn load_hash_cache(root: &Path, papers: &Path) -> HashMap<PathBuf, VerifiedPdf> {
+    let mut out = HashMap::new();
+    let Ok(bytes) = fs::read(root.join(HASH_CACHE)) else { return out };
+    let Ok(value) = serde_json::from_slice::<Value>(&bytes) else { return out };
+    if value["v"] != 1 { return out; }
+    for entry in value["e"].as_array().into_iter().flatten() {
+        let (Some(path), Some(hash), Some(id)) = (entry["p"].as_str(), entry["h"].as_str(), entry["i"].as_str()) else { continue };
+        let (Some(links), Some(length), Some(write), Some(change)) =
+            (entry["l"].as_u64(), entry["n"].as_u64(), entry["w"].as_u64(), entry["c"].as_u64()) else { continue };
+        if hash.len() != 64 || !hash.bytes().all(|b| b.is_ascii_hexdigit()) { continue; }
+        let stamp = FileStamp { id: id.to_owned(), links, length, changed: (write, change) };
+        out.insert(papers.join(path), VerifiedPdf { hash: hash.to_owned(), stamp });
+    }
+    out
+}
+/// 尽力而为：写不进去就算了，下次启动多花几秒重算而已。先写临时文件再改名，不留半截文件。
+pub(super) fn save_hash_cache(root: &Path, papers: &Path, cache: &HashMap<PathBuf, VerifiedPdf>) {
+    let entries: Vec<Value> = cache.iter().filter_map(|(path, verified)| {
+        let relative = path.strip_prefix(papers).ok()?.to_str()?;
+        Some(serde_json::json!({ "p": relative, "h": verified.hash, "i": verified.stamp.id, "l": verified.stamp.links,
+            "n": verified.stamp.length, "w": verified.stamp.changed.0, "c": verified.stamp.changed.1 }))
+    }).collect();
+    let Ok(bytes) = serde_json::to_vec(&serde_json::json!({ "v": 1, "e": entries })) else { return };
+    let target = root.join(HASH_CACHE);
+    let temporary = root.join(format!("{HASH_CACHE}.tmp"));
+    if fs::write(&temporary, bytes).is_ok() && fs::rename(&temporary, &target).is_err() { let _ = fs::remove_file(&temporary); }
+}
+/// 两份缓存是否记着同样的文件与哈希（决定要不要重写磁盘上的缓存）。
+pub(super) fn same_hash_cache(a: &HashMap<PathBuf, VerifiedPdf>, b: &HashMap<PathBuf, VerifiedPdf>) -> bool {
+    a.len() == b.len() && a.iter().all(|(path, left)| b.get(path).is_some_and(|right| left.hash == right.hash && left.stamp == right.stamp))
+}
+/// 打开已经核对过哈希的 PDF，只确认身份戳（文件 ID / 长度 / 修改时间）没变。
+/// Windows 上以 FILE_SHARE_READ 打开，读的期间别的进程写不进去；之后调用方按需 seek 读取，
+/// 不必把上百 MB 的书整份读进内存。
+pub(super) fn open_verified(path: &Path, limit: u64, verified: &VerifiedPdf) -> Result<File> {
+    let chain = directory(parent(path)?)?;
+    let metadata = io_error(fs::symlink_metadata(path))?;
+    let before = stat(path, &metadata)?;
+    regular(&metadata, &before, limit, 1)?;
+    if before != verified.stamp { return Err(err("FILE_CHANGED")); }
+    let mut options = OpenOptions::new();
+    options.read(true);
+    #[cfg(windows)] {
+        use std::os::windows::fs::OpenOptionsExt;
+        options.share_mode(1).custom_flags(0x0020_0000);
+    }
+    let handle = io_error(options.open(path))?;
+    if file_stamp(&handle)? != before { return Err(err("FILE_CHANGED")); }
+    validate_chain(&chain)?;
+    Ok(handle)
+}
 pub(super) fn read_json(path: &Path) -> Result<(Value, String)> {
     let (verified, bytes) = read_verified(path, MAX_JSON, true, false, None)?;
     let bytes = bytes.strip_prefix(&[0xef, 0xbb, 0xbf]).unwrap_or(&bytes);
@@ -336,4 +392,71 @@ pub fn lock_library(data: &Path, papers: &Path) -> std::result::Result<LibraryLo
         }
     }
     Ok(LibraryLock { _claims: claims })
+}
+
+#[cfg(test)]
+mod hash_cache_tests {
+    use super::*;
+
+    fn scratch(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("prt-hash-cache-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("papers")).unwrap();
+        fs::create_dir_all(dir.join("root")).unwrap();
+        // temp_dir() 在 Windows 上常是 8.3 短路径，库的路径校验会拒绝；用应用自己的规范化。
+        root_path(&dir).unwrap()
+    }
+
+    #[test]
+    fn hash_cache_survives_a_restart_and_goes_stale_when_the_file_changes() {
+        let base = scratch("roundtrip");
+        let (papers, root) = (base.join("papers"), base.join("root"));
+        let pdf = papers.join("book.pdf");
+        fs::write(&pdf, b"%PDF-1.4\nfirst body\n").unwrap();
+        let (verified, _) = read_verified(&pdf, MAX_PDF, false, true, None).unwrap();
+        let mut cache = HashMap::new();
+        cache.insert(pdf.clone(), verified.clone());
+        save_hash_cache(&root, &papers, &cache);
+
+        let loaded = load_hash_cache(&root, &papers);
+        assert!(same_hash_cache(&cache, &loaded), "a saved cache must load back identical");
+        // 文件没变：缓存命中，不重读（返回的是缓存里的哈希，字节为空）。
+        let (hit, bytes) = read_verified(&pdf, MAX_PDF, false, true, loaded.get(&pdf)).unwrap();
+        assert!(bytes.is_empty() && hit.hash == verified.hash);
+
+        // 文件被改：身份戳变了，必须重读并得到新哈希，而不是继续交旧的。
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        fs::write(&pdf, b"%PDF-1.4\nsecond, longer body\n").unwrap();
+        let (fresh, _) = read_verified(&pdf, MAX_PDF, false, true, loaded.get(&pdf)).unwrap();
+        assert_ne!(fresh.hash, verified.hash, "a changed file must not reuse the stale hash");
+        assert!(!same_hash_cache(&cache, &HashMap::from([(pdf.clone(), fresh)])));
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn a_damaged_or_foreign_cache_file_is_ignored() {
+        let base = scratch("damaged");
+        let (papers, root) = (base.join("papers"), base.join("root"));
+        assert!(load_hash_cache(&root, &papers).is_empty(), "missing file");
+        fs::write(root.join(HASH_CACHE), b"not json").unwrap();
+        assert!(load_hash_cache(&root, &papers).is_empty(), "garbage");
+        fs::write(root.join(HASH_CACHE), br#"{"v":2,"e":[]}"#).unwrap();
+        assert!(load_hash_cache(&root, &papers).is_empty(), "unknown version");
+        fs::write(root.join(HASH_CACHE), br#"{"v":1,"e":[{"p":"a.pdf","h":"zz","i":"1:1","l":1,"n":1,"w":1,"c":1}]}"#).unwrap();
+        assert!(load_hash_cache(&root, &papers).is_empty(), "a hash that is not 64 hex digits");
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn open_verified_refuses_a_file_that_changed_after_it_was_verified() {
+        let base = scratch("open");
+        let pdf = base.join("papers").join("a.pdf");
+        fs::write(&pdf, b"%PDF-1.4\nabc\n").unwrap();
+        let (verified, _) = read_verified(&pdf, MAX_PDF, false, true, None).unwrap();
+        assert!(open_verified(&pdf, MAX_PDF, &verified).is_ok());
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        fs::write(&pdf, b"%PDF-1.4\nabcdef\n").unwrap();
+        assert!(open_verified(&pdf, MAX_PDF, &verified).is_err());
+        let _ = fs::remove_dir_all(&base);
+    }
 }

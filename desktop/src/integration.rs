@@ -169,10 +169,10 @@ pub fn legacy_notes(params: &Value) -> Result<Value> {
     let hub = HUB.get().ok_or(error("INTEGRATION_UNAVAILABLE"))?;
     Ok(hub.library.legacy_notes(params, &local_actor())?)
 }
-/// `/api/pdf` 用：共享同一份已校验字节，Range 请求不再重读重算整本书。
-pub fn pin_pdf_shared(params: &Value) -> Result<std::sync::Arc<Vec<u8>>> {
+/// `/api/pdf` 用：返回已校验、已打开的 PDF 句柄与总长度，按 Range 直接读磁盘。
+pub fn open_pdf(params: &Value) -> Result<(std::fs::File, u64)> {
     let hub = HUB.get().ok_or(error("INTEGRATION_UNAVAILABLE"))?;
-    Ok(hub.library.pin_pdf_shared(params, &local_actor(), &|| Ok(()))?)
+    Ok(hub.library.open_pdf(params, &local_actor(), &|| Ok(()))?)
 }
 pub fn import_pdf(destination: &str, bytes: &[u8], operation_id: &str) -> Result<Value> {
     let hub = HUB.get().ok_or(error("INTEGRATION_UNAVAILABLE"))?;

@@ -646,7 +646,7 @@ try {
   for (const asset of ['index.html', 'style.css', 'agent-workspace.css', 'session-history.css', 'js/app.js', 'js/agent-workspace.js',
     'js/agent-profile.js', 'js/agent-settings.js', 'js/ai.js', 'js/sessions.js', 'js/session-move.js']) {
     let served = await fetch(`${base}/${asset}`).then(response => response.text());
-    if (asset === 'index.html') served = served.replace(/\n<!-- prt-auth:[\s\S]*?<\/script>\n/, '');
+    if (asset === 'index.html') served = served.replace(/\n<!-- prt-auth:[\s\S]*?<\/script>\n/, '').replace(/\n<script>window\.__PRT_PREFS__=[\s\S]*?<\/script>/, '');
     assert.equal(served, fs.readFileSync(path.join(ROOT, 'public', asset), 'utf8'), `${asset} is the current source/build`);
   }
   pass('reader serves the current assistant assets');

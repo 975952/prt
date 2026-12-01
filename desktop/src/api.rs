@@ -5,7 +5,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::fs::File;
-use std::io::{empty, Cursor, Read, Seek, SeekFrom};
+use std::io::{empty, Read, Seek, SeekFrom};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
@@ -940,8 +940,8 @@ pub fn pdf(rq: Request, raw_query: &str, method: &Method) {
     if let Some(paper_id) = query_get(raw_query, "paperId") {
         let revision = query_get(raw_query, "documentRevision").unwrap_or_default();
         let params = json!({"paperId": paper_id, "documentRevision": revision});
-        return match crate::integration::pin_pdf_shared(&params) {
-            Ok(bytes) => send_pinned_pdf(rq, method, bytes),
+        return match crate::integration::open_pdf(&params) {
+            Ok((file, total)) => send_pinned_pdf(rq, method, file, total),
             Err(error) => {
                 let status = match error.code {
                     "DOCUMENT_CHANGED" | "FILE_CHANGED" | "NEEDS_RECONCILIATION" => 409,
@@ -1044,8 +1044,7 @@ pub fn pdf(rq: Request, raw_query: &str, method: &Method) {
     }
 }
 
-fn send_pinned_pdf(rq: Request, method: &Method, bytes: std::sync::Arc<Vec<u8>>) {
-    let total = bytes.len() as u64;
+fn send_pinned_pdf(rq: Request, method: &Method, mut file: std::fs::File, total: u64) {
     let range = header_of(&rq, "range");
     let parsed = range.as_deref().map(|range| parse_range(range, total));
     let mut content_range = String::new();
@@ -1065,10 +1064,10 @@ fn send_pinned_pdf(rq: Request, method: &Method, bytes: std::sync::Arc<Vec<u8>>)
     if *method == Method::Head {
         return send_reader(rq, status, "application/pdf", &headers, empty(), length as usize);
     }
-    // 只把请求到的那一段拷出来：整本书可能上百 MB，不能每个 Range 都复制一份。
-    let start = start as usize;
-    let slice = bytes[start..start + length as usize].to_vec();
-    send_reader(rq, status, "application/pdf", &headers, Cursor::new(slice), length as usize);
+    if file.seek(SeekFrom::Start(start)).is_err() {
+        return send_text(rq, 500, "PDF 读取失败");
+    }
+    send_reader(rq, status, "application/pdf", &headers, file.take(length), length as usize);
 }
 
 /* --------------------------------------------------------------- 配置 */
