@@ -178,23 +178,33 @@ try {
   await until('Verre toolbar entry', () => page.$eval('#verreOpen', el => !el.hidden));
   await page.evaluate(() => window.__ctx.openDoc(window.__state.papers[0]));
   await page.waitForFunction(() => window.__viewer?.pdf && window.__state.doc?.documentRevision, { polling: 100 });
-  const expected = await page.evaluate(async () => {
-    const viewer = window.__viewer;
-    await viewer.goToPage(1);
-    for (const n of [1, 2]) await viewer.refreshPage(n);
-    const texts = n => [...viewer.rendered.get(n).textDiv.querySelectorAll('span')].map(e => e.firstChild)
-      .filter(n => n?.nodeType === 3 && n.length && n.textContent.trim());
-    const from = texts(1).at(-1), to = texts(2)[0];
-    const range = document.createRange();
-    range.setStart(from, 0); range.setEnd(to, to.length);
-    const selected = getSelection(); selected.removeAllRanges(); selected.addRange(range);
-    const info = viewer.getSelectionInfo();
-    if (!info || info.pages.join(',') !== '1,2') throw new Error('Expected real two-page PDF selection');
-    document.querySelector('#viewer').dispatchEvent(new MouseEvent('mouseup', { bubbles: true }));
-    return { text: info.text, paperId: window.__state.doc.paperId };
+  const expected = await until('captured two-page PDF selection', async () => {
+    const result = await page.evaluate(async () => {
+      const viewer = window.__viewer;
+      await viewer.goToPage(1);
+      for (const n of [1, 2]) await viewer.refreshPage(n);
+      const page2 = viewer.rendered.get(2).textDiv;
+      const boundary = page2.getBoundingClientRect().top - viewer.container.getBoundingClientRect().top;
+      viewer.container.scrollTop += boundary - viewer.container.clientHeight / 2;
+      await new Promise(resolve => setTimeout(resolve, 80));
+      const texts = n => [...viewer.rendered.get(n).textDiv.querySelectorAll('span')].map(e => e.firstChild)
+        .filter(n => n?.nodeType === 3 && n.length && n.textContent.trim());
+      const from = texts(1).at(-1), to = texts(2)[0];
+      const range = document.createRange();
+      range.setStart(from, 0); range.setEnd(to, to.length);
+      const selected = getSelection(); selected.removeAllRanges(); selected.addRange(range);
+      const info = viewer.getSelectionInfo();
+      if (!info || info.pages.join(',') !== '1,2') return null;
+      document.querySelector('#viewer').dispatchEvent(new MouseEvent('mouseup', { bubbles: true }));
+      return { text: info.text, paperId: window.__state.doc.paperId };
+    });
+    if (!result) return false;
+    const captured = await page.waitForFunction(text => window.__state.selection?.text === text
+      && window.__state.selection?.pages?.join(',') === '1,2', { timeout: 1200, polling: 50 }, result.text).catch(() => null);
+    if (captured) { await captured.dispose(); return result; }
+    return false;
   });
   // The headless browser covers the selection menu. The native window covers the toolbar entry.
-  await until('captured PDF selection', () => page.evaluate(() => !!window.__state.selection?.cleanText));
   if (useEdge) {
     await until('open Verre from the visible PDF selection menu', async () => {
       if (await page.$eval('#verrePanel', panel => !panel.hidden)) return true;

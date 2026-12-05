@@ -1440,7 +1440,7 @@ const deletedSessionMemoryKeys = new Set();
   if (document.querySelector('meta[name="prt-verre"]')) {
     verrePanel = createVerrePanel({ getSelection: () => {
       const source = document.body.classList.contains('reading') && agentWorkspaceView !== 'full'
-        ? captureVerreSource(state.doc, selectionForAction()) : null;
+        ? captureVerreSource(state.doc, state.selection || selectionForAction()) : null;
       hideBubble();
       return source;
     }, follow: followVerreSource });
@@ -6861,13 +6861,18 @@ function initSelection() {
   $('#bubble').addEventListener('click', async (e) => {
     const btn = e.target.closest('button[data-act]');
     if (!btn) return;
+    // Keep the passage that opened this menu if PDF.js has rebuilt a text layer.
+    if (btn.dataset.act === 'verre') {
+      hideBubble();
+      await verrePanel?.open(captureVerreSource(state.doc, state.selection));
+      return;
+    }
     // 用最新选区：用户可能在气泡弹出后又调整了选择范围
     const sel = selectionForAction();
     if (!sel?.cleanText) return;
     state.selection = sel;
     hideBubble();
     switch (btn.dataset.act) {
-      case 'verre': await verrePanel?.open(captureVerreSource(state.doc, sel)); break;
       case 'translate': doTranslate(sel); break;
       case 'add-translate': await addToTranslate(sel); break;
       case 'explain': doExplain(sel); break;
