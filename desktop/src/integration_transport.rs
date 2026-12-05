@@ -259,6 +259,9 @@ impl IntegrationTransport {
         public["serverName"] = json!(name);
         public["command"] = json!(self.command);
         public["claudeCommand"] = json!(claude_command(&self.command, &args));
+        let mut t3_servers = serde_json::Map::new();
+        t3_servers.insert(name.clone(), json!({ "command": self.command, "args": args }));
+        public["t3Config"] = json!(serde_json::to_string_pretty(&json!({ "mcpServers": t3_servers })).unwrap_or_default());
         public["args"] = args;
         grants.insert(connection_id, Grant { value, in_flight: 0, revoking: false });
         Ok(public)

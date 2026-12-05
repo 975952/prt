@@ -381,7 +381,10 @@ export function createCodexSettings({ root, getPapers, getConversation, onProvid
       configuration = group('MCP 配置', ...copyable(newConfig.config, '复制 MCP 配置', '已复制 MCP 配置'),
         ...(newConfig.claudeCommand ? [node('h3', t('Claude Code 命令')),
           node('p', t('在终端中运行此命令，将 prt 添加到 Claude Code。')),
-          ...copyable(newConfig.claudeCommand, '复制 Claude Code 命令', '已复制 Claude Code 命令')] : []));
+          ...copyable(newConfig.claudeCommand, '复制 Claude Code 命令', '已复制 Claude Code 命令')] : []),
+        ...(newConfig.t3Config ? [node('h3', t('T3 Code 配置')),
+          node('p', t('把此段合并进 T3 Code 的 ~/.t3/userdata/settings.json，新开的助手会话即可使用 prt。')),
+          ...copyable(newConfig.t3Config, '复制 T3 Code 配置', '已复制 T3 Code 配置')] : []));
     }
     const pairClaudeCode = button('为 Claude Code 创建连接', async () => {
       newConfig = await request('connections/pair', { paperIds: '*', capabilities: CLAUDE_CODE_CAPABILITIES,

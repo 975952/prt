@@ -302,7 +302,8 @@ async function startConnectionService({ libraryId, dispatch, command, argsPrefix
         const args = [...argsPrefix, ...grantArgs(libraryId, connectionId)];
         const name = 'prt_' + libraryId.slice(4);
         const config = `[mcp_servers.${name}]\ncommand = ${JSON.stringify(command)}\nargs = ${JSON.stringify(args)}\n`;
-        return { ...publicGrant(record), command, args, config, serverName: name, claudeCommand: claudeCommand(command, args) };
+        return { ...publicGrant(record), command, args, config, serverName: name, claudeCommand: claudeCommand(command, args),
+          t3Config: JSON.stringify({ mcpServers: { [name]: { command, args } } }, null, 2) };
       });
       pendingPairs = pair.catch(() => {});
       return pair;

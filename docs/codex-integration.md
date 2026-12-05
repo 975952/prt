@@ -63,6 +63,8 @@ v1.5.1 修正 Windows 模型来源：优先使用已安装 Codex 桌面应用附
 
 Windows 发布程序自身支持 MCP stdio，无需额外安装 Node。Node 开发版使用桥接脚本。连接凭证保存在当前用户专用目录；配置只携带库和连接标识，不打印密钥。撤销后，排队操作和缓存返回仍需重新授权。
 
+**在 T3 Code 中使用：** 创建连接后，复制“T3 Code 配置”，合并进 `~/.t3/userdata/settings.json` 的 `mcpServers`；之后新开的 Claude／Codex 等助手会话即可调用 prt 工具。
+
 示例任务：
 
 > 找到 Transformer 论文，打开架构图所在页，读取原图，解释它，并保存为这一页的笔记。

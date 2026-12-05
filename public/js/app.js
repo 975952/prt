@@ -3799,6 +3799,8 @@ function homeFolderDot(folder) {
 
 // Collapsed subfolder sections in folder views, remembered across launches.
 const shelfSectionCollapse = createSectionCollapse(localStorage);
+// 侧栏文件夹树：集合里记录的是「已展开」的文件夹，默认全部收起。
+const sidebarFolderOpen = createSectionCollapse(localStorage, 'reader.sidebarFolders.open.v1');
 
 /** 书架来自磁盘文件，阅读状态来自 serverState；所有入口共用 openDoc。 */
 function renderHome({ navigation = true } = {}) {
@@ -3834,7 +3836,18 @@ function renderHome({ navigation = true } = {}) {
   if ($('#homeNewFolder')) $('#homeNewFolder').onclick = () => startInlineCreate('');
   if (navigation && folderNav) {
     folderNav.replaceChildren();
+    const hasChildren = path => !!path && folders.some(f => f.path.startsWith(`${path}/`));
+    // 默认只显示顶层；展开状态记在本地，当前所选文件夹的祖先始终可见。
+    const ancestorOf = (path, of) => !!of && !!path && of.startsWith(`${path}/`);
+    const shown = path => {
+      for (let i = path.lastIndexOf('/'); i > 0; i = path.lastIndexOf('/', i - 1)) {
+        const parent = path.slice(0, i);
+        if (!sidebarFolderOpen.has(parent) && !ancestorOf(parent, homeView.folder)) return false;
+      }
+      return true;
+    };
     for (const folder of folders) {
+      if (folder.path && !shown(folder.path)) continue;
       const count = allPapers.filter(p => inFolder(p, folder.path)).length;
       const depth = folder.path ? Math.min(3, folder.path.split('/').length - 1) : 0;
       const folderButton = el('button', {
@@ -3847,9 +3860,16 @@ function renderHome({ navigation = true } = {}) {
         title: tr('文件夹操作：{0}', folder.name), 'aria-label': tr('文件夹操作：{0}', folder.name),
         onclick: event => { event.stopPropagation(); const rect = event.currentTarget.getBoundingClientRect(); showFileCtx(rect.left, rect.bottom, target); },
       });
-      folderNav.append(el('div', { class: 'home-folder-row', dataset: { folderPath: folder.path },
+      const open = sidebarFolderOpen.has(folder.path) || ancestorOf(folder.path, homeView.folder);
+      const caret = hasChildren(folder.path)
+        ? el('button', { type: 'button', class: `home-folder-caret${open ? ' is-open' : ''}`, text: '▸', 'aria-expanded': String(open),
+          title: open ? tr('收起文件夹「{0}」', folder.name) : tr('展开文件夹「{0}」', folder.name),
+          'aria-label': open ? tr('收起文件夹「{0}」', folder.name) : tr('展开文件夹「{0}」', folder.name),
+          onclick: event => { event.stopPropagation(); sidebarFolderOpen.set(folder.path, !open); renderHome(); } })
+        : el('span', { class: 'home-folder-caret-gap', 'aria-hidden': 'true' });
+      folderNav.append(el('div', { class: 'home-folder-row', dataset: { folderPath: folder.path }, style: `--depth:${depth}`,
         oncontextmenu: event => { event.preventDefault(); event.stopPropagation(); showFileCtx(event.clientX, event.clientY, target); },
-      }, folderButton, actions));
+      }, caret, folderButton, actions));
     }
     if (!folders.length) folderNav.append(el('div', { class: 'home-folders-empty', text: tr("导入后在这里整理") }));
   }

@@ -36,6 +36,7 @@ export function createPaperOrganizer({ getPapers = () => [], getFolders = () => 
   const planPreview = el('details', { id: 'paperOrganizerPlan', class: 'po-plan', hidden: true }, planSummary,
     el('p', { class: 'po-note', text: tr('将多个分类改成相同目录即可合并。应用后替换旧分类并清理旧空目录，可在设置中回退。') }), planGroups);
   const status = el('p', { class: 'po-status', role: 'status', 'aria-live': 'polite' });
+  const progress = el('div', { class: 'po-progress', hidden: true, role: 'progressbar', 'aria-label': tr('AI 正在分类') }, el('span'));
   const count = el('span', { class: 'po-count' });
   const prev = el('button', { type: 'button', class: 'po-button', text: tr('上一页'), onclick: () => { page--; render(); } });
   const next = el('button', { type: 'button', class: 'po-button', text: tr('下一页'), onclick: () => { page++; render(); } });
@@ -50,7 +51,7 @@ export function createPaperOrganizer({ getPapers = () => [], getFolders = () => 
       el('div', { class: 'po-ai-toolbar' }, instructions)),
     el('p', { class: 'po-note', text: tr('先看文件名和所在目录；不明确时才读第一页。重新分类覆盖旧预览，确认后只移动需要调整的文件。') }),
     planPreview, el('div', { class: 'po-list-head' }, el('label', {}, selection, tr('选择本页可移动项')), count), list, datalist,
-    el('div', { class: 'po-page' }, prev, pagination, next), status,
+    el('div', { class: 'po-page' }, prev, pagination, next), progress, status,
     el('div', { class: 'po-actions' }, cancel, stop, apply));
   document.body.append(dialog);
   dialog.addEventListener('cancel', event => { event.preventDefault(); close(); });
@@ -165,6 +166,15 @@ export function createPaperOrganizer({ getPapers = () => [], getFolders = () => 
     ui.reason.textContent = row.done ? tr('已移动到：{0}', row.newPath) : row.moving ? tr('正在移动…')
       : row.error || (unchanged ? tr('保持原样') : !target.valid && row.target ? target.error : row.reason);
     ui.reason.hidden = !ui.reason.textContent;
+    // 一眼看清每篇论文：状态徽标 + 「原目录 → 新目录」。
+    const from = parentFolder(row.from) || tr('根目录');
+    const state = row.done ? 'done' : row.error ? 'error' : row.moving ? 'moving' : unchanged ? 'keep'
+      : row.aiState === 'review' ? 'review' : target.valid ? 'move' : 'pending';
+    ui.root.dataset.state = state;
+    ui.badge.textContent = { done: tr('已移动'), error: tr('失败'), moving: tr('移动中'), keep: tr('保持原样'),
+      review: tr('待确认'), move: tr('将移动'), pending: reading ? tr('分析中') : tr('待分类') }[state];
+    ui.change.hidden = state !== 'move' && state !== 'moving' && state !== 'done';
+    ui.change.textContent = state === 'done' ? `${from} → ${parentFolder(row.newPath || '') || tr('根目录')}` : `${from} → ${target.valid ? target.folder : ''}`;
     ui.title.textContent = row.title;
     ui.title.title = row.title;
   }
@@ -191,6 +201,7 @@ export function createPaperOrganizer({ getPapers = () => [], getFolders = () => 
     cancel.textContent = moving ? tr('停止后续处理') : tr('关闭');
     for (const control of planGroups.querySelectorAll('input,button')) control.disabled = busy;
     dialog.setAttribute('aria-busy', String(busy));
+    progress.hidden = !reading;
   }
   function render() {
     const total = filtered().length;
@@ -208,10 +219,12 @@ export function createPaperOrganizer({ getPapers = () => [], getFolders = () => 
       const target = el('input', { type: 'text', value: row.target, list: datalist.id,
         placeholder: tr('分类名称'), 'aria-label': tr('目标文件夹：{0}', row.title),
         oninput: () => { row.keep = false; row.target = target.value; row.edited = true; row.error = ''; row.reason = tr('已手动调整；重新分类会替换'); row.selected = movable(row); sync(); renderPlan(); } });
+      const badge = el('span', { class: 'po-badge' });
+      const change = el('span', { class: 'po-change' });
       const root = el('div', { class: 'po-row', role: 'listitem', dataset: { path: row.from } }, checkbox,
-        el('div', { class: 'po-paper' }, title, el('span', { class: 'po-source', text: row.from, title: row.from })),
+        el('div', { class: 'po-paper' }, el('div', { class: 'po-title-line' }, badge, title), el('span', { class: 'po-source', text: row.from, title: row.from }), change),
         el('div', { class: 'po-target' }, target, reason));
-      nodes.set(row, { root, checkbox, title, target, reason }); list.append(root);
+      nodes.set(row, { root, checkbox, title, target, reason, badge, change }); list.append(root);
     }
     if (!total) list.append(el('p', { class: 'po-empty', text: loading ? tr('正在读取文件列表…') : tr('没有待整理的论文') }));
     renderPlan();

@@ -873,6 +873,7 @@ export class PdfViewer {
       while (next <= FAST && gen === this._gen && !this._destroyed) {
         const i = next++;
         if (this.baseSizes[i]) { done++; continue; }
+        while (performance.now() < (this._bgPauseUntil || 0) && gen === this._gen && !this._destroyed) await nextFrame(200);
         try {
           const p = i === 1 ? firstPage : await this.pdf.getPage(i);
           if (gen !== this._gen) return;
@@ -897,6 +898,7 @@ export class PdfViewer {
       while (n <= eager && gen === this._gen && !this._destroyed) {
         const i = n++;
         if (this.baseSizes[i]) { finished++; continue; }
+        while (performance.now() < (this._bgPauseUntil || 0) && gen === this._gen && !this._destroyed) await nextFrame(200);
         try {
           const p = await this.pdf.getPage(i);
           if (gen !== this._gen) return;
@@ -1814,6 +1816,7 @@ export class PdfViewer {
    */
   async _runPrefetchPass() {
     if (this._prefetchRunning || this._destroyed || !this.pdf || !this.offsets.length || this._zoomPreview || this._viewportResizing) return;
+    if (performance.now() < (this._bgPauseUntil || 0)) { this._schedulePrefetch(400); return; }
     // 正文区还没切出来（打开文档的中间态）不预渲染：此时布局尺寸都是 0，会白画一遍
     if (!(this.container?.clientHeight > 0)) return;
     this._prefetchRunning = true;
@@ -2461,7 +2464,10 @@ export class PdfViewer {
     const target = clamp(Math.round(n), 1, this.numPages || 1);
     if (!this.pageEls[target]) return;
     // 大文件里目标页尺寸可能还没测过：先补目标附近，否则 scrollTop 会落错位置
-    if (!this.baseSizes[target]) await this._ensureSizesAround(target, 2);
+    // 跳页优先：后台测尺寸/预渲染先让路；不再等目标页尺寸测完才滚动，
+    // 先按估算位置落地并立刻画目标页，_renderPage 量到真实尺寸后会 keepAnchor 重排。
+    this._bgPauseUntil = performance.now() + 1500;
+    this._cancelPrefetch();
     if (this._gen !== navigationGeneration || !isCurrent()) return;
     this._pendingScrollTo = target;
     this.container.scrollTo({ top: this.offsets[target] ?? 0, behavior: smooth ? 'smooth' : 'auto' });

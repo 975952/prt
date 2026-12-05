@@ -188,6 +188,9 @@ try {
   const grant = await service.pair({ paperIds: '*', capabilities: all });
   assert.match(grant.claudeCommand, /^claude mcp add prt -s user -- /);
   assert(grant.claudeCommand.includes(grant.connectionId));
+  const t3 = JSON.parse(grant.t3Config);
+  assert.deepEqual(t3.mcpServers[grant.serverName], { command: grant.command, args: grant.args }, 'T3 Code config matches the grant');
+  assert.match(grant.serverName, /^[a-z][a-z0-9_-]{0,47}$/, 'server name is valid for T3 Code');
   const readOnly = await service.pair({ paperIds: [paperId] });
   const readTools = await callConnection({ libraryId, connectionId: readOnly.connectionId, root: base, method: '$tools' });
   assert(readTools.includes('prt_search_web') && !readTools.includes('prt_create_folder') && !readTools.includes('prt_move_paper'));
