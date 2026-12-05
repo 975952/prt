@@ -12,6 +12,7 @@ import { createAppUpdates } from './app-updates.js';
 import { integrationCall, integrationRequest, codexCall, createEntityNotes } from './integration-client.js';
 import { createIntegrationWindow } from './integration-window.js';
 import { createCodexSettings } from './codex-settings.js';
+import { captureVerreSource, createVerrePanel } from './verre-panel.js';
 import { getCodexConversation, codexConversationId, codexTurnText, runCodexTurn, codexFastMode, CODEX_TIMELINE_TYPES, codexRunError } from './codex-session.js';
 import { renderCodexTimeline } from './codex-timeline.js';
 import { createAppToolExecutor } from './app-tools.js';
@@ -757,6 +758,7 @@ let agentPinnedOwner = null;
 // Each workspace can temporarily display a conversation stored under another owner.
 const historySessionOwners = new Map();
 let agentWorkspaceView = 'closed';
+let verrePanel;
 let agentLandingActive = false;
 // Library temporarily hides the workspace; only an explicit New conversation
 // action replaces its current conversation with a fresh landing.
@@ -1435,6 +1437,14 @@ const deletedSessionMemoryKeys = new Set();
   initSessionMemoryPanel();
   renderSessionBar();
   initAgentWorkspace();
+  if (document.querySelector('meta[name="prt-verre"]')) {
+    verrePanel = createVerrePanel({ getSelection: () => {
+      const source = document.body.classList.contains('reading') && agentWorkspaceView !== 'full'
+        ? captureVerreSource(state.doc, selectionForAction()) : null;
+      hideBubble();
+      return source;
+    }, follow: followVerreSource });
+  }
   initReadingTools();
 
   await profileStore.load();
@@ -3118,6 +3128,7 @@ function rememberReadingWorkspace() {
 }
 
 function requestMainView(view, options) {
+  verrePanel?.close();
   pendingMainView = { view, options };
   return flushMainViewNavigation();
 }
@@ -3257,6 +3268,33 @@ function updateAgentReadingCover(paper) {
     .then(({ dataUrl }) => { if (!request.signal.aborted) show(dataUrl); })
     .catch(() => { /* The title and actual last page remain available. */ })
     .finally(() => { if (agentReadingCoverRequest === request) agentReadingCoverRequest = null; });
+}
+
+async function followVerreSource(id, current) {
+  let { source } = await integrationRequest('verre-source', { action: 'read', id });
+  // Keep links created by the original preview readable on the same origin.
+  source ??= JSON.parse(localStorage.getItem('verre-source-' + id) || 'null');
+  if (!source) throw new Error('Missing source');
+  const live = await integrationCall('prt_get_paper', { paperId: source.paperId, documentRevision: source.revision });
+  if (!current()) return;
+  if (live.documentRevision !== source.revision) throw new Error('Paper changed');
+  let paper = citationPaperByKey(source.paperId);
+  if (!paper || paper.documentRevision !== source.revision || paper.path !== live.path) {
+    await refreshPaperList();
+    paper = citationPaperByKey(source.paperId);
+  }
+  if (!current()) return;
+  if (!paper || paper.documentRevision !== source.revision) throw new Error('Paper changed');
+  verrePanel.close();
+  setAgentWorkspaceView('closed');
+  setView('reading');
+  await openDoc(paper);
+  const epoch = documentViewSeq;
+  const same = () => !verrePanel.active && documentViewSeq === epoch && state.viewerDocId === paper.docId
+    && state.doc?.paperId === source.paperId && state.doc.documentRevision === source.revision;
+  if (same() && !await viewer.highlightQuote(source.page, source.text, { isCurrent: same, rectsByPage: source.rects }) && same()) {
+    toast(tr('无法定位这条引用，论文可能已被替换或移除。'), 'err');
+  }
 }
 
 function setAgentWorkspaceView(view) {
@@ -5662,6 +5700,7 @@ function requireNavigationContext(isCurrent) {
   if (isCurrent && !isCurrent()) throw Object.assign(new Error('Reader context changed'), { code: 'CONTEXT_STALE' });
 }
 async function openDoc(target = {}, { isCurrent } = {}) {
+  verrePanel?.close();
   requireNavigationContext(isCurrent);
   const listed = state.papers.find(paper => target.paperId ? paper.paperId === target.paperId : paper.docId === target.docId && paper.path === (target.path || target.name));
   if (listed) target = { ...target, ...listed };
@@ -6828,6 +6867,7 @@ function initSelection() {
     state.selection = sel;
     hideBubble();
     switch (btn.dataset.act) {
+      case 'verre': await verrePanel?.open(captureVerreSource(state.doc, sel)); break;
       case 'translate': doTranslate(sel); break;
       case 'add-translate': await addToTranslate(sel); break;
       case 'explain': doExplain(sel); break;
@@ -6845,6 +6885,7 @@ function initSelection() {
 
 function onSelectionChanged({ deselect = false, down = null, up = null, retry = true } = {}) {
   state._dragSelecting = false;
+  if (verrePanel?.active) return;
   if (down && up) viewer?.repairSelectionEnds?.({ anchor: down, focus: up, allowCollapsed: true });
   const info = viewer?.getSelectionInfo();
   if (!info) {
@@ -6895,9 +6936,11 @@ function onSelectionChanged({ deselect = false, down = null, up = null, retry = 
 }
 
 function showBubble(sel) {
+  if (verrePanel?.active) return;
   hideTranslationCard();
   const b = $('#bubble');
   const right = sel?.source === 'right';
+  b.querySelector('[data-act="verre"]').hidden = right || !verrePanel || !state.doc?.documentRevision;
   b.dataset.source = right ? 'right' : 'body';
   // 同一套气泡：右栏里翻译 / 写笔记无意义（笔记需要正文锚点），只换文案
   const addTranslate = b.querySelector('button[data-act="add-translate"]');

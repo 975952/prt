@@ -33,6 +33,7 @@ mod shell_pdf;
 mod store;
 mod updater;
 mod util;
+mod verre_panel;
 mod window;
 
 use std::io::Write;

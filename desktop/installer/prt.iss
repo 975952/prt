@@ -1,4 +1,4 @@
-; prt per-user setup. This file and build-setup.ps1 are intentionally ASCII.
+﻿; prt per-user setup. This file and build-setup.ps1 are intentionally ASCII.
 ; Data and papers are created by the application outside {app}; neither is
 ; listed as an installed file or an uninstall deletion target.
 #ifndef AppVersion
@@ -80,6 +80,8 @@ Root: HKCU; Subkey: "Software\RegisteredApplications"; ValueType: string; ValueN
 Name: "desktopicon"; Description: "Create a desktop shortcut"; GroupDescription: "Shortcuts:"; Flags: unchecked
 
 [Files]
+Source: "..\..\docs\licenses\Verre-MIT.txt"; DestDir: "{app}\licenses"; Flags: ignoreversion
+Source: "..\..\docs\licenses\Verre-THIRD-PARTY-NOTICES.md"; DestDir: "{app}\licenses"; Flags: ignoreversion
 Source: "{#SourceExe}"; DestDir: "{app}"; DestName: "prt.exe"; Flags: ignoreversion
 Source: "prt-installed.flag"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\..\LICENSE"; DestDir: "{app}"; Flags: ignoreversion

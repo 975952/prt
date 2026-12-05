@@ -12,7 +12,7 @@
 cmd /d /c desktop\build.bat
 ```
 
-脚本会重新触发资源内嵌，执行 release 构建，将 EXE 复制到仓库根与桌面，并校验哈希。它不会关闭运行中的阅读器。文件占用时请按提示重试。
+脚本使用 Git、Node 24、pnpm 和 Rust 构建内嵌的 Verre，生成 `desktop/target/release/prt.exe`，并用 Inno Setup 生成 `dist/prt-setup.exe`。后续构建会校验并复用匹配的 Verre 二进制。
 
 前端修改和新增文件都需要重建。测试必须使用最新 EXE 的隔离副本，不能用旧产物验证新源码。
 

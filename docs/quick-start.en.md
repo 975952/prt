@@ -64,6 +64,10 @@ With the right sidebar closed, translations appear in a floating card. Drag its 
 
 Translate successive selections without waiting for earlier results. Sidebar entries stay in submission order, with up to three translations generating at once and additional tasks queued. Closing the floating card only hides it; its task continues in the sidebar. A new selection owns the next card, so an earlier response cannot overwrite it. Use an entry's trash icon to cancel and delete that translation.
 
+## Use Verre with a PDF
+
+Click **Verre** in the Windows title bar and open a conversation with your local agent. To ask about a passage, select it in the reader, click **Verre** in the selection menu, and add it to the draft. Send your question when ready. A PDF link in the reply opens the original selection, including passages spanning multiple pages.
+
 ## Manage memory
 
 Open **Settings → Memory**, or press `Ctrl+Shift+M`. Saved names, preferences, and learning records appear as cards with their global, paper, or conversation scope. Global memory remains available when no conversation is open. Memory is managed from Settings.

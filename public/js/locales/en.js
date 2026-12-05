@@ -1,6 +1,16 @@
 // Source-language keys keep Chinese copy readable at each call site.
 // Parameters are positional and never translated, including user names and paper text.
 export const en = {
+  "重新连接": "Reconnect",
+  "在 Verre 中使用选区": "Use selection in Verre",
+  "选区过长，请选择不超过 24000 个字符的原文。": "Select a passage of up to 24,000 characters.",
+  "请在 Verre 中新建或打开一个会话。": "Open or create a conversation in Verre.",
+  "Verre 连接中断，请重新连接。": "Verre disconnected. Reconnect to continue.",
+  "正在连接 Verre…": "Connecting to Verre…",
+  "原文已加入 Verre 草稿。": "Passage added to the Verre draft.",
+  "无法定位这条引用，论文可能已被替换或移除。": "The source could not be located. The paper may have been replaced or removed.",
+  "未收到草稿确认，请重新连接后再试。": "Verre did not confirm insertion. Reconnect and try again.",
+  "无法加入草稿，请重试。": "Could not add the passage. Try again.",
   "添加图片": "Attach images",
   "图片尺寸超过限制（最长边 8192 像素，最多 1600 万像素）": "Images must fit within 8192 pixels per side and 16 megapixels",
   "每次最多发送 4 张图片，合计不超过 8 MB": "Send up to 4 images totaling 8 MB per message",
@@ -75,6 +85,7 @@ export const en = {
   "用于原有模型接口、独立翻译和 AI 分类。Codex 对话无需配置此页。": "Settings for the existing model connection, standalone translation and AI classification. Codex uses its own connection.",
   "保存后用于原有模型接口的对话。": "Saved preferences apply to conversations using the existing model connection.",
   "Codex 按会话授权读取论文；在“设置 → 对话连接”中选择资料范围。": "Codex gets paper access per conversation. Choose the paper scope in Settings → Conversation connection.",
+  "把选中的原文放进草稿": "Put the selected passage in the draft",
   "对话连接": "Conversation connection",
   "原有模型接口": "Existing model connection",
   "尚未确认这次请求是否提交；检查状态不会重新发送。": "Submission is unconfirmed. Checking the status will not resend the request.",

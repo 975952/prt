@@ -183,3 +183,13 @@ v1.5.0 的基线兼容证据使用 Windows `codex-cli 0.146.0`，验证了原生
 | A34 过期/缓存/回执 | 重新授权、重验、回执保留与容量拒绝已测 |
 | A35 网络导入 | 两端隔离下载与摘要计划、批准前不发布、内容篡改拒绝已测；DNS 固定、私网重定向、HTTPS 降级和响应上限已验 |
 | A36 坏 PDF/大页 | 大页预算、取消队列及独立 WebView 已测；暂停专用 WebView 后 watchdog 销毁并重建、凭证轮换和重新渲染已测 |
+
+## 在 PRT 里使用 Verre
+
+Windows 版标题栏的「Verre」打开独立工作区。新建会话后选择本机可用的 Agent，例如 Codex 或 Claude Code，沿用该 Agent 的登录和模型配置。「返回」回到之前的 PDF、书架或 Alina 对话。
+
+在 PDF 里选中文字，点选区菜单中的「Verre」。打开或新建一个会话，点「把选中的原文放进草稿」，补充问题后点击发送。草稿携带论文名、页码和一个 PDF 来源链接。点回答里保留的链接可返回原文并高亮单页、跨页或 Ctrl 合并的多段选区。论文已被替换或移除时，PRT 会提示来源不可用。
+
+服务在首次打开时启动。运行时随 Windows EXE 分发，首次使用时解包到 PRT 数据目录的 `verre/runtime`。Verre 的应用状态和 PRT 的引用记录都在 `verre/` 下，Agent 登录由对应供应商管理。服务意外退出时，可以点击「重新连接」。
+
+构建环境需要 Git、Node 24、pnpm、Rust 和 Inno Setup。运行 `desktop/build.bat` 会编译固定版本的 Verre，内嵌到 Windows 程序并生成 `dist/prt-setup.exe`。

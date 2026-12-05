@@ -1348,7 +1348,8 @@ pub fn script_safe_json(value: &Value) -> String {
 }
 
 fn inject_prefs(html: &str) -> String {
-    let snippet = prefs_script();
+    let mut snippet = prefs_script();
+    if crate::verre_panel::available() { snippet.push_str("<meta name=\"prt-verre\" content=\"1\">"); }
     let lower = html.to_ascii_lowercase();
     if let Some(at) = lower.find("<head").and_then(|i| html[i..].find('>').map(|gt| i + gt + 1)) {
         return format!("{}\n{}{}", &html[..at], snippet, &html[at..]);

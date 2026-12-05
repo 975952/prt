@@ -2785,12 +2785,14 @@ export class PdfViewer {
    * 片段跨页时（换页处被切开）会把剩余部分接着画到后面几页（用户实测：之前只画第一页的）。
    * @returns {Promise<boolean>} 是否画出了高亮
    */
-  async highlightQuote(pageNum, fragment, { isCurrent = () => true } = {}) {
+  async highlightQuote(pageNum, fragment, { isCurrent = () => true, rectsByPage } = {}) {
     if (!isCurrent()) return false;
     const target = clamp(Math.round(Number(pageNum) || 1), 1, this.numPages || 1);
     // 片段可能是一整句（比按钮 title 里显示的更长），高亮时尽量覆盖整句，不能只画开头几个字
     const text = String(fragment || '').replace(/\s+/g, ' ').trim().slice(0, 8000);
-    const quote = this._quote = { page: target, fragment: text };
+    const previous = this._quote;
+    const quote = this._quote = { page: target, fragment: text, rects: rectsByPage?.[target]?.length ? rectsByPage : null };
+    if (previous) for (const entry of this.rendered.values()) entry.quoteLayer?.replaceChildren();
     // 即时跳页（behavior:auto），目标页没渲染好就等它的渲染任务；已渲染就直接用
     await this.goToPage(target, { isCurrent });
     if (this._quote !== quote || !isCurrent()) return false;
@@ -2803,9 +2805,15 @@ export class PdfViewer {
       await this.refreshPage(target);
       if (this._quote !== quote || !isCurrent()) return false;
     }
-    const start = this._matchQuote(this._quoteSpans(target), text);
     let ok = false;
-    if (start.hits.length) {
+    if (quote.rects) {
+      for (const page of Object.keys(quote.rects)) {
+        const painted = this._paintQuote(Number(page));
+        if (Number(page) === target) ok = painted;
+      }
+    } else {
+      const start = this._matchQuote(this._quoteSpans(target), text);
+      if (!start.hits.length) return false;
       this._paintQuote(target);
       ok = true;
       // 跨页片段：这一页没放完的部分，从下一页开头接着找
@@ -2927,6 +2935,19 @@ export class PdfViewer {
     if (entry.quoteLayer) entry.quoteLayer.innerHTML = '';
     const quote = this._quote;
     if (!quote?.page || !entry.textDiv) return false;
+    if (quote.rects) {
+      const boxes = quote.rects[i] || [];
+      for (const [x, y, w, h] of boxes) {
+        const mark = document.createElement('div');
+        mark.className = 'quote-hit';
+        mark.style.left = (x * entry.cssW) + 'px';
+        mark.style.top = (y * entry.cssH) + 'px';
+        mark.style.width = (w * entry.cssW) + 'px';
+        mark.style.height = (h * entry.cssH) + 'px';
+        entry.quoteLayer.append(mark);
+      }
+      return boxes.length > 0;
+    }
     const fragment = quote.page === i ? quote.fragment : (quote.extra?.[i] || '');
     if (!fragment) return false;
     const pageEl = this.pageEls[i];

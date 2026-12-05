@@ -44,6 +44,7 @@ async function start() {
   fs.rmSync(portFile, { force: true });
   child = spawnReader(staged.exe, { args: ['--port', String(httpPort)], env: {
     PRT_DATA_DIR: dataDir, PRT_PAPERS_DIR: papersDir, PRT_REQUIRE_TOKEN: '0', PRT_DIAGNOSTICS: '1',
+    PRT_INTEGRATION_SETTINGS_DIR: path.join(staged.dir, 'integration-settings'),
     WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: '--remote-debugging-port=0',
   } });
   await until(async () => (await fetch(base + '/api/health')).ok, 'HTTP');

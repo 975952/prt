@@ -32,6 +32,8 @@ prt 是一款可选择连接 Codex 的 Windows 本地 PDF 阅读器，支持整�
 
 ## 主要功能
 
+Windows 版可从顶栏打开 **Verre**，使用本机 Codex、Claude Code 等 Agent。阅读 PDF 时选中文字，点「Verre」可将原文加入草稿，并从回答中的来源链接返回选区。[Verre 使用说明](docs/codex-integration.md#在-prt-里使用-verre)
+
 | 使用场景 | 在 prt 中完成 |
 | --- | --- |
 | **考试复习** | 导入 PDF 讲义和 PPT/PPTX 课件，让 AI 辅助梳理知识点、解释难点，并结合多份资料提问 |

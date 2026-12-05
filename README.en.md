@@ -34,6 +34,8 @@ When a paper or slide is hard to follow, you often copy text or take a screensho
 
 ## Main features
 
+Open **Verre** from the Windows title bar to use a local agent such as Codex or Claude Code. Select a PDF passage, choose Verre, then insert it into a draft. A PDF source link in the response takes you back to the highlighted passage.
+
 | Use case | In prt |
 | --- | --- |
 | **Exam revision** | Import PDF handouts and PPT/PPTX slides, ask AI to organize concepts and explain difficult passages, and discuss several documents together |

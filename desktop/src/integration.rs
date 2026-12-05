@@ -207,6 +207,7 @@ pub fn worker_closed() {
     if let Some(hub) = HUB.get() { let _ = hub.worker.replace_lease(); }
 }
 pub fn shutdown() {
+    crate::verre_panel::shutdown();
     if let Some(hub) = HUB.get() { hub.runtime.close(); }
 }
 pub fn is_route(path: &str) -> bool { path.starts_with("/api/integration/") || path == "/api/codex/call" }
@@ -234,12 +235,20 @@ fn send_error(request: Request, failure: HubError) {
 }
 pub fn route(request: Request, path: &str, body: &[u8]) {
     let result = (|| {
-        let hub = hub()?;
         if request.method() != &Method::Post { return Err(error("METHOD_NOT_ALLOWED")); }
         if body.len() > body_limit(path) { return Err(error("PAYLOAD_TOO_LARGE")); }
         let len = body.len();
         let body: Value = serde_json::from_slice(body).map_err(|_| error("INVALID_ARGUMENT"))?;
         if !body.is_object() { return Err(error("INVALID_ARGUMENT")); }
+        // Opening Verre does not depend on the background library scan.
+        if path == "/api/integration/verre-panel" {
+            let port = request.headers().iter().find(|header| header.field.equiv("Host"))
+                .and_then(|header| header.value.as_str().rsplit_once(':'))
+                .and_then(|(_, port)| port.parse::<u16>().ok()).ok_or(error("INVALID_ARGUMENT"))?;
+            return Ok(json!({ "url": crate::verre_panel::start(port).map_err(error)? }));
+        }
+        if path == "/api/integration/verre-source" { return crate::verre_panel::source(&body).map_err(error); }
+        let hub = hub()?;
         match path {
             "/api/integration/call" => {
                 let (method, params) = command(&body)?;

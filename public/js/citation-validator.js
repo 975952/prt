@@ -78,7 +78,7 @@ export function normalizeMatchText(text) {
 }
 
 /** 渲染成 prompt 里的「可用页码」文本：p.1、p.3–p.5、p.12 */
-export function formatPageList(pages) {
+export function formatPageList(pages, { prefix = 'p.', separator = '、' } = {}) {
   const nums = [...new Set((Array.isArray(pages) ? pages : [...(pages || [])])
     .map((n) => Number(n)).filter((n) => Number.isInteger(n) && n >= 1))].sort((a, b) => a - b);
   if (!nums.length) return '';
@@ -88,10 +88,10 @@ export function formatPageList(pages) {
   for (let i = 1; i <= nums.length; i++) {
     const n = nums[i];
     if (n === prev + 1) { prev = n; continue; }
-    parts.push(start === prev ? `p.${start}` : `p.${start}–p.${prev}`);
+    parts.push(start === prev ? `${prefix}${start}` : `${prefix}${start}–${prefix}${prev}`);
     start = n; prev = n;
   }
-  return parts.join('、');
+  return parts.join(separator);
 }
 
 /** 从 `===== p.N =====` 之类分页文本里取页码集合 */

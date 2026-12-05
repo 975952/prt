@@ -1,0 +1,21 @@
+diff --git a/apps/web/src/components/chat/Composer.tsx b/apps/web/src/components/chat/Composer.tsx
+--- a/apps/web/src/components/chat/Composer.tsx
++++ b/apps/web/src/components/chat/Composer.tsx
+@@ -0,0 +1 @@
++import { attachPrtDraft } from "../../prt-embed";
+@@ -171,0 +173,9 @@ export function Composer(props: ComposerProps) {
++  useEffect(() => {
++    if (props.readOnly) return;
++    return attachPrtDraft((text) => {
++      actions.updateDraft(props.draftKey, (current) => ({
++        ...current, text: current.text ? `${current.text}\n\n${text}` : text,
++      }));
++      textareaRef.current?.focus();
++    });
++  }, [props.draftKey, props.readOnly]);
+diff --git a/apps/web/src/main.tsx b/apps/web/src/main.tsx
+index bc67cf3..758994e 100644
+--- a/apps/web/src/main.tsx
++++ b/apps/web/src/main.tsx
+@@ -6,0 +7 @@ import { App } from "./App";
++import "./prt-embed";

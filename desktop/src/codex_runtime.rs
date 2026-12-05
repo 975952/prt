@@ -363,10 +363,10 @@ fn desktop_executable() -> Option<PathBuf> {
 fn desktop_executable() -> Option<PathBuf> { None }
 
 #[cfg(windows)]
-struct Job(usize);
+pub(crate) struct Job(usize);
 #[cfg(windows)]
 impl Job {
-    fn assign(child: &Child) -> Result<Self> {
+    pub(crate) fn assign(child: &Child) -> Result<Self> {
         use std::os::windows::io::AsRawHandle;
         use windows_sys::Win32::{Foundation::CloseHandle, System::JobObjects::*};
         // A kill-on-close job also releases App Server's stdio MCP children on desktop exit.

@@ -16,7 +16,7 @@ jobs:
   build:
     name: Windows x64 installer and portable
     runs-on: windows-2022
-    timeout-minutes: 45
+    timeout-minutes: 90
     outputs:
       version: ${{ steps.version.outputs.version }}
     defaults:
@@ -29,6 +29,9 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
       - name: Select stable Rust
         run: |
           rustup update stable --no-self-update
@@ -58,7 +61,8 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           # rust-embed must see newly added frontend files on every release build.
           (Get-Item desktop/src/assets.rs).LastWriteTimeUtc = [DateTime]::UtcNow
-          cargo build --manifest-path desktop/Cargo.toml --release --locked
+          & ./tools/build-verre-panel.ps1
+          cargo build --manifest-path desktop/Cargo.toml --release --locked --features bundled-verre
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Install Inno Setup compiler
         run: |

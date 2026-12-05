@@ -1,6 +1,6 @@
 [package]
 name = "prt"
-version = "1.5.3"
+version = "1.6.0"
 edition = "2021"
 rust-version = "1.77"
 description = "prt —— 本地桌面壳（wry + tao + 内置 HTTP 服务，前端资源内嵌）"
@@ -9,6 +9,9 @@ publish = false
 [[bin]]
 name = "prt"
 path = "src/main.rs"
+
+[features]
+bundled-verre = []
 
 [dependencies]
 # 窗口 + WebView2

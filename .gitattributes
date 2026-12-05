@@ -10,4 +10,5 @@
 *.png binary
 *.svg text
 *.bcmap binary
+tools/verre-panel/*.patch text eol=lf
 *.wasm binary

@@ -2,14 +2,13 @@
  * 交付 exe 的验收 helper。
  *
  * 硬规矩：验收**绝不**启动或关闭用户正在用的那个 exe。
- *  - stageExe()：把仓库根的交付物复制到 test/artifacts 下的独立目录，之后只启动这个副本；
+ *  - stageExe()：把 desktop/target/release 中的交付物复制到 test/artifacts 下的独立目录；
  *  - spawnReader()：副本 + `--background`（不显示窗口、不抢焦点、不占任务栏）；
  *  - stopChild()：只结束自己启动的子进程（taskkill /PID /T /F）；
  *  - killSandboxInstances()：只清理 test/artifacts 里遗留的副本进程（用户的实例在 Desktop/papers
  *    目录之外，绝不会被它命中）。
  *
- * 用户正在用的应用（例如桌面上的 `prt.exe`）与测试互不影响：
- * 它继续占着自己的 8787 端口，测试副本会自动往后找空闲端口。
+ * 安装版继续使用原端口，测试副本在自己的数据目录和端口运行。
  */
 import { execFileSync, spawn } from 'node:child_process';
 import fs from 'node:fs';
@@ -21,7 +20,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 /** 交付物路径（可用 EXE=… 覆盖，方便测 target/release 里的构建产物） */
 export function deliverableExe() {
-  return process.env.EXE || path.join(ROOT, 'prt.exe');
+  return process.env.EXE || path.join(ROOT, 'desktop', 'target', 'release', 'prt.exe');
 }
 
 /**
