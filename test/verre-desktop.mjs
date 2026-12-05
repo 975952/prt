@@ -178,7 +178,7 @@ try {
   await until('Verre toolbar entry', () => page.$eval('#verreOpen', el => !el.hidden));
   await page.evaluate(() => window.__ctx.openDoc(window.__state.papers[0]));
   await page.waitForFunction(() => window.__viewer?.pdf && window.__state.doc?.documentRevision, { polling: 100 });
-  const expected = await until('captured two-page PDF selection', async () => {
+  const expected = await until('open Verre with the captured two-page selection', async () => {
     const result = await page.evaluate(async () => {
       const viewer = window.__viewer;
       await viewer.goToPage(1);
@@ -199,21 +199,18 @@ try {
       return { text: info.text, paperId: window.__state.doc.paperId };
     });
     if (!result) return false;
-    const captured = await page.waitForFunction(text => window.__state.selection?.text === text
-      && window.__state.selection?.pages?.join(',') === '1,2', { timeout: 1200, polling: 50 }, result.text).catch(() => null);
-    if (captured) { await captured.dispose(); return result; }
-    return false;
+    const captured = await page.waitForFunction((text, menu) => window.__state.selection?.text === text
+      && window.__state.selection?.pages?.join(',') === '1,2'
+      && (!menu || document.querySelector('#bubble [data-act="verre"]').getBoundingClientRect().width > 0),
+      { timeout: 1200, polling: 50 }, result.text, useEdge).catch(() => null);
+    if (!captured) return false;
+    await captured.dispose();
+    // Scrolling can dismiss the menu and recycle a text layer. Re-select the intended
+    // passage on retry, just as a reader would after the menu disappears.
+    if (useEdge) await page.click('#bubble [data-act="verre"]');
+    else await page.$eval('#verreOpen', button => button.click());
+    return await page.$eval('#verrePanel', panel => !panel.hidden) ? result : false;
   });
-  // The headless browser covers the selection menu. The native window covers the toolbar entry.
-  if (useEdge) {
-    await until('open Verre from the visible PDF selection menu', async () => {
-      if (await page.$eval('#verrePanel', panel => !panel.hidden)) return true;
-      const visible = await page.$eval('#bubble [data-act="verre"]', el => !!el.getBoundingClientRect().width);
-      if (visible) await page.click('#bubble [data-act="verre"]');
-      else await page.$eval('#viewer', el => el.dispatchEvent(new MouseEvent('mouseup', { bubbles: true })));
-      return false;
-    });
-  } else await page.$eval('#verreOpen', button => button.click());
   let child = await frame(); await composer(child);
   assert.equal(await page.$eval('#bubble', el => el.getBoundingClientRect().width), 0, 'reader selection menu stays inside the reader');
   if (live) await useAgent(child, live);
@@ -222,10 +219,10 @@ try {
   await page.click('#verreInsertSelection');
   await child.waitForFunction(() => document.querySelector('textarea[data-composer]')?.value.includes('#prt-source-'), { polling: 100 });
   const draft = await child.$eval('textarea[data-composer]', e => e.value);
-  assert(draft.includes(expected.text.trim()) || draft.includes(expected.text.trim().split(/\s/)[0]));
   const id = draft.match(/#prt-source-([\da-f-]{36})/)[1];
   const { source } = await request('verre-source', { action: 'read', id });
   assert.equal(source.paperId, expected.paperId);
+  assert.equal(source.text.replace(/\s+/g, ' ').trim(), expected.text.replace(/\s+/g, ' ').trim());
   assert.deepEqual(Object.keys(source.rects), ['1', '2']);
   assert(draft.includes(source.text));
   if (process.argv.includes('--screenshots')) await page.screenshot({ path: path.join(staged.dir, 'verre-draft.png') });
