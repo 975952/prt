@@ -186,6 +186,7 @@ export const es: Record<MessageKey, string> = {
   "composer.slashCommand": "Comando barra",
   "composer.attachFailed": "No se pudo leer esa imagen.",
   "composer.noImages": "{agent} no admite imágenes",
+  "reader.pageTimeout": "Se agotó el tiempo de espera al preparar la página del PDF. Vuelve a enviar el mensaje.",
   "composer.filesNeedDesktop": "Añade otros archivos desde la app de escritorio en esta máquina. Verre los pasa al agente como menciones @ruta.",
   "composer.files": "Archivos",
   "composer.commands": "Comandos",

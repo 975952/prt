@@ -181,7 +181,7 @@ export function Composer(props: ComposerProps) {
       if (input.send && !current.readOnly && !current.sendBlocked) {
         const content: ContentBlock[] = [{ type: "text", text: input.text }];
         if (image) content.push({ type: "image", data: image.data, mimeType: image.mimeType, uri: null });
-        await current.onSubmit(appendContext(content, input.context, current.imageInput));
+        await current.onSubmit(appendContext(content, input.context, current.imageInput, current.agentName));
         return false;
       }
       actions.updateDraft(current.draftKey, draft => ({
@@ -449,7 +449,7 @@ export function Composer(props: ComposerProps) {
     for (const path of mentioned) if (text.includes(`@${path}`)) content.push({ type: "file", path, name: basename(path) });
     setSending(true);
     try {
-      await props.onSubmit(await withReaderContext(content, props.imageInput));
+      await props.onSubmit(await withReaderContext(content, props.imageInput, props.agentName));
       actions.updateDraft(props.draftKey, (current) => {
         const keptAttachments = current.attachments.filter((attachment) => !attachments.includes(attachment));
         if (current.text === text) {

@@ -113,13 +113,15 @@ function DetachConfirm() {
 }
 
 function Toasts() {
+  const t = useT();
   const toasts = useToasts((s) => s.toasts);
   return (
-    <div className="pointer-events-none fixed inset-x-0 bottom-[calc(env(safe-area-inset-bottom)+1rem)] z-[150] flex flex-col items-center gap-2 px-4 sm:right-4 sm:left-auto sm:items-end">
+    <div className={cn("pointer-events-none fixed inset-x-0 z-[150] flex flex-col items-center gap-2 px-4 sm:right-4 sm:left-auto sm:items-end",
+      readerOrigin ? "top-[calc(env(safe-area-inset-top)+1rem)]" : "bottom-[calc(env(safe-area-inset-bottom)+1rem)]")}>
       {toasts.map((toast) => {
         const Icon = toast.kind === "error" ? CircleAlertIcon : toast.kind === "success" ? CircleCheckIcon : InfoIcon;
         return (
-          <div key={toast.id} className="dropdown-glass pointer-events-auto flex max-w-sm items-center gap-2 rounded-xl px-3 py-2.5 text-sm shadow-lg">
+          <div key={toast.id} role={toast.kind === "error" ? "alert" : "status"} className="dropdown-glass pointer-events-auto flex max-w-sm items-center gap-2 rounded-xl px-3 py-2.5 text-sm shadow-lg">
             <Icon className={cn("size-4 shrink-0", toast.kind === "error" ? "text-error" : toast.kind === "success" ? "text-success" : "text-info")} />
             <span className="min-w-0 flex-1">{toast.text}</span>
             {toast.action ? (
@@ -134,7 +136,7 @@ function Toasts() {
                 {toast.action.label}
               </button>
             ) : null}
-            <button type="button" onClick={() => dismiss(toast.id)} className="shrink-0 text-muted-foreground hover:text-foreground">
+            <button type="button" aria-label={t("common.close")} onClick={() => dismiss(toast.id)} className="shrink-0 text-muted-foreground hover:text-foreground">
               <XIcon className="size-3.5" />
             </button>
           </div>

@@ -186,6 +186,7 @@ export const ja: Record<MessageKey, string> = {
   "composer.slashCommand": "スラッシュコマンド",
   "composer.attachFailed": "画像を読み込めませんでした。",
   "composer.noImages": "{agent} は画像に対応していません",
+  "reader.pageTimeout": "PDF ページの準備がタイムアウトしました。もう一度送信してください。",
   "composer.filesNeedDesktop": "その他のファイルはこのマシンのデスクトップアプリから追加してください。Verre は @パス としてエージェントに渡します。",
   "composer.files": "ファイル",
   "composer.commands": "コマンド",

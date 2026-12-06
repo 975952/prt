@@ -122,6 +122,7 @@ export function createVerrePanel({ doc = document, host = window, request = inte
         item.anchor = id;
       }
       const context = await item.context;
+      if (context?.error) { notice(context.error); queue.shift(); activeItem = null; void pump(); return; }
       if (!ready) { activeItem = null; void pump(); return; }
       post({ type: 'prt/input', id: item.id, text: item.text, image: item.image,
         passage: item.source && { text: item.source.text, label: item.source.label, id: item.anchor },
@@ -143,7 +144,8 @@ export function createVerrePanel({ doc = document, host = window, request = inte
     if (source?.tooLong) { notice(tr('选区过长，请选择不超过 24000 个字符的原文。')); return; }
     if (!source && !image && !text.trim()) return;
     queue.push({ id: crypto.randomUUID(), text, source, image, send,
-      context: send ? Promise.resolve(getContext(text)).catch(() => '') : '' });
+      context: send ? Promise.resolve(getContext(text, { source, hasUserImage: !!image }))
+        .catch(error => ({ error: error.message || tr('无法读取 PDF 页面，请重试。') })) : '' });
     sync();
     void pump();
   }
@@ -182,7 +184,14 @@ export function createVerrePanel({ doc = document, host = window, request = inte
       void pump();
     } else if (msg?.type === 'verre/prt-context' && sourceId.test(msg.id)) {
       const target = frame, destination = origin;
-      const context = !panel.hidden ? await getContext(String(msg.question || '').slice(0, 8000)).catch(() => '') : '';
+      let context;
+      try {
+        if (panel.hidden) throw new Error(tr('无法读取 PDF 页面，请重试。'));
+        const source = sourceId.test(msg.sourceId) ? (await request('verre-source', { action: 'read', id: msg.sourceId })).source : null;
+        if (msg.sourceId && !source) throw new Error(tr('无法定位这条引用，论文可能已被替换或移除。'));
+        const question = String(msg.question || '');
+        context = await getContext(question.slice(0, 12000), { source, hasUserImage: msg.hasUserImage === true });
+      } catch (error) { context = { error: error.message || tr('无法读取 PDF 页面，请重试。') }; }
       if (target === frame) target.contentWindow.postMessage({ type: 'prt/context', id: msg.id, context }, destination);
     } else if (msg?.type === 'verre/prt-result' && jobs.has(msg.id)) {
       jobs.get(msg.id).finish(msg.text, msg.error ? new Error(msg.error) : null);

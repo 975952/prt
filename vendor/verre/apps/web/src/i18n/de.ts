@@ -186,6 +186,7 @@ export const de: Record<MessageKey, string> = {
   "composer.slashCommand": "Slash-Befehl",
   "composer.attachFailed": "Dieses Bild konnte nicht gelesen werden.",
   "composer.noImages": "{agent} unterstützt keine Bilder",
+  "reader.pageTimeout": "Die PDF-Seite konnte nicht rechtzeitig geladen werden. Bitte erneut senden.",
   "composer.filesNeedDesktop": "Andere Dateien über die Desktop-App auf diesem Rechner hinzufügen. Verre übergibt sie als @Pfad.",
   "composer.files": "Dateien",
   "composer.commands": "Befehle",

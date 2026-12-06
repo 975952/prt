@@ -9,7 +9,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 
-export function writeLinkFixture(destination) {
+export function writeLinkFixture(destination, figureLabel = '1') {
   const W = 120;
   const H = 80;
   const pixels = Buffer.alloc(W * H * 3);
@@ -42,9 +42,9 @@ stream(5, '', [
   'BT /F1 11 Tf 40 560 Td (Plain body text that can still be selected by dragging.) Tj ET',
 ].join('\n'));
 stream(6, '', [
-  'BT /F1 14 Tf 40 420 Td (Figure 1 target heading) Tj ET',
+  `BT /F1 14 Tf 40 420 Td (Figure ${figureLabel} target heading) Tj ET`,
   'q 240 0 0 160 180 200 cm /Im0 Do Q',
-  'BT /F1 11 Tf 40 170 Td (Figure 1: a striped bitmap.) Tj ET',
+  `BT /F1 11 Tf 40 170 Td (Figure ${figureLabel}: a striped bitmap.) Tj ET`,
 ].join('\n'));
 obj(7, '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>');
 obj(8, '<< /Type /Annot /Subtype /Link /Rect [38 698 260 720] /Border [0 0 0] /Dest [4 0 R /XYZ 0 440 null] >>');

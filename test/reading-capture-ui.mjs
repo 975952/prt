@@ -77,6 +77,24 @@ try {
   await frame.waitForFunction(() => [...document.querySelectorAll('button')].some(b => b.textContent.includes('Reader fixture')));
   await frame.type(chatInput, 'KEEP_QA_DRAFT');
   let expectedChatDraft = 'KEEP_QA_DRAFT';
+  const cardBounds = () => page.$eval('#rightSide', el => {
+    const r = el.getBoundingClientRect(); return { x: r.x, y: r.y, w: r.width, h: r.height };
+  });
+  const beforeDrag = await cardBounds();
+  const grip = await page.$eval('#immersiveChatHead .reading-qa-card-title', el => {
+    const r = el.getBoundingClientRect(); return { x: r.x + 12, y: r.y + r.height / 2 };
+  });
+  await page.mouse.move(grip.x, grip.y); await page.mouse.down();
+  await page.mouse.move(grip.x - 100, grip.y + 24, { steps: 4 }); await page.mouse.up();
+  const moved = await cardBounds();
+  assert.ok(Math.abs(moved.x - beforeDrag.x + 100) < 3 && Math.abs(moved.y - beforeDrag.y - 24) < 3, 'drag the Verre card by its title');
+  await page.click('#verreExpand');
+  await page.waitForFunction(() => document.querySelector('#rightSide').getBoundingClientRect().width >= innerWidth - 2, { timeout: 2400 });
+  await page.click('#verreBack');
+  const restoredCard = await cardBounds();
+  for (const k of Object.keys(moved)) assert.ok(Math.abs(restoredCard[k] - moved[k]) < 2, 'restored card ' + k);
+  assert.equal(await frame.$eval(chatInput, input => input.value), expectedChatDraft);
+  console.log('PASS book-view Verre drag, expand and return restore geometry and draft');
   await page.evaluate(() => {
     const entry = __ctx.addEntry({ block: 'translate', tag: 'translation', quote: 'SAVED_SOURCE', page: 1, reveal: false });
     __ctx.finishEntry(entry, '已保存的译文', { status: 'complete', page: 1 });

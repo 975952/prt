@@ -118,7 +118,7 @@ export function createImmersiveReading({ getViewer, enterFullscreen, leaveFullsc
     return true;
   }
   function fitChatCard() {
-    if (!active || !body.classList.contains('immersive-chat-open')) return;
+    if (!active || !body.classList.contains('immersive-chat-open') || body.classList.contains('verre-full')) return;
     const box = side.getBoundingClientRect();
     const left = Math.max(8, Math.min(innerWidth - box.width - 8, box.left));
     const top = Math.max(8, Math.min(innerHeight - box.height - 8, box.top));
@@ -283,16 +283,27 @@ export function createImmersiveReading({ getViewer, enterFullscreen, leaveFullsc
   }, true);
   // Move the QA card by its own header without moving/resizing the reading spread.
   cardHead.addEventListener('pointerdown', event => {
-    if (event.button !== 0 || event.target.closest('button')) return;
+    if (!event.isPrimary || event.button !== 0 || event.target.closest('button')) return;
+    event.preventDefault();
     const box = side.getBoundingClientRect(), x = event.clientX, y = event.clientY;
     cardHead.setPointerCapture(event.pointerId);
     const move = e => {
+      if (e.pointerId !== event.pointerId) return;
       side.style.right = 'auto';
       side.style.left = `${Math.max(8, Math.min(innerWidth - box.width - 8, box.left + e.clientX - x))}px`;
       side.style.top = `${Math.max(8, Math.min(innerHeight - box.height - 8, box.top + e.clientY - y))}px`;
     };
-    const up = () => { cardHead.removeEventListener('pointermove', move); cardHead.removeEventListener('pointerup', up); cardHead.removeEventListener('pointercancel', up); };
+    const up = e => {
+      if (e.pointerId !== event.pointerId) return;
+      if (e.type === 'pointerup') move(e);
+      cardHead.removeEventListener('pointermove', move);
+      cardHead.removeEventListener('pointerup', up);
+      cardHead.removeEventListener('pointercancel', up);
+      cardHead.removeEventListener('lostpointercapture', up);
+      if (cardHead.hasPointerCapture(e.pointerId)) cardHead.releasePointerCapture(e.pointerId);
+    };
     cardHead.addEventListener('pointermove', move); cardHead.addEventListener('pointerup', up); cardHead.addEventListener('pointercancel', up);
+    cardHead.addEventListener('lostpointercapture', up);
   });
   return { setActive, showChat, sync, reveal, get active() { return active; } };
 }

@@ -1,5 +1,20 @@
 import assert from 'node:assert/strict';
 import { captureVerreSource, createVerrePanel, validateVerrePanelUrl } from '../public/js/verre-panel.js';
+import { refersToPdfFigure, verrePageEvidence } from '../public/js/verre-reading.js';
+
+const pageImage = 'data:image/png;base64,test';
+const evidence = { page: 1, visibleDocument: true, reader: { getPageText: async () => 'Find the current.',
+  capturePageImage: async () => ({ dataUrl: pageImage }) }, search: () => assert.fail('Unexpected full-document lookup') };
+assert.equal((await verrePageEvidence({ ...evidence, question: '这道题怎么做？' })).image, pageImage, 'exercise with an uncaptioned vector drawing');
+assert.equal((await verrePageEvidence({ ...evidence, hasUserImage: true, question: '这道题怎么做？' })).image, '', 'the attached crop supplies the figure');
+assert.equal((await verrePageEvidence({ ...evidence, hasUserImage: true, namedDocument: true, question: '对照电路图' })).image, pageImage);
+assert.equal((await verrePageEvidence({ ...evidence, question: '介绍 Python 3.11.5' })).image, '');
+assert.equal(refersToPdfFigure('介绍 Python 3.11.5'), false);
+assert.equal(refersToPdfFigure('3.4.14 怎么做'), true);
+assert.equal(refersToPdfFigure('电路如图，求电流'), true);
+assert.equal(refersToPdfFigure('什么是串联电路？'), false);
+await assert.rejects(() => verrePageEvidence({ ...evidence, visibleDocument: false, namedDocument: true, question: '请讲图题 7.8.9',
+  search: async () => ({ hits: [], complete: true }) }), /7\.8\.9/, 'a missing figure in another document cannot fall back to its first page');
 
 const origin = 'http://127.0.0.1:3000';
 const childOrigin = 'http://127.0.0.1:3001';

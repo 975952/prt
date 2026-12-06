@@ -13,6 +13,7 @@ import { integrationCall, integrationRequest, codexCall, createEntityNotes } fro
 import { createIntegrationWindow } from './integration-window.js';
 import { createCodexSettings } from './codex-settings.js';
 import { captureVerreSource, createVerrePanel } from './verre-panel.js';
+import { refersToPdfFigure, verrePageEvidence } from './verre-reading.js';
 import { getCodexConversation, codexConversationId, codexTurnText, runCodexTurn, codexFastMode, CODEX_TIMELINE_TYPES, codexRunError } from './codex-session.js';
 import { renderCodexTimeline } from './codex-timeline.js';
 import { createAppToolExecutor } from './app-tools.js';
@@ -2476,6 +2477,7 @@ function bindSplitter(node, cssVar, min, max, collapseBelow) {
   let dragFrame = 0;
   let pendingW = null;
   let endEffects = null;
+  let dragPointer = null;
   let lastDownAt = 0;      // 双击判定：两次 pointerdown 挨得很近、且位置几乎没动
   let lastDownX = 0;
   let lastToggleAt = 0;    // pointerdown 自检和原生 dblclick 只能有一个生效，别翻两次
@@ -2489,6 +2491,7 @@ function bindSplitter(node, cssVar, min, max, collapseBelow) {
   };
 
   const move = (e) => {
+    if (e.pointerId !== dragPointer) return;
     const dx = e.clientX - startX;
     if (Math.abs(dx) > 4) lastDownAt = 0;   // 这是一次真拖动，别让下一次 pointerdown 被当成双击
     // 左栏往右拖变宽；右栏往左拖才是变宽
@@ -2501,7 +2504,13 @@ function bindSplitter(node, cssVar, min, max, collapseBelow) {
     });
     node.classList.toggle('will-collapse', w < collapseBelow);
   };
-  const up = () => {
+  const up = (e) => {
+    if (dragPointer === null || (e.pointerId != null && e.pointerId !== dragPointer)) return;
+    if (e.type === 'pointerup') move(e);
+    const pointer = dragPointer;
+    dragPointer = null;
+    node.removeEventListener('lostpointercapture', up);
+    if (node.hasPointerCapture(pointer)) node.releasePointerCapture(pointer);
     if (dragFrame) cancelAnimationFrame(dragFrame);
     dragFrame = 0;
     if (pendingW !== null) { setW(pendingW); pendingW = null; }
@@ -2530,6 +2539,7 @@ function bindSplitter(node, cssVar, min, max, collapseBelow) {
     viewer?.setViewportResizing(false);
   };
   node.addEventListener('pointerdown', (e) => {
+    if (dragPointer !== null || !e.isPrimary || e.button !== 0) return;
     e.preventDefault();
     // 双击：不要产生一次 0px 的拖动（虽然 0px 拖动本身不会误判成收起，但会白存一次 reader.ui）
     const now = Date.now();
@@ -2540,6 +2550,9 @@ function bindSplitter(node, cssVar, min, max, collapseBelow) {
     }
     lastDownAt = now;
     lastDownX = e.clientX;
+    dragPointer = e.pointerId;
+    node.setPointerCapture(dragPointer);
+    node.addEventListener('lostpointercapture', up);
     startX = e.clientX;
     startW = parseInt(getComputedStyle(document.documentElement).getPropertyValue(cssVar), 10) || 240;
     node.classList.add('dragging');
@@ -3230,26 +3243,49 @@ function deliverVerrePassage(sel, prompt = '') {
   return verrePanel.deliver({ text: source ? prompt : [prompt, text].filter(Boolean).join('\n\n'), source, send: !!prompt });
 }
 
-async function verreReaderContext(question) {
-  const paper = state.doc;
-  if (!document.body.classList.contains('reading') || !paper || state.viewerDocId !== paper.docId || !viewer?.pdf) return '';
-  const page = viewer.currentVisiblePage?.() || viewer.current || 1;
-  const reader = snapshotChatReader();
-  const [excerpt, location] = await Promise.all([
-    reader.getPageText(page).catch(() => ''),
-    integrationRequest('verre-document', { paperId: paper.paperId, documentRevision: paper.documentRevision }).catch(() => null),
-  ]);
-  const parts = [`PDF: ${paper.name} · p. ${page}/${reader.numPages}`, location?.path,
-    `Answer language: ${responseLanguage()}`, excerpt?.slice(0, 5500)];
-  if (/全文|这篇论文|整篇|总结|原文|whole|summari[sz]e|entire|full text/i.test(question)) {
-    // Avoid waiting on a large textbook for a normal sidebar question. Its verified file is available to the agent.
-    if (reader.numPages <= 120) {
+async function verreReaderContext(question, { source, hasUserImage = false } = {}) {
+  const current = document.body.classList.contains('reading') && state.doc && state.viewerDocId === state.doc.docId && viewer?.pdf
+    ? state.doc : null;
+  const screenPage = current ? viewer.currentVisiblePage?.() || viewer.current || 1 : null;
+  const snapshot = current && snapshotChatReader();
+  const target = source ? {} : resolvePaperTarget({ question, papers: state.papers, currentDocId: current?.docId,
+    currentPath: current?.path, currentPage: screenPage });
+  if (target.status === 'ambiguous') throw new Error(tr("找到多份匹配文件，请使用完整文件名或路径：{0}", target.candidates.map(p => p.path).join('；')));
+  if (target.status === 'missing') throw new Error(tr("书架中未找到「{0}」，请确认文件名或导入该文件。", target.query));
+  if (target.invalidPage) throw new Error(tr("页码必须是大于 0 的整数。"));
+  const selected = source && state.papers.find(p => p.paperId === source.paperId && p.documentRevision === source.revision);
+  if (source && !selected) throw new Error(tr('无法定位这条引用，论文可能已被替换或移除。'));
+  const paper = selected || target.paper || current;
+  if (!paper && !target.targets?.length) {
+    if (!hasUserImage && (target.page || refersToPdfFigure(question))) throw new Error(tr('请先打开题目所在的 PDF，或在 Verre 中附上题图。'));
+    return '';
+  }
+  const targets = target.targets || [{ paper, page: source?.page || target.page }];
+  const parts = [`Answer language: ${responseLanguage()}`], images = [];
+  for (const item of targets) {
+    const doc = item.paper, same = current?.paperId === doc.paperId && current?.documentRevision === doc.documentRevision;
+    const page = item.page || (same ? screenPage : 1);
+    const reader = same ? snapshot : await createLibraryReader(doc, { page });
+    if (page > reader.numPages) throw new RangeError(tr("《{0}》只有 {1} 个 PDF 页面，请核对指定页码 {2}。", doc.name, reader.numPages, page));
+    const [evidence, location] = await Promise.all([
+      verrePageEvidence({ question, page, explicitPage: !!item.page, visibleDocument: same, namedDocument: target.explicit, hasUserImage,
+        reader: { getPageText: n => reader.getPageText(n), capturePageImage: (n, opts) => paperAccess.renderPageImage(doc.url, n, opts) },
+        search: (number, matchPage) => paperAccess.search(doc.url, number, { matchPage, maxHits: 2, timeBudgetMs: 4000 }) }),
+      integrationRequest('verre-document', { paperId: doc.paperId, documentRevision: doc.documentRevision }).catch(() => null),
+    ]);
+    const heading = `PDF: ${doc.name} · p. ${evidence.page}/${reader.numPages}`;
+    parts.push(heading, location?.path, evidence.text.slice(0, 5500));
+    if (evidence.image) {
+      images.push(evidence.image);
+      parts.push(`Attached PDF page image ${images.length}: ${heading}. Inspect the drawing, labels and connections before answering. If a detail is unreadable, say which detail is missing.`);
+    }
+    if (evidence.image && !evidence.located) parts.push(`The text layer does not establish a unique page for ${evidence.number}. Verify the number in the supplied image or original PDF. If you cannot identify it, ask for the page or a crop before solving.`);
+    if (reader.numPages <= 120 && /全文|这篇论文|整篇|总结|whole|summari[sz]e|entire|full text/i.test(question)) {
       const all = await reader.getAllText().catch(() => '');
       if (all) parts.push(all.length <= 28000 ? all : pickRelevantPages(all, question, 8, 2000));
     }
   }
-  const image = !excerpt?.trim() ? (await reader.capturePageImage(page, { maxDim: 1200 }).catch(() => null))?.dataUrl : '';
-  return { text: parts.filter(Boolean).join('\n\n'), image };
+  return { text: parts.filter(Boolean).join('\n\n'), images };
 }
 
 async function followVerreSource(id, current) {

@@ -1,5 +1,8 @@
 // Filipino interface catalog. Chinese source strings are stable keys.
 export const fil = {
+  "请先打开题目所在的 PDF，或在 Verre 中附上题图。": "Buksan ang PDF ng pagsasanay o ilakip ang diagram nito sa Verre.",
+  "无法读取 PDF 页面，请重试。": "Hindi mabasa ang pahina ng PDF. Subukan muli.",
+  "无法定位题图 {0}，请指定 PDF 页码或附上题图。": "Hindi matukoy ang pahina ng diagram {0}. Tukuyin ang pahina ng PDF o ilakip ang diagram.",
   "翻译 API": "API ng pagsasalin",
   "配置 Verre 智能体": "I-configure ang mga agent ng Verre",
   "用于划词、粘贴文本和截图翻译。": "Para sa pagsasalin ng pinili o idinikit na teksto at mga screenshot.",

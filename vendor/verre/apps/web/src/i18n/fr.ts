@@ -186,6 +186,7 @@ export const fr: Record<MessageKey, string> = {
   "composer.slashCommand": "Commande slash",
   "composer.attachFailed": "Impossible de lire cette image.",
   "composer.noImages": "{agent} n’accepte pas les images",
+  "reader.pageTimeout": "Le chargement de la page PDF a expiré. Renvoyez le message.",
   "composer.filesNeedDesktop": "Ajoutez les autres fichiers depuis l’app bureau sur cette machine. Verre les transmet comme mentions @chemin.",
   "composer.files": "Fichiers",
   "composer.commands": "Commandes",

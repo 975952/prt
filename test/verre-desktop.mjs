@@ -13,6 +13,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import puppeteer from 'puppeteer-core';
 import { stageExe, spawnReader, stopChild } from './_exe.mjs';
 import { installFixtureAgent } from './_verre.mjs';
+import { writeLinkFixture } from './fixtures/make-link-pdf.mjs';
 
 const staged = stageExe('verre');
 // Match an installed app even when the checkout inherits a Low integrity label.
@@ -27,7 +28,10 @@ const live = process.argv.includes('--live-codex') ? 'Codex' : process.argv.incl
 // Low-labelled worktree the extracted EXE cannot start agents using a normal user profile.
 for (const dir of [data, profile]) execFileSync('icacls.exe', [dir, '/setintegritylevel', '(OI)(CI)M'], { stdio: 'ignore', windowsHide: true });
 const fixtureLog = path.join(staged.dir, 'fixture-turns.jsonl');
-if (!live) installFixtureAgent(data, fixtureLog);
+if (!live) {
+  installFixtureAgent(data, fixtureLog, { includeTextOnly: true });
+  writeLinkFixture(path.join(papers, 'Visual.pdf'), '3.4.14');
+}
 const token = randomBytes(32).toString('hex');
 let app, browser, page, base;
 const errors = [];
@@ -152,7 +156,7 @@ async function liveCitation(child, id) {
 try {
   await start();
   await until('Verre toolbar entry', () => page.$eval('#verreOpen', el => !el.hidden));
-  await page.evaluate(() => window.__ctx.openDoc(window.__state.papers[0]));
+  await page.evaluate(() => window.__ctx.openDoc(window.__state.papers.find(p => p.name === 'Fixture.pdf')));
   await page.waitForFunction(() => window.__viewer?.pdf && window.__state.doc?.documentRevision, { polling: 100 });
   const expected = await until('open Verre with the captured two-page selection', async () => {
     const result = await page.evaluate(async () => {
@@ -203,6 +207,14 @@ try {
   if (process.argv.includes('--screenshots')) await page.screenshot({ path: path.join(staged.dir, 'verre-draft.png') });
   const address = (await request('verre-panel', {})).url;
   const width = await page.$eval('#verreFrameHost', el => el.clientWidth);
+  const splitter = await page.$eval('#splitRight', el => {
+    const r = el.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+  });
+  await page.mouse.move(splitter.x, splitter.y); await page.mouse.down();
+  await page.mouse.move(splitter.x + 82, splitter.y); await page.mouse.up();
+  await until('sidebar release over the Verre frame', () => page.evaluate(before =>
+    !document.body.classList.contains('dragging') && document.querySelector('#verreFrameHost').clientWidth < before - 40, width), 2200);
+  assert.equal(await child.$eval('textarea[data-composer]', e => e.value), draft);
   await page.click('#verreExpand');
   await until('full width', () => page.$eval('#verreFrameHost', (el, min) => el.clientWidth > min, width));
   assert.equal(await child.$eval('textarea[data-composer]', e => e.value), draft);
@@ -219,7 +231,22 @@ try {
   console.log('PASS source-linked in-process Verre, dock/full/dock retain the live composer and draft');
   if (live) await liveCitation(child, id);
   else {
+    await useAgent(child, 'Text fixture');
+    const visualQuestion = '请看 Visual.pdf 的图题 3.4.14。';
+    await child.locator('textarea[data-composer]').fill(visualQuestion);
+    await child.locator('button[aria-label="Send"],button[aria-label="发送"]').click();
+    await until('text-only agent reports it cannot accept the PDF image', () => child.evaluate(() =>
+      [...document.querySelectorAll('[role="alert"]')].some(el => /Text fixture.*(?:images|图片)/i.test(el.textContent))));
+    assert.equal(await child.$eval('textarea[data-composer]', e => e.value), visualQuestion);
+    assert(!fs.existsSync(fixtureLog), 'the figure question is never submitted without its required image');
+    console.log('PASS text-only agent reports unsupported page image and retains the unsent draft');
     await useAgent(child, 'Reader fixture');
+    // Paste the saved multiline selection as one input. Simulated Enter keys
+    // would submit individual lines under Verre's default send shortcut.
+    await child.locator('textarea[data-composer]').fill('');
+    await child.focus('textarea[data-composer]');
+    await page.keyboard.sendCharacter(draft);
+    assert.equal(await child.$eval('textarea[data-composer]', e => e.value), draft);
     await child.click('button[aria-label="Send"],button[aria-label="发送"]');
     await until('fixture answer', () => child.evaluate(() => document.body.innerText.includes('Fixture answer.')));
     const records = fs.readFileSync(fixtureLog, 'utf8').trim().split(/\r?\n/).map(JSON.parse);
@@ -260,9 +287,47 @@ try {
     const rect = await page.$eval('#viewer', v => { const r = v.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + 55 }; });
     await page.mouse.move(rect.x, rect.y); await page.mouse.down();
     await page.mouse.move(rect.x + 95, rect.y + 55, { steps: 6 }); await page.mouse.up();
-    await child.waitForSelector('img[src^="data:image"]');
-    await child.click('button[aria-label="Send"],button[aria-label="发送"]');
+    await child.waitForFunction(() => {
+      const input = document.querySelector('textarea[data-composer]');
+      return /Screenshot|截图/i.test(input?.value) && input.parentElement.querySelector('img[src^="data:image"]');
+    });
+    await child.locator('button[aria-label="Send"],button[aria-label="发送"]').click();
     await until('screenshot received by agent', () => turns().some(turn => turn.image));
+    const expectedImage = await page.evaluate(async () => {
+      const { paperAccess } = await import('/js/pdfview.js');
+      const paper = __state.papers.find(p => p.name === 'Visual.pdf');
+      const { dataUrl } = await paperAccess.renderPageImage(paper.url, 2, { maxDim: 1800, quality: .9 });
+      const bytes = Uint8Array.from(atob(dataUrl.split(',')[1]), c => c.charCodeAt(0));
+      return [...new Uint8Array(await crypto.subtle.digest('SHA-256', bytes))].map(b => b.toString(16).padStart(2, '0')).join('');
+    });
+    const ask = async text => {
+      await child.locator('textarea[data-composer]').fill(text);
+      await child.locator('button[aria-label="Send"],button[aria-label="发送"]').click();
+      return until('agent receives ' + text, () => turns().find(row => row.text.startsWith(text)));
+    };
+    const named = await ask('请看 Visual.pdf 的图题 3.4.14。');
+    assert.match(named.text, /Visual\.pdf · p\. 2\/2/);
+    assert.deepEqual(named.images, [expectedImage], 'numbered figure in another PDF reaches the agent as the correct rendered page');
+    await page.evaluate(async () => {
+      await __ctx.openDoc(__state.papers.find(p => p.name === 'Visual.pdf'));
+      await __viewer.goToPage(2); await __viewer.refreshPage(2);
+    });
+    await page.waitForFunction(() => __viewer.currentVisiblePage() === 2);
+    const current = await ask('这道题怎么做？');
+    assert.deepEqual(current.images, [expectedImage], 'question with text and a drawing sends the drawing without requiring the word figure');
+    const plain = await ask('What does the word striped mean?');
+    assert.deepEqual(plain.images, [], 'an ordinary vocabulary question on the same illustrated page stays text-only');
+    await child.locator('textarea[data-composer]').fill('请讲 Visual.pdf 第999页的图');
+    await child.locator('button[aria-label="Send"],button[aria-label="发送"]').click();
+    await until('invalid page reported in Verre', () => child.evaluate(() => [...document.querySelectorAll('[role="alert"]')]
+      .some(el => el.textContent.includes('999'))));
+    assert.equal(await child.$eval('textarea[data-composer]', e => e.value), '请讲 Visual.pdf 第999页的图');
+    assert(!turns().some(row => row.text.includes('999页')));
+    assert(await child.$eval('button[aria-label="Send"],button[aria-label="发送"]', b => {
+      const rect = b.getBoundingClientRect();
+      return b.contains(document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2));
+    }), 'the visible error leaves the sidebar Send button clickable');
+    console.log('PASS correct PDF image bytes, cross-file figure lookup, mixed text/figure page, and retained draft on missing evidence');
     await page.click('#homeBtn');
     await page.click('#homeOrganize');
     await page.locator('#paperOrganizer .po-options summary').click();

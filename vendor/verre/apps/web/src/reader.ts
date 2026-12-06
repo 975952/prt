@@ -1,6 +1,7 @@
 import { client } from "./api/client";
 import type { ContentBlock } from "./api/types";
-import { getPrefs, resolveSavedAgentOptions } from "./state/prefs";
+import { getPrefs, resolvedLanguage, resolveSavedAgentOptions } from "./state/prefs";
+import { translate } from "./i18n";
 import { actions, useStore } from "./state/store";
 
 const parentOrigin = new URLSearchParams(location.hash.slice(1)).get("prtOrigin");
@@ -8,7 +9,7 @@ export const readerOrigin = parent !== window && parentOrigin !== location.origi
   && /^http:\/\/(?:127\.0\.0\.1|localhost|\[::1\]):[1-9]\d*$/.test(parentOrigin ?? "") ? parentOrigin : null;
 const uuid = /^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/i;
 const post = (message: object) => { if (readerOrigin) parent.postMessage(message, readerOrigin); };
-type Context = { text: string; image?: string };
+type Context = { text?: string; images?: string[]; error?: string };
 const requests = new Map<string, (context?: Context) => void>();
 const receipts = new Map<string, object>();
 const tasks = new Map<string, AbortController>();
@@ -28,25 +29,33 @@ export function attachReaderComposer(callback: NonNullable<typeof composer>) {
   };
 }
 
-export function appendContext(content: ContentBlock[], context: Context | undefined, imageInput: boolean) {
+export function appendContext(content: ContentBlock[], context: Context | undefined, imageInput: boolean, agentName: string) {
+  if (context?.error) throw new Error(context.error);
   if (!context?.text) return content;
   const result: ContentBlock[] = [...content, { type: "text", text: context.text }];
-  const image = imageInput && context.image && readerImage(context.image);
-  if (image && !content.some(b => b.type === "image")) result.push({ type: "image", data: image.data, mimeType: image.mimeType, uri: null });
+  const lang = resolvedLanguage(getPrefs().language ?? "system");
+  if (context.images?.length && !imageInput) throw new Error(translate(lang, "composer.noImages", { agent: agentName }));
+  for (const raw of context.images ?? []) {
+    const image = readerImage(raw);
+    if (!image) throw new Error(translate(lang, "composer.attachFailed"));
+    result.push({ type: "image", data: image.data, mimeType: image.mimeType, uri: null });
+  }
   return result;
 }
 
-export function withReaderContext(content: ContentBlock[], imageInput: boolean): Promise<ContentBlock[]> {
+export function withReaderContext(content: ContentBlock[], imageInput: boolean, agentName: string): Promise<ContentBlock[]> {
   if (!readerOrigin) return Promise.resolve(content);
   const id = crypto.randomUUID();
-  return new Promise(resolve => {
+  return new Promise((resolve, reject) => {
     const finish = (context?: Context) => {
       clearTimeout(timer); requests.delete(id);
-      resolve(appendContext(content, context, imageInput));
+      try { resolve(appendContext(content, context, imageInput, agentName)); } catch (error) { reject(error); }
     };
-    const timer = setTimeout(() => finish(), 12000);
+    const timer = setTimeout(() => finish({ error: translate(resolvedLanguage(getPrefs().language ?? "system"), "reader.pageTimeout") }), 30000);
     requests.set(id, finish);
-    post({ type: "verre/prt-context", id, question: content.find(block => block.type === "text")?.text || "" });
+    const text = content.find(block => block.type === "text")?.text || "";
+    const sourceId = text.match(/\[PDF\]\(#prt-source-([\da-f-]{36})\)/i)?.[1];
+    post({ type: "verre/prt-context", id, question: text, sourceId, hasUserImage: content.some(block => block.type === "image") });
   });
 }
 

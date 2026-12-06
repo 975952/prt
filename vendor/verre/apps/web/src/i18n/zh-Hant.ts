@@ -186,6 +186,7 @@ export const zhHant: Record<MessageKey, string> = {
   "composer.slashCommand": "斜線命令",
   "composer.attachFailed": "無法讀取該圖片。",
   "composer.noImages": "{agent} 不支援圖片",
+  "reader.pageTimeout": "讀取 PDF 頁面逾時，請重新傳送。",
   "composer.filesNeedDesktop": "非圖片檔案需從本機桌面端新增。Verre 會以 @路徑 的形式傳給代理。",
   "composer.files": "檔案",
   "composer.commands": "命令",

@@ -186,6 +186,7 @@ export const ko: Record<MessageKey, string> = {
   "composer.slashCommand": "슬래시 명령",
   "composer.attachFailed": "해당 이미지를 읽을 수 없습니다.",
   "composer.noImages": "{agent}은(는) 이미지를 지원하지 않습니다",
+  "reader.pageTimeout": "PDF 페이지를 준비하는 시간이 초과되었습니다. 다시 보내 주세요.",
   "composer.filesNeedDesktop": "기타 파일은 이 기기의 데스크톱 앱에서 추가하세요. Verre가 @경로 형태로 에이전트에 전달합니다.",
   "composer.files": "파일",
   "composer.commands": "명령",

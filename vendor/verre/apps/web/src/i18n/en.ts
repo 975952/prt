@@ -184,6 +184,7 @@ export const en = {
   "composer.slashCommand": "Slash command",
   "composer.attachFailed": "Could not read that image.",
   "composer.noImages": "{agent} does not accept images",
+  "reader.pageTimeout": "The reader timed out while preparing the PDF page. Please send again.",
   "composer.filesNeedDesktop": "Add other files from the desktop app on this machine. Verre passes them to the agent as @path mentions.",
   "composer.files": "Files",
   "composer.commands": "Commands",

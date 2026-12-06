@@ -355,7 +355,7 @@ body:not(.no-right) #railRight { border-left-color: transparent; }
 .rail-btn[aria-current="true"] { box-shadow: inset 2px 0 0 var(--accent); }
 
 .splitter {
-  flex: 0 0 5px; cursor: col-resize; background: transparent;
+  flex: 0 0 5px; cursor: col-resize; touch-action: none; background: transparent;
   transition: background .15s; position: relative; z-index: 5;
 }
 .splitter:hover, .splitter.dragging { background: var(--accent-soft); }

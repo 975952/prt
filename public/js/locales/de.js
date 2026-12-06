@@ -1,5 +1,8 @@
 // German interface catalog. Chinese source strings are stable keys.
 export const de = {
+  "请先打开题目所在的 PDF，或在 Verre 中附上题图。": "Öffne die PDF mit der Aufgabe oder hänge die Abbildung in Verre an.",
+  "无法读取 PDF 页面，请重试。": "Die PDF-Seite konnte nicht gelesen werden. Bitte erneut versuchen.",
+  "无法定位题图 {0}，请指定 PDF 页码或附上题图。": "Abbildung {0} konnte nicht gefunden werden. Gib die PDF-Seite an oder hänge die Abbildung an.",
   "翻译 API": "Übersetzungs-API",
   "配置 Verre 智能体": "Verre-Agenten konfigurieren",
   "用于划词、粘贴文本和截图翻译。": "Für die Übersetzung von markiertem Text, eingefügtem Text und Screenshots.",

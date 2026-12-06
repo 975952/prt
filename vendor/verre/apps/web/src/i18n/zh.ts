@@ -186,6 +186,7 @@ export const zh: Record<MessageKey, string> = {
   "composer.slashCommand": "斜杠命令",
   "composer.attachFailed": "无法读取这张图片。",
   "composer.noImages": "{agent} 不支持图片",
+  "reader.pageTimeout": "读取 PDF 页面超时，请重新发送。",
   "composer.filesNeedDesktop": "非图片文件要在本机桌面端添加，Verre 会以 @路径 的形式交给代理。",
   "composer.files": "文件",
   "composer.commands": "命令",

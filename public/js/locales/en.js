@@ -1,6 +1,9 @@
 // Source-language keys keep Chinese copy readable at each call site.
 // Parameters are positional and never translated, including user names and paper text.
 export const en = {
+  "请先打开题目所在的 PDF，或在 Verre 中附上题图。": "Open the PDF containing the exercise or attach its diagram in Verre.",
+  "无法读取 PDF 页面，请重试。": "Could not read the PDF page. Please try again.",
+  "无法定位题图 {0}，请指定 PDF 页码或附上题图。": "Could not locate figure {0}. Specify the PDF page or attach the figure.",
   "翻译 API": "Translation API",
   "配置 Verre 智能体": "Configure Verre agents",
   "用于划词、粘贴文本和截图翻译。": "For selected text, pasted text, and screenshot translation.",
