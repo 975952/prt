@@ -4,10 +4,10 @@ import { getPrefs, resolvedLanguage, resolveSavedAgentOptions } from "./state/pr
 import { translate } from "./i18n";
 import { actions, useStore } from "./state/store";
 import { type ReaderPassage, readerContextBlock, readerSourceId as uuid } from "./lib/readerContent";
+import { readerOrigin } from "./lib/readerHost";
+import { readerAgentId } from "./state/reader-ai";
 
-const parentOrigin = new URLSearchParams(location.hash.slice(1)).get("prtOrigin");
-export const readerOrigin = parent !== window && parentOrigin !== location.origin
-  && /^http:\/\/(?:127\.0\.0\.1|localhost|\[::1\]):[1-9]\d*$/.test(parentOrigin ?? "") ? parentOrigin : null;
+export { readerOrigin };
 const post = (message: object) => { if (readerOrigin) parent.postMessage(message, readerOrigin); };
 type Context = { text?: string; images?: string[]; error?: string };
 const requests = new Map<string, (context?: Context) => void>();
@@ -65,10 +65,14 @@ export function withReaderContext(content: ContentBlock[], imageInput: boolean, 
 
 // Classification uses its own native thread so it cannot change the visible conversation or draft.
 async function classify(messages: { content: string | { type: string; text?: string; image_url?: { url: string } }[] }[], signal: AbortSignal) {
-  const { agents } = await client().request("agents.list", {});
-  const usable = agents.filter(a => a.installed && !a.error && useStore.getState().settings?.agents[a.id]?.enabled !== false);
-  const agent = usable.find(a => a.id === getPrefs().lastAgent) ?? usable.find(a => a.auth.state !== "required") ?? usable[0];
-  if (!agent) throw new Error("Verre: no available agent");
+  const [config, { agents }] = await Promise.all([
+    client().request("reader.settings", {}),
+    client().request("agents.list", {}),
+  ]);
+  const id = readerAgentId(config);
+  const agent = agents.find(a => a.id === id && a.installed && !a.error && a.auth.state !== "required");
+  const t = (key: Parameters<typeof translate>[1]) => translate(resolvedLanguage(getPrefs().language ?? "system"), key);
+  if (!agent) throw new Error(t("reader.aiNeedsSetup"));
   const content: ContentBlock[] = [];
   for (const msg of messages) {
     if (typeof msg.content === "string") content.push({ type: "text", text: msg.content });
@@ -94,9 +98,9 @@ async function classify(messages: { content: string | { type: string; text?: str
       if (end || !["running", "awaiting_input"].includes(state.thread.status)) {
         const answer = state.items.flatMap(item => item.type === "agent_message" ? [item.text] : []).join("\n");
         if (answer.trim()) return answer;
-        throw new Error("Verre: " + (end?.type === "turn_end" ? end.stopReason : state.thread.status));
+        throw new Error(t("reader.aiNoResponse"));
       }
-      if (state.thread.status === "awaiting_input") throw new Error("Verre: agent requires input");
+      if (state.thread.status === "awaiting_input") throw new Error(t("reader.aiAgentAction"));
       await new Promise(resolve => setTimeout(resolve, 350));
     }
   } finally {
@@ -155,7 +159,7 @@ if (readerOrigin) {
     const receipt = { type: "verre/prt-receipt", id: msg.id, drafted: false, error: "" };
     try { receipt.drafted = await composer({ text, passage, image: msg.image || "", imageLabel: msg.imageLabel || "",
       context: msg.context || undefined, send: msg.send === true }); }
-    catch (error) { receipt.error = String(error); }
+    catch (error) { receipt.error = error instanceof Error ? error.message : String(error); }
     receipts.set(msg.id, receipt);
     if (receipts.size > 256) receipts.delete(receipts.keys().next().value!);
     post(receipt);

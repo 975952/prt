@@ -125,19 +125,21 @@ impl Server {
             .fallback(static_ui)
             .layer(middleware::from_fn_with_state(state.clone(), check_origin))
             .with_state(self.state);
-        *state.lan_router.lock().unwrap() =
-            Some(app.clone().layer(axum::Extension(lan::LanListener)));
+        if !core.is_reader() {
+            *state.lan_router.lock().unwrap() =
+                Some(app.clone().layer(axum::Extension(lan::LanListener)));
+        }
         let history = tokio::spawn(core.clone().history_worker());
         let sessions = tokio::spawn(core.clone().session_worker());
         let rate_limits = tokio::spawn(core.clone().rate_limits_worker());
         let push = tokio::spawn(core.clone().push_worker());
         let serve_watch = tokio::spawn({
             let state = state.clone();
-            async move { state.auth.watch_serve(&state).await }
+            async move { if !state.core.is_reader() { state.auth.watch_serve(&state).await } }
         });
         let resume = tokio::spawn({
             let state = state.clone();
-            async move { state.auth.resume(&state).await }
+            async move { if !state.core.is_reader() { state.auth.resume(&state).await } }
         });
         let result = axum::serve(
             self.listener,

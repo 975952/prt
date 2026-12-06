@@ -11,7 +11,7 @@ crate-type = ["rlib", "cdylib"]
 node = ["dep:napi", "dep:napi-derive", "dep:napi-build"]
 
 [dependencies]
-verre-core = { path = "../../vendor/verre/crates/verre-core", features = ["claude", "codex", "acp", "antigravity-store"] }
+verre-core = { path = "../../vendor/verre/crates/verre-core", features = ["reader"] }
 tokio = { version = "1", features = ["rt-multi-thread", "sync"] }
 napi = { version = "3", optional = true, default-features = false, features = ["napi4", "dyn-symbols"] }
 napi-derive = { version = "3", optional = true }

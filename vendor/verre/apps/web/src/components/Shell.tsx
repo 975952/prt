@@ -20,6 +20,7 @@ import { Button } from "./ui/button";
 import { Dialog, DialogDescription, DialogPopup, DialogTitle, Tip } from "./ui/overlay";
 import { WindowControls } from "./WindowChrome";
 import { readerConnected, readerOrigin } from "~/reader";
+import { ReaderAiSettings, ReaderHistory } from "./ReaderAi";
 
 /** Whether page headers need to show on desktop to hold the expand-sidebar button. */
 export function useSidebarCollapsed() {
@@ -60,7 +61,7 @@ function MobileSidebar() {
       <DialogPrimitive.Portal>
         <DialogPrimitive.Backdrop className="fixed inset-0 z-50 bg-black/40 transition-opacity duration-200 data-ending-style:opacity-0 data-starting-style:opacity-0 md:hidden" />
         <DialogPrimitive.Popup className="fixed inset-y-0 left-0 z-50 w-[min(20rem,calc(100vw-3rem))] border-r bg-sidebar pt-[env(safe-area-inset-top)] text-sidebar-foreground shadow-xl outline-none transition-transform duration-250 ease-(--ease-drawer) data-ending-style:-translate-x-full data-starting-style:-translate-x-full md:hidden">
-          <SidebarContent />
+          {readerOrigin ? <ReaderHistory /> : <SidebarContent />}
         </DialogPrimitive.Popup>
       </DialogPrimitive.Portal>
     </DialogPrimitive.Root>
@@ -76,7 +77,7 @@ function ConnectionBanner() {
     <div className="pointer-events-none fixed inset-x-0 top-[calc(env(safe-area-inset-top)+0.75rem)] z-[60] flex justify-center">
       <div className="dropdown-glass flex items-center gap-2 rounded-full px-3 py-1.5 text-xs font-medium shadow-lg">
         <WifiOffIcon className="size-3.5 text-warning-foreground" />
-        {loaded ? t("conn.lost") : t("conn.connecting")}
+        {loaded ? t("conn.lost") : t(readerOrigin ? "reader.aiLoading" : "conn.connecting")}
       </div>
     </div>
   );
@@ -315,7 +316,7 @@ export function Shell() {
         )}
       >
         <div className="h-full" style={{ width: sidebarWidth }}>
-          <SidebarContent />
+          {readerOrigin ? <ReaderHistory /> : <SidebarContent />}
         </div>
         {!collapsed ? (
           <div
@@ -341,12 +342,13 @@ export function Shell() {
         ) : route.view === "new" || (readerOrigin && route.view === "empty") ? (
           <NewThread projectPath={route.view === "new" ? route.projectPath : null} agentId={route.view === "new" ? route.agentId : null} />
         ) : route.view === "settings" ? (
-          <SettingsView section={route.section} />
+          readerOrigin ? <NewThread projectPath={null} agentId={null} /> : <SettingsView section={route.section} />
         ) : (
           <EmptyState />
         )}
       </main>
       <CommandPalette />
+      {readerOrigin ? <ReaderAiSettings /> : null}
       <WindowControls />
       <ConnectionBanner />
       <Toasts />

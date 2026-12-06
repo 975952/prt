@@ -12,7 +12,7 @@ struct Running {
 static RUNNING: Mutex<Option<Running>> = Mutex::new(None);
 
 pub fn start(root: PathBuf, preferred_port: u16) -> Result<String, String> {
-    let mut slot = RUNNING.lock().map_err(|_| "Verre state unavailable")?;
+    let mut slot = RUNNING.lock().map_err(|_| "AI chat unavailable")?;
     if let Some(running) = slot.as_ref() {
         if !running.thread.is_finished() {
             return Ok(running.url.clone());
@@ -31,11 +31,11 @@ pub fn start(root: PathBuf, preferred_port: u16) -> Result<String, String> {
                     .build()
                     .map_err(|e| e.to_string())?;
                 runtime.block_on(async {
-                    let user = std::env::home_dir().ok_or("Home directory unavailable")?;
-                    let home = Home::open(root, user).map_err(|e| e.message)?;
-                    let registry =
-                        Registry::from_settings(&home.settings()).map_err(|e| e.message)?;
-                    let core = Core::new(home, registry);
+                    let local_home = root.join("agent-home");
+                    std::fs::create_dir_all(&local_home).map_err(|e| e.to_string())?;
+                    let home = Home::open(root, local_home).map_err(|e| e.message)?;
+                    let registry = Registry::for_reader(&home).map_err(|e| e.message)?;
+                    let core = Core::new_reader(home, registry).map_err(|e| e.message)?;
                     let server = match Server::bind(core.clone(), Some(preferred_port)).await {
                         Err(_) if preferred_port != 0 => Server::bind(core, Some(0)).await,
                         result => result,
@@ -59,7 +59,7 @@ pub fn start(root: PathBuf, preferred_port: u16) -> Result<String, String> {
         .map_err(|e| e.to_string())?;
     let url = address
         .recv()
-        .map_err(|_| "Verre initialization stopped")??;
+        .map_err(|_| "AI chat initialization stopped")??;
     *slot = Some(Running {
         url: url.clone(),
         stop,

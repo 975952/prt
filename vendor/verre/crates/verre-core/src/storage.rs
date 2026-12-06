@@ -103,6 +103,13 @@ impl Index {
         Self(Mutex::new(conn), true)
     }
 
+    #[cfg(feature = "reader")]
+    pub fn open_reader(root: &Path) -> Result<Self> {
+        let mut index = Self::open(root)?;
+        index.1 = false;
+        Ok(index)
+    }
+
     #[cfg(all(
         test,
         feature = "claude",

@@ -1,5 +1,6 @@
 import { AlertTriangleIcon, FileIcon, ImagePlusIcon, PaperclipIcon, PlusIcon, SlashIcon, SlidersHorizontalIcon, SparklesIcon, XIcon } from "lucide-react";
 import { appendContext, attachReaderComposer, readerImage, readerOrigin, withReaderContext } from "~/reader";
+import { loadReaderAi } from "~/state/reader-ai";
 import { Fragment, type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { client } from "~/api/client";
 import type { AgentInfo, ConfigOption, ContentBlock, MentionKind, MentionTarget, QueuedMessage, SlashCommand, ThreadUsage } from "~/api/types";
@@ -186,8 +187,12 @@ export function Composer(props: ComposerProps) {
           input.passage ? [input.passage] : [], image ? [input.imageLabel] : []));
         return false;
       }
+      if (input.send && !input.passage && !image) {
+        void loadReaderAi(true);
+        throw new Error(current.sendBlocked || t("reader.aiNeedsSetup"));
+      }
       actions.updateDraft(current.draftKey, draft => ({
-        ...draft, text: [draft.text, input.text].filter(Boolean).join("\n\n"),
+        ...draft, text: input.send ? draft.text : [draft.text, input.text].filter(Boolean).join("\n\n"),
         passages: input.passage ? [...draft.passages, input.passage] : draft.passages,
         attachments: image ? [...draft.attachments, { ...image, id: nextAttachmentId(), label: input.imageLabel }] : draft.attachments,
       }));
@@ -445,6 +450,10 @@ export function Composer(props: ComposerProps) {
 
   const submit = async () => {
     if (!canSend) return;
+    if (attachments.length && !props.imageInput) {
+      toast.error(t("composer.noImages", { agent: props.agentName }));
+      return;
+    }
     const text = draft;
     const content: ContentBlock[] = [];
     if (text.trim()) content.push({ type: "text", text });

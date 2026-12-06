@@ -125,7 +125,7 @@
   <span class="doc-name" id="docName" data-wry-drag-region>Library</span>
   <nav class="workspace-nav" id="workspaceNav" aria-label="工作区切换" data-no-drag>
     <button class="tbtn" id="homeBtn" type="button" title="书架" aria-label="书架"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M4 19.2V5.2A2.2 2.2 0 0 1 6.2 3H20v14.6H6.2A2.2 2.2 0 0 0 4 19.8z"/><path d="M4 19.2a2.2 2.2 0 0 0 2.2 2.2H20v-3.8"/></svg><span>书架</span></button>
-    <button class="tbtn" id="verreOpen" type="button" aria-controls="verrePanel" aria-expanded="false">Verre</button>
+    <button class="tbtn" id="verreOpen" type="button" aria-controls="verrePanel" aria-expanded="false">AI 对话</button>
   </nav>
   <div id="tabBarMount"></div>
   <span class="spacer" data-wry-drag-region></span>
@@ -353,12 +353,13 @@
       <div class="agent-paper-list" id="agentPaperList"></div>
     </section>
     <div class="aibar" id="aiBar" role="tablist" aria-label="译文 / 问答切换"></div>
-  <section id="verrePanel" aria-label="Verre" hidden>
+  <section id="verrePanel" aria-label="AI 对话" hidden>
     <div class="verre-toolbar">
       <button type="button" class="tbtn" id="verreBack" hidden>返回</button>
-      <button type="button" class="model-profile-button" id="verreInsertSelection" hidden>把选中的原文放进草稿</button>
+      <button type="button" class="model-profile-button" id="verreInsertSelection" hidden>加入当前对话</button>
       <button type="button" class="tbtn" id="verreCapture">截图</button>
       <button type="button" class="tbtn" id="verreExpand">展开</button>
+      <button type="button" class="tbtn" id="verreAiConfig">对话设置</button>
       <span id="verreStatus" role="status" aria-live="polite"></span>
       <button type="button" class="tbtn" id="verreReconnect" hidden>重新连接</button>
     </div>
@@ -542,7 +543,7 @@
     <div class="settings-body">
       <nav class="settings-nav" role="tablist" aria-label="设置分类" aria-orientation="vertical">
         <button type="button" class="settings-nav-item" id="settingsNavLanguage" data-pane="language" role="tab" aria-selected="false" aria-controls="settingsPaneLanguage">语言 / Language</button>
-        <button type="button" class="settings-nav-item on" id="settingsNavCodex" data-pane="codex" role="tab" aria-selected="true" aria-controls="settingsPaneCodex">Verre</button>
+        <button type="button" class="settings-nav-item on" id="settingsNavCodex" data-pane="codex" role="tab" aria-selected="true" aria-controls="settingsPaneCodex">AI 对话</button>
         <button type="button" class="settings-nav-item" id="settingsNavModel" data-pane="model" role="tab" aria-selected="false" aria-controls="settingsPaneModel">翻译 API</button>
         <button type="button" class="settings-nav-item" id="settingsNavAppearance" data-pane="appearance" role="tab" aria-selected="false" aria-controls="settingsPaneAppearance">阅读外观</button>
         <button type="button" class="settings-nav-item" id="settingsNavBehavior" data-pane="behavior" role="tab" aria-selected="false" aria-controls="settingsPaneBehavior">阅读与问答</button>
@@ -551,8 +552,8 @@
       </nav>
       <div class="settings-panes">
         <section class="settings-pane" id="settingsPaneCodex" data-pane="codex" role="tabpanel" aria-labelledby="settingsNavCodex">
-          <div class="settings-pane-title">Verre</div>
-          <button type="button" class="model-profile-button" id="verreSettings">配置 Verre 智能体</button>
+          <div class="settings-pane-title">AI 对话</div>
+          <button type="button" class="model-profile-button" id="verreSettings">对话设置</button>
           <details><summary>MCP</summary><div id="externalLibraryTools"></div></details>
         </section>
         <section class="settings-pane hidden" id="settingsPaneUpdates" data-pane="updates" role="tabpanel" aria-labelledby="settingsNavUpdates">
@@ -666,7 +667,7 @@
               <h2>我的角色卡</h2><p class="agent-card-help">保存后用于原有模型接口的对话。</p>
               <div class="agent-editor-identity">
             <label class="field" for="agentNameInput"><span>助手的名字</span><textarea id="agentNameInput" rows="1" maxlength="32" autocomplete="off"></textarea></label>
-            <p class="modal-note" id="agentNameAlias" hidden>中文称呼：Alina</p>
+            <p class="modal-note" id="agentNameAlias" hidden></p>
             <label class="field" for="agentGenderSelect"><span>性别（可选）</span><select id="agentGenderSelect"><option value="">不设定</option><option value="女">女</option><option value="男">男</option><option value="custom">自定义</option></select></label>
               </div>
             <label class="field" id="agentGenderCustomField" for="agentGenderCustom" hidden><span>自定义性别</span><textarea id="agentGenderCustom" rows="1" maxlength="40" autocomplete="off"></textarea></label>

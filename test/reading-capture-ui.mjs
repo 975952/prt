@@ -74,7 +74,7 @@ try {
     .find(b => /新建(会话|对话)|new (session|chat|thread)/i.test([b.innerText, b.title, b.getAttribute('aria-label')].join(' '))).click());
   const chatInput = 'textarea[data-composer]';
   await frame.waitForSelector(chatInput, { visible: true });
-  await frame.waitForFunction(() => [...document.querySelectorAll('button')].some(b => b.textContent.includes('Reader fixture')));
+  await frame.waitForFunction(() => [...document.querySelectorAll('button')].some(b => b.textContent.includes('DeepSeek')));
   await frame.type(chatInput, 'KEEP_QA_DRAFT');
   const expectedChatDraft = 'KEEP_QA_DRAFT';
   const cardBounds = () => page.$eval('#rightSide', el => {

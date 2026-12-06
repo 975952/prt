@@ -22,7 +22,7 @@ export function refersToPdfFigure(question) {
   return !!referencedNumber(question) || /如图|见图|看图|图中|题图|图题|这(?:张图|道题|个图)|(?:题目|教材|原文|PDF)(?:中|上|里)的图|\b(?:this|that|the attached) (?:figure|diagram|circuit|exercise)\b/i.test(question);
 }
 
-export async function verrePageEvidence({ question, selectedText = '', page, explicitPage, visibleDocument, namedDocument, reader, search, hasUserImage }) {
+export async function verrePageEvidence({ question, selectedText = '', page, explicitPage, namedDocument, reader, search, hasUserImage }) {
   const number = referencedNumber(question);
   const digits = number.replace(/[.]/g, '\\.');
   const numbered = number && (/[.-]/.test(number)
@@ -37,7 +37,7 @@ export async function verrePageEvidence({ question, selectedText = '', page, exp
       page = result.hits[0].page;
       text = await reader.getPageText(page);
       located = true;
-    } else if (!visibleDocument) {
+    } else {
       throw new Error(tr('无法定位题图 {0}，请指定 PDF 页码或附上题图。', number));
     }
   }

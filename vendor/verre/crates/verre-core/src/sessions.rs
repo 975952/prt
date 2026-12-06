@@ -183,6 +183,9 @@ impl Core {
         let registry = self.registry();
         let agent = registry.get(agent_id)?;
         let indexed = self.store.get(id)?;
+        if self.is_reader() && indexed.is_none() {
+            return Err(crate::not_found("Unknown conversation"));
+        }
         let unknown = indexed.is_none();
         let summary = indexed.unwrap_or_else(|| {
             let mut summary = new_summary(agent_id, native_id, native_id.into(), None);
@@ -234,7 +237,7 @@ impl Core {
                 _ => None,
             })
             .unwrap_or_else(|| "New thread".into());
-        let cwd = if params.cwd.trim().is_empty() {
+        let cwd = if self.is_reader() || params.cwd.trim().is_empty() {
             self.home.create_scratch_dir(&title)?
         } else {
             crate::files::directory(Path::new(&params.cwd))?

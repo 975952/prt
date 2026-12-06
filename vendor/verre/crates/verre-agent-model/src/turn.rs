@@ -1,10 +1,11 @@
 //! One request to the model endpoint, streamed back as conversation items.
-use std::collections::BTreeMap;
+use std::{sync::OnceLock, time::Duration};
 
 use futures_util::StreamExt;
 use serde_json::{json, Value};
+use tokio::sync::watch;
 use verre_agent_api::{AgentError, ItemDraft, Result, SessionEvent};
-use verre_proto::{rpc::ErrorCode, ContentBlock, ItemKind, StopReason, ThreadStatus};
+use verre_proto::{rpc::ErrorCode, ContentBlock, ItemKind, StopReason, TokenUsage};
 
 use crate::{
     store::{self, Settings},
@@ -13,26 +14,30 @@ use crate::{
 
 /// The endpoint the reader's configuration points at. Accepts a bare base URL as well as a full
 /// chat-completions URL, exactly as the reader's own client does.
-pub fn endpoint(base_url: &str) -> Result<String> {
-    let base = base_url.trim().trim_end_matches('/');
-    if base.is_empty() {
-        return Err(AgentError::new(
+pub fn endpoint(base_url: &str) -> Result<reqwest::Url> {
+    let invalid = || {
+        AgentError::new(
             ErrorCode::BadRequest,
-            "No endpoint is configured",
-        ));
+            "请填写有效的 HTTP 或 HTTPS 接口地址。",
+        )
+    };
+    let mut url = reqwest::Url::parse(base_url.trim()).map_err(|_| invalid())?;
+    if !matches!(url.scheme(), "http" | "https")
+        || url.host().is_none()
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.fragment().is_some()
+    {
+        return Err(invalid());
     }
-    let lower = base.to_ascii_lowercase();
-    if !(lower.starts_with("http://") || lower.starts_with("https://")) {
-        return Err(AgentError::new(
-            ErrorCode::BadRequest,
-            "The endpoint must start with http:// or https://",
-        ));
-    }
-    Ok(if lower.ends_with("/chat/completions") {
-        base.to_owned()
+    let path = url.path().trim_end_matches('/');
+    let path = if path.ends_with("/chat/completions") {
+        path.into()
     } else {
-        format!("{base}/chat/completions")
-    })
+        format!("{path}/chat/completions")
+    };
+    url.set_path(&path);
+    Ok(url)
 }
 
 /// A short conversation title taken from the first prompt.
@@ -89,8 +94,13 @@ fn message(role: &str, content: &[ContentBlock]) -> Option<Value> {
         return None;
     }
     // A text-only message stays a plain string, which the widest range of endpoints accepts.
-    if parts.len() == 1 && parts[0]["type"] == "text" {
-        return Some(json!({ "role": role, "content": parts[0]["text"].clone() }));
+    if parts.iter().all(|part| part["type"] == "text") {
+        let text = parts
+            .iter()
+            .filter_map(|part| part["text"].as_str())
+            .collect::<Vec<_>>()
+            .join("\n\n");
+        return Some(json!({ "role": role, "content": text }));
     }
     Some(json!({ "role": role, "content": parts }))
 }
@@ -105,10 +115,10 @@ pub(crate) async fn run(
     session: &ModelSession,
     settings: Settings,
     content: Vec<ContentBlock>,
-    _options: BTreeMap<String, String>,
+    mut stopped: watch::Receiver<bool>,
 ) -> Result<()> {
     let id = session.id.clone();
-    let stored = session.store.records(&id).unwrap_or_default();
+    let stored = session.store.records(&id)?;
     let index = stored
         .iter()
         .filter(|r| matches!(r.kind, ItemKind::UserMessage { .. }))
@@ -123,8 +133,8 @@ pub(crate) async fn run(
             content: content.clone(),
         },
     };
-    session.emit(SessionEvent::Item(user.draft()));
     session.store.append(&id, std::slice::from_ref(&user))?;
+    session.emit(SessionEvent::Item(user.draft()));
     if index == 0 {
         session.emit(SessionEvent::Title(title(&content)));
     }
@@ -143,14 +153,16 @@ pub(crate) async fn run(
             _ => {}
         }
     }
-    messages.push(message("user", &content).ok_or_else(|| {
-        AgentError::new(ErrorCode::BadRequest, "The message is empty")
-    })?);
+    messages.push(
+        message("user", &content)
+            .ok_or_else(|| AgentError::new(ErrorCode::BadRequest, "The message is empty"))?,
+    );
 
-    let vision = has_image(&content) || stored.iter().any(|r| match &r.kind {
-        ItemKind::UserMessage { content } => has_image(content),
-        _ => false,
-    });
+    let vision = has_image(&content)
+        || stored.iter().any(|r| match &r.kind {
+            ItemKind::UserMessage { content } => has_image(content),
+            _ => false,
+        });
     let mut body = json!({
         "model": settings.model_for(vision),
         "messages": messages,
@@ -171,22 +183,26 @@ pub(crate) async fn run(
         },
     }));
 
-    let outcome = stream(session, &settings, &body, &item_id).await;
-    let (text, usage, stop) = match outcome {
-        Ok(result) => result,
-        Err(error) => {
-            // The partial answer stays visible and stored, then the failure is reported.
-            session.emit(SessionEvent::Item(ItemDraft {
-                id: item_id,
-                ts: Some(store::now()),
-                turn_id: Some(turn.clone()),
-                kind: ItemKind::AgentMessage {
-                    text: session.partial(),
-                    streaming: false,
-                },
-            }));
-            return Err(error);
-        }
+    session.emit(SessionEvent::Model(Some(
+        settings.model_for(vision).to_owned(),
+    )));
+    let mut text = String::new();
+    let outcome = tokio::select! {
+        biased;
+        _ = stopped.wait_for(|cancelled| *cancelled) => Ok((None, StopReason::Cancelled)),
+        result = complete(&settings, &body, |delta| {
+            text.push_str(delta);
+            session.emit(SessionEvent::TextDelta { item_id: item_id.clone(), delta: delta.into() });
+        }) => result,
+    };
+    let (usage, stop, failure) = match outcome {
+        Ok((usage, StopReason::EndTurn)) if text.trim().is_empty() => (
+            usage,
+            StopReason::Error,
+            Some(upstream("模型没有返回内容，请重试。")),
+        ),
+        Ok((usage, stop)) => (usage, stop, None),
+        Err(error) => (None, StopReason::Error, Some(error)),
     };
 
     let answer = Record {
@@ -194,11 +210,10 @@ pub(crate) async fn run(
         ts: Some(store::now()),
         turn_id: Some(turn.clone()),
         kind: ItemKind::AgentMessage {
-            text: text.clone(),
+            text,
             streaming: false,
         },
     };
-    session.emit(SessionEvent::Item(answer.draft()));
     let end = Record {
         id: format!("{turn}:end"),
         ts: Some(store::now()),
@@ -209,7 +224,15 @@ pub(crate) async fn run(
             duration_ms: None,
         },
     };
-    session.emit(SessionEvent::Item(end.draft()));
+    let mut records = vec![answer];
+    if let Some(error) = failure {
+        records.push(Record::failure(&turn, error));
+    }
+    records.push(end);
+    session.store.append(&id, &records)?;
+    for record in records {
+        session.emit(SessionEvent::Item(record.draft()));
+    }
     if let Some(usage) = usage {
         session.emit(SessionEvent::Usage(verre_proto::ThreadUsage {
             last_turn: Some(usage),
@@ -217,8 +240,6 @@ pub(crate) async fn run(
             rate_limits: Vec::new(),
         }));
     }
-    session.store.append(&id, &[answer, end])?;
-    session.emit(SessionEvent::Status(ThreadStatus::Idle));
     if stop == StopReason::EndTurn {
         session.emit(SessionEvent::TurnConfirmed {
             end_item_id: format!("{turn}:end"),
@@ -227,109 +248,142 @@ pub(crate) async fn run(
     Ok(())
 }
 
-async fn stream(
-    session: &ModelSession,
+async fn complete(
     settings: &Settings,
     body: &Value,
-    item_id: &str,
-) -> Result<(String, Option<verre_proto::TokenUsage>, StopReason)> {
+    mut on_text: impl FnMut(&str),
+) -> Result<(Option<TokenUsage>, StopReason)> {
     let url = endpoint(&settings.base_url)?;
-    let client = reqwest::Client::builder()
-        .build()
+    static CLIENT: OnceLock<std::result::Result<reqwest::Client, reqwest::Error>> = OnceLock::new();
+    let client = CLIENT
+        .get_or_init(|| {
+            reqwest::Client::builder()
+                .connect_timeout(Duration::from_secs(10))
+                .read_timeout(Duration::from_secs(120))
+                .timeout(Duration::from_secs(360))
+                .redirect(reqwest::redirect::Policy::none())
+                .build()
+        })
+        .as_ref()
         .map_err(crate::internal)?;
     let mut request = client
-        .post(&url)
+        .post(url)
         .header("content-type", "application/json")
         .header("accept", "text/event-stream");
     if !settings.api_key.is_empty() {
         request = request.bearer_auth(&settings.api_key);
     }
-    session.log_sent(body);
-    let response = request.json(body).send().await.map_err(|error| {
-        upstream(format!("无法连接模型接口：{}", short(&error.to_string())))
-    })?;
+    let response = request.json(body).send().await.map_err(network_error)?;
     let status = response.status();
     if !status.is_success() {
-        let detail = response.text().await.unwrap_or_default();
-        return Err(upstream(format!(
-            "模型接口返回 {}：{}",
-            status.as_u16(),
-            short(&detail)
-        )));
+        return Err(upstream(format!("模型接口返回 HTTP {}。", status.as_u16())));
+    }
+    if response
+        .headers()
+        .get("content-type")
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(|content_type| content_type.contains("application/json"))
+    {
+        let event: Value = response.json().await.map_err(network_error)?;
+        let mut usage = None;
+        let stop = read_chunk(&event, &mut on_text, &mut usage)?.unwrap_or(StopReason::EndTurn);
+        return Ok((usage, stop));
     }
 
     let mut stream = response.bytes_stream();
     let mut buffer = Vec::new();
-    let mut text = String::new();
     let mut usage = None;
-    let mut stop = StopReason::EndTurn;
+    let mut stop = None;
     'outer: while let Some(chunk) = stream.next().await {
-        if session.cancelled() {
-            stop = StopReason::Cancelled;
-            break;
-        }
-        let chunk = chunk.map_err(|error| upstream(short(&error.to_string())))?;
+        let chunk = chunk.map_err(network_error)?;
         buffer.extend_from_slice(&chunk);
         while let Some(line_end) = buffer.iter().position(|b| *b == b'\n') {
             let line = buffer.drain(..=line_end).collect::<Vec<_>>();
             let line = String::from_utf8_lossy(&line).trim().to_owned();
-            let Some(payload) = line.strip_prefix("data:") else { continue };
+            let Some(payload) = line.strip_prefix("data:") else {
+                continue;
+            };
             let payload = payload.trim();
             if payload.is_empty() {
                 continue;
             }
             if payload == "[DONE]" {
+                stop.get_or_insert(StopReason::EndTurn);
                 break 'outer;
             }
             let Ok(event): std::result::Result<Value, _> = serde_json::from_str(payload) else {
                 continue;
             };
-            session.log_received(&event);
-            if let Some(error) = event["error"]["message"].as_str() {
-                return Err(upstream(short(error)));
-            }
-            let choice = &event["choices"][0];
-            if let Some(delta) = choice["delta"]["content"].as_str() {
-                if !delta.is_empty() {
-                    text.push_str(delta);
-                    session.remember(&text);
-                    session.emit(SessionEvent::TextDelta {
-                        item_id: item_id.to_owned(),
-                        delta: delta.to_owned(),
-                    });
-                }
-            }
-            match choice["finish_reason"].as_str() {
-                Some("length") => stop = StopReason::MaxTokens,
-                Some("content_filter") => stop = StopReason::Refusal,
-                _ => {}
-            }
-            if event["usage"].is_object() {
-                usage = Some(crate::usage(
-                    event["usage"]["prompt_tokens"].as_u64(),
-                    event["usage"]["completion_tokens"].as_u64(),
-                ));
+            if let Some(reason) = read_chunk(&event, &mut on_text, &mut usage)? {
+                stop = Some(reason);
             }
         }
     }
-    if session.cancelled() {
-        stop = StopReason::Cancelled;
-    }
-    if text.trim().is_empty() && stop == StopReason::EndTurn {
-        return Err(upstream("模型没有返回内容，请重试。"));
-    }
-    Ok((text, usage, stop))
+    let stop = stop.ok_or_else(|| upstream("模型连接提前中断，请重试。"))?;
+    Ok((usage, stop))
 }
 
-/// Upstream errors can carry a whole HTML page. Keep a readable prefix.
-fn short(detail: &str) -> String {
-    let trimmed = detail.trim();
-    let text: String = trimmed.chars().take(300).collect();
-    if text.is_empty() {
-        "没有返回详细信息".into()
-    } else {
-        text
+fn read_chunk(
+    event: &Value,
+    on_text: &mut impl FnMut(&str),
+    usage: &mut Option<TokenUsage>,
+) -> Result<Option<StopReason>> {
+    if event.get("error").is_some_and(|value| !value.is_null()) {
+        return Err(upstream("模型接口报告请求失败，请检查配置后重试。"));
     }
+    let choice = &event["choices"][0];
+    if let Some(text) = choice["delta"]["content"]
+        .as_str()
+        .or_else(|| choice["message"]["content"].as_str())
+    {
+        on_text(text);
+    }
+    if event["usage"].is_object() {
+        *usage = Some(crate::usage(
+            event["usage"]["prompt_tokens"].as_u64(),
+            event["usage"]["completion_tokens"].as_u64(),
+        ));
+    }
+    Ok(choice["finish_reason"].as_str().map(|reason| match reason {
+        "length" => StopReason::MaxTokens,
+        "content_filter" => StopReason::Refusal,
+        _ => StopReason::EndTurn,
+    }))
+}
+
+fn network_error(error: reqwest::Error) -> AgentError {
+    if error.is_timeout() {
+        upstream("连接模型超时，请检查接口地址和网络。")
+    } else {
+        upstream("模型连接或响应读取失败，请检查接口地址和网络。")
+    }
+}
+
+pub async fn test_connection(settings: Settings) -> Result<()> {
+    if !settings.usable() {
+        return Err(AgentError::new(
+            ErrorCode::BadRequest,
+            "请填写有效的接口地址和模型名称。",
+        ));
+    }
+    let body = json!({
+        "model": settings.model,
+        "messages": [{"role": "user", "content": "Reply with OK."}],
+        "stream": true
+    });
+    let mut answered = false;
+    tokio::time::timeout(
+        Duration::from_secs(20),
+        complete(&settings, &body, |text| {
+            answered |= !text.trim().is_empty();
+        }),
+    )
+    .await
+    .map_err(|_| upstream("连接模型超时，请检查接口地址和网络。"))??;
+    if !answered {
+        return Err(upstream("模型没有返回内容，请检查模型名称。"));
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -339,11 +393,13 @@ mod tests {
     #[test]
     fn accepts_base_and_full_endpoints() {
         assert_eq!(
-            endpoint("https://api.example.com/v1").unwrap(),
+            endpoint("https://api.example.com/v1").unwrap().as_str(),
             "https://api.example.com/v1/chat/completions"
         );
         assert_eq!(
-            endpoint("https://api.example.com/v1/chat/completions/").unwrap(),
+            endpoint("https://api.example.com/v1/chat/completions/")
+                .unwrap()
+                .as_str(),
             "https://api.example.com/v1/chat/completions"
         );
         assert!(endpoint("api.example.com").is_err());
@@ -365,17 +421,19 @@ mod tests {
     #[test]
     fn images_become_data_urls_in_a_multipart_message() {
         let content = vec![
-            ContentBlock::Text { text: "看图".into() },
+            ContentBlock::Text {
+                text: "看图".into(),
+            },
             ContentBlock::Image {
                 mime_type: "image/png".into(),
                 data: Some("AAA".into()),
                 uri: None,
             },
         ];
-        let message = message("user", &content).unwrap();
-        assert_eq!(message["content"][0]["text"], "看图");
+        let multipart = message("user", &content).unwrap();
+        assert_eq!(multipart["content"][0]["text"], "看图");
         assert_eq!(
-            message["content"][1]["image_url"]["url"],
+            multipart["content"][1]["image_url"]["url"],
             "data:image/png;base64,AAA"
         );
         let text_only = message("user", &content[..1]).unwrap();

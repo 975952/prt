@@ -17,13 +17,15 @@ use std::{
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use verre_agent_api::{AgentError, Result, SessionRecord, Transcript};
-use verre_proto::{rpc::ErrorCode, ConfigCategory, ConfigChoice, ConfigOption, ContentBlock, ItemKind};
+use verre_proto::{rpc::ErrorCode, ItemKind};
 
 use crate::{internal, session_record, Record};
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Settings {
+    pub mode: String,
+    pub agent_id: String,
     /// `reader` reuses the reader's saved configuration; `custom` uses the fields below.
     pub source: String,
     pub base_url: String,
@@ -37,7 +39,7 @@ pub struct Settings {
 
 impl Settings {
     pub fn usable(&self) -> bool {
-        !self.base_url.trim().is_empty() && !self.model.trim().is_empty()
+        crate::turn::endpoint(&self.base_url).is_ok() && !self.model.trim().is_empty()
     }
 
     pub fn account_label(&self) -> Option<String> {
@@ -70,6 +72,8 @@ impl Settings {
 #[derive(Debug, Clone, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PublicSettings {
+    pub mode: String,
+    pub agent_id: String,
     pub source: String,
     pub base_url: String,
     pub model: String,
@@ -97,13 +101,19 @@ pub struct Store {
 }
 
 impl Store {
-    pub fn new(root: PathBuf, base: PathBuf) -> Self {
-        let _ = fs::create_dir_all(root.join("sessions"));
-        Self {
+    pub fn open(root: PathBuf, base: PathBuf) -> Result<Self> {
+        let parent =
+            fs::canonicalize(root.parent().expect("model storage parent")).map_err(internal)?;
+        let sessions = root.join("sessions");
+        fs::create_dir_all(&sessions).map_err(internal)?;
+        if fs::canonicalize(&sessions).map_err(internal)? != parent.join("model/sessions") {
+            return Err(internal("Model storage redirects outside PRT"));
+        }
+        Ok(Self {
             root,
             base,
             write: Mutex::new(()),
-        }
+        })
     }
 
     fn own(&self) -> Settings {
@@ -119,27 +129,35 @@ impl Store {
             .and_then(|bytes| serde_json::from_slice(&bytes).ok())
             .unwrap_or(Value::Null);
         let text = |key: &str| cfg[key].as_str().unwrap_or_default().trim().to_owned();
-        Settings {
+        let mut config = Settings {
             source: "reader".into(),
             base_url: text("baseURL"),
             api_key: text("apiKey"),
             model: text("model"),
             vision_model: text("visionModel"),
             temperature: cfg["temperature"].as_f64(),
+            ..Settings::default()
+        };
+        if !config.api_key.is_empty() && config.base_url.is_empty() {
+            config.base_url = "https://api.deepseek.com/v1".into();
         }
+        if !config.base_url.is_empty() && config.model.is_empty() {
+            config.model = "deepseek-flash".into();
+        }
+        config
     }
 
     /// The settings a message would use now.
     pub fn settings(&self) -> Settings {
         let own = self.own();
+        self.effective(own)
+    }
+
+    fn effective(&self, own: Settings) -> Settings {
         if own.source == "custom" {
             own
         } else {
-            let mut reader = self.reader();
-            if own.source == "reader" && !own.model.trim().is_empty() {
-                reader.model = own.model;
-            }
-            reader
+            self.reader()
         }
     }
 
@@ -166,6 +184,8 @@ impl Store {
             has_api_key: !s.api_key.is_empty(),
         };
         PublicSettings {
+            mode: own.mode,
+            agent_id: own.agent_id,
             source: if own.source.is_empty() {
                 "reader".into()
             } else {
@@ -182,10 +202,35 @@ impl Store {
 
     /// Applies the reader form. An empty `apiKey` keeps the stored key, so the form never needs to
     /// hold it. `clearApiKey` removes it.
-    pub fn update(&self, patch: &Value) -> Result<Settings> {
+    pub fn update(&self, patch: &Value) -> Result<()> {
         let _guard = self.write.lock().unwrap();
-        let mut own = self.own();
+        let own = Self::apply(self.own(), patch)?;
+        if own.mode == "api" && !self.effective(own.clone()).usable() {
+            return Err(bad("请填写有效的接口地址和模型名称。"));
+        }
+        write_private(
+            &self.root.join("settings.json"),
+            &serde_json::to_vec_pretty(&own).map_err(internal)?,
+        )
+    }
+
+    fn apply(mut own: Settings, patch: &Value) -> Result<Settings> {
         let text = |key: &str| patch[key].as_str().map(|s| s.trim().to_owned());
+        if let Some(mode) = text("mode") {
+            if !matches!(mode.as_str(), "api" | "agent") {
+                return Err(bad("请选择 AI 的连接方式。"));
+            }
+            own.mode = mode;
+        }
+        if let Some(agent) = text("agentId") {
+            if !matches!(agent.as_str(), "codex" | "claude" | "deepseek") {
+                return Err(bad("请选择受支持的本机智能体。"));
+            }
+            own.agent_id = agent;
+        }
+        if own.mode == "agent" && own.agent_id.is_empty() {
+            return Err(bad("请选择本机智能体。"));
+        }
         if let Some(source) = text("source") {
             if !matches!(source.as_str(), "reader" | "custom") {
                 return Err(bad("Unknown endpoint source"));
@@ -193,11 +238,18 @@ impl Store {
             own.source = source;
         }
         if let Some(url) = text("baseUrl") {
-            if !url.is_empty() && !(url.starts_with("http://") || url.starts_with("https://")) {
-                return Err(bad("The endpoint must start with http:// or https://"));
-            }
             if url.len() > 2048 {
                 return Err(bad("The endpoint is too long"));
+            }
+            if !url.is_empty() {
+                crate::turn::endpoint(&url)?;
+            }
+            let previous = crate::turn::endpoint(&own.base_url)
+                .ok()
+                .map(|url| url.origin());
+            let next = crate::turn::endpoint(&url).ok().map(|url| url.origin());
+            if previous != next {
+                own.api_key.clear();
             }
             own.base_url = url;
         }
@@ -230,59 +282,12 @@ impl Store {
             }
             own.temperature = Some(t);
         }
-        write_private(
-            &self.root.join("settings.json"),
-            &serde_json::to_vec_pretty(&own).map_err(internal)?,
-        )?;
-        Ok(self.settings())
+        Ok(own)
     }
 
     /// The form can test values before saving them; missing fields fall back to the stored ones.
-    pub fn candidate(&self, patch: &Value) -> Settings {
-        let mut s = if patch["source"].as_str() == Some("reader") {
-            self.reader()
-        } else {
-            let mut own = self.own();
-            own.source = "custom".into();
-            own
-        };
-        let text = |key: &str| patch[key].as_str().map(|v| v.trim().to_owned()).filter(|v| !v.is_empty());
-        if patch["source"].as_str() != Some("reader") {
-            if let Some(v) = text("baseUrl") { s.base_url = v; }
-            if let Some(v) = text("apiKey") { s.api_key = v; }
-        }
-        if let Some(v) = text("model") { s.model = v; }
-        s
-    }
-
-    pub fn options(&self) -> Vec<ConfigOption> {
-        let s = self.settings();
-        let model = s.model.trim().to_owned();
-        if model.is_empty() {
-            return Vec::new();
-        }
-        let mut choices = vec![choice(&model)];
-        let vision = s.vision_model.trim();
-        if !vision.is_empty() && vision != model {
-            choices.push(choice(vision));
-        }
-        vec![ConfigOption {
-            id: "model".into(),
-            name: "Model".into(),
-            description: None,
-            category: ConfigCategory::Model,
-            current_value: model,
-            choices,
-        }]
-    }
-
-    pub fn set_option(&self, option_id: &str, value: &str) -> Result<()> {
-        if option_id != "model" {
-            return Err(bad("Unknown option"));
-        }
-        let mut patch = serde_json::Map::new();
-        patch.insert("model".into(), Value::String(value.into()));
-        self.update(&Value::Object(patch)).map(|_| ())
+    pub fn candidate(&self, patch: &Value) -> Result<Settings> {
+        Ok(self.effective(Self::apply(self.own(), patch)?))
     }
 
     fn path(&self, id: &str) -> Result<PathBuf> {
@@ -296,7 +301,7 @@ impl Store {
         self.path(id).is_ok_and(|p| p.is_file())
     }
 
-    pub fn create(&self, id: &str, _first: &[ContentBlock]) -> Result<()> {
+    pub fn create(&self, id: &str) -> Result<()> {
         let path = self.path(id)?;
         let _guard = self.write.lock().unwrap();
         OpenOptions::new()
@@ -311,13 +316,21 @@ impl Store {
     pub(crate) fn append(&self, id: &str, records: &[Record]) -> Result<()> {
         let path = self.path(id)?;
         let _guard = self.write.lock().unwrap();
-        let mut file = OpenOptions::new().append(true).open(path).map_err(internal)?;
+        let mut file = OpenOptions::new()
+            .append(true)
+            .open(path)
+            .map_err(internal)?;
+        let offset = file.metadata().map_err(internal)?.len();
         let mut out = Vec::new();
         for record in records {
             serde_json::to_writer(&mut out, record).map_err(internal)?;
             out.push(b'\n');
         }
-        file.write_all(&out).map_err(internal)
+        if let Err(error) = file.write_all(&out) {
+            let _ = file.set_len(offset);
+            return Err(internal(error));
+        }
+        Ok(())
     }
 
     pub(crate) fn records(&self, id: &str) -> Result<Vec<Record>> {
@@ -355,8 +368,12 @@ impl Store {
         };
         for entry in entries.flatten() {
             let name = entry.file_name().to_string_lossy().into_owned();
-            let Some(id) = name.strip_suffix(".jsonl") else { continue };
-            let Ok(records) = self.records(id) else { continue };
+            let Some(id) = name.strip_suffix(".jsonl") else {
+                continue;
+            };
+            let Ok(records) = self.records(id) else {
+                continue;
+            };
             let first = records.iter().find_map(|r| match &r.kind {
                 ItemKind::UserMessage { content } => Some(content),
                 _ => None,
@@ -373,21 +390,15 @@ impl Store {
                 .ok()
                 .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
                 .map_or(0, |d| d.as_millis() as i64);
-            let updated = records.iter().filter_map(|r| r.ts).max().unwrap_or(modified);
+            let updated = records
+                .iter()
+                .filter_map(|r| r.ts)
+                .max()
+                .unwrap_or(modified);
             let created = records.iter().find_map(|r| r.ts);
             out.push(session_record(id, title, preview, updated, created));
         }
         Ok(out)
-    }
-}
-
-fn choice(value: &str) -> ConfigChoice {
-    ConfigChoice {
-        value: value.into(),
-        name: value.into(),
-        description: None,
-        group: None,
-        danger: false,
     }
 }
 
@@ -396,9 +407,11 @@ fn bad(message: &str) -> AgentError {
 }
 
 fn write_private(path: &std::path::Path, bytes: &[u8]) -> Result<()> {
-    let tmp = path.with_extension("tmp");
-    fs::write(&tmp, bytes).map_err(internal)?;
-    fs::rename(&tmp, path).map_err(internal)
+    let parent = path.parent().expect("model storage directory");
+    let mut tmp = tempfile::NamedTempFile::new_in(parent).map_err(internal)?;
+    tmp.write_all(bytes).map_err(internal)?;
+    tmp.persist(path).map_err(internal)?;
+    Ok(())
 }
 
 pub fn new_id() -> Result<String> {

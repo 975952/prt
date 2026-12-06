@@ -5,16 +5,17 @@ use std::{
     io,
     path::{Path, PathBuf},
     sync::{Arc, Mutex, Weak},
+    time::Duration,
 };
 
 use serde_json::Value;
 use verre_agent_api::{
-    async_trait, gateway_origin, process::SpawnSpec, Agent, AgentError, AgentOptions, EventSink,
-    Result, Session, SessionPage, StartRequest, Transcript,
+    async_trait, gateway_origin, process::{Process, SpawnSpec}, Agent, AgentError, AgentOptions, EventSink,
+    Result, Session, SessionPage, StartRequest, Transcript, WireLog,
 };
 use verre_proto::{
     rpc::{AuthenticateResult, ErrorCode},
-    AgentAuth, AgentCapabilities, AgentInfo, AgentKind, AuthState,
+    AgentAuth, AgentCapabilities, AgentInfo, AgentKind, AuthMethod, AuthState,
 };
 
 mod events;
@@ -27,6 +28,8 @@ pub struct ClaudeAgent {
     spec: Option<SpawnSpec>,
     projects: PathBuf,
     sessions: Mutex<Vec<Weak<ClaudeSession>>>,
+    reader_login: bool,
+    login: Mutex<Weak<Process>>,
 }
 
 impl Default for ClaudeAgent {
@@ -51,6 +54,8 @@ impl Default for ClaudeAgent {
             spec: executable.map(SpawnSpec::new),
             projects: config.map(|dir| dir.join("projects")).unwrap_or_default(),
             sessions: Mutex::default(),
+            reader_login: false,
+            login: Mutex::default(),
         }
     }
 }
@@ -65,7 +70,26 @@ impl ClaudeAgent {
             spec,
             projects: projects.into(),
             sessions: Mutex::default(),
+            reader_login: false,
+            login: Mutex::default(),
         }
+    }
+
+    pub fn with_reader_login(mut self) -> Self {
+        self.reader_login = true;
+        self
+    }
+
+    fn auth(&self, account: Option<&Value>, base_url: Option<&str>, required: bool) -> AgentAuth {
+        let mut auth = account_info(account, base_url, required);
+        if self.reader_login && self.spec.is_some() && auth.state != AuthState::Ok {
+            auth.methods.push(AuthMethod {
+                id: "reader-login".into(),
+                name: "Claude Code".into(),
+                description: None,
+            });
+        }
+        auth
     }
 
     fn spawn_spec(&self) -> Result<&SpawnSpec> {
@@ -193,7 +217,7 @@ impl Agent for ClaudeAgent {
                 .as_ref()
                 .map(|spec| spec.program.display().to_string()),
             version: None,
-            auth: account_info(None, base_url.as_deref().and_then(OsStr::to_str), false),
+            auth: self.auth(None, base_url.as_deref().and_then(OsStr::to_str), false),
             capabilities: AgentCapabilities {
                 image_input: true,
                 mid_turn_input: true,
@@ -249,7 +273,7 @@ impl Agent for ClaudeAgent {
                 .as_ref()
                 .map(|spec| spec.program.display().to_string()),
             version: reply_version(reply),
-            auth: account_info(
+            auth: self.auth(
                 account,
                 base_url.as_deref().and_then(OsStr::to_str),
                 auth_required,
@@ -324,7 +348,29 @@ impl Agent for ClaudeAgent {
         }
     }
 
-    async fn authenticate(&self, _method_id: &str) -> Result<AuthenticateResult> {
+    async fn authenticate(&self, method_id: &str) -> Result<AuthenticateResult> {
+        if self.reader_login && method_id == "reader-login" {
+            let mut login = self.login.lock().unwrap();
+            if login.upgrade().is_none() {
+                let mut spec = self.spec.clone().ok_or_else(|| {
+                    AgentError::new(ErrorCode::AgentUnavailable, "Claude Code executable not found")
+                })?;
+                spec.args.extend(["auth".into(), "login".into()]);
+                let (process, mut stdout) = Process::spawn(spec, Arc::new(WireLog::new(4096)))
+                    .map_err(|error| AgentError::new(ErrorCode::AgentUnavailable, error.to_string()))?;
+                let process = Arc::new(process);
+                *login = Arc::downgrade(&process);
+                tokio::spawn(async move {
+                    let drain = tokio::spawn(async move { while stdout.recv().await.is_some() {} });
+                    let _ = tokio::time::timeout(Duration::from_secs(180), process.wait()).await;
+                    drain.abort();
+                });
+            }
+            return Ok(AuthenticateResult {
+                message: Some("Complete Claude Code sign-in in your browser".into()),
+                ..Default::default()
+            });
+        }
         Err(AgentError::new(
             ErrorCode::AuthRequired,
             "Sign in using Claude Code's native terminal: claude auth login",
@@ -432,6 +478,10 @@ impl Agent for ClaudeAgent {
     }
 
     async fn shutdown(&self) {
+        let login = self.login.lock().unwrap().upgrade();
+        if let Some(process) = login {
+            let _ = process.kill().await;
+        }
         let sessions = std::mem::take(&mut *self.sessions.lock().unwrap());
         for session in sessions.into_iter().filter_map(|session| session.upgrade()) {
             session.detach().await;

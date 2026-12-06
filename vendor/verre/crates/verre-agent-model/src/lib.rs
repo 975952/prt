@@ -8,45 +8,30 @@
 //! read from, or written to, another application's history.
 use std::{
     collections::BTreeMap,
-    path::{Path, PathBuf},
-    sync::{
-        atomic::{AtomicBool, Ordering},
-        Arc, Mutex, OnceLock,
-    },
+    path::Path,
+    sync::{Arc, Mutex},
 };
 
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
-use tokio::sync::Mutex as AsyncMutex;
+use tokio::sync::watch;
 use verre_agent_api::{
-    async_trait, Agent, AgentError, AgentOptions, EventSink, ItemDraft, Result, SessionEvent,
-    SessionPage, SessionRecord, Session as AgentSession, StartRequest, Transcript, WireLog,
+    async_trait, Agent, AgentError, AgentOptions, EventSink, ItemDraft, Result,
+    Session as AgentSession, SessionEvent, SessionPage, SessionRecord, StartRequest, Transcript,
+    WireLog,
 };
 use verre_proto::{
-    rpc::{AuthenticateResult, ErrorCode, RequestResolution},
-    AgentAuth, AgentCapabilities, AgentInfo, AgentKind, AuthMethod, AuthState, ConfigOption,
-    ContentBlock, ItemKind, StopReason, ThreadSource, ThreadStatus, TokenUsage,
+    rpc::{AuthenticateResult, ErrorCode},
+    AgentAuth, AgentCapabilities, AgentInfo, AgentKind, AuthState, ConfigOption, ContentBlock,
+    ItemKind, RequestResolution, StopReason, ThreadSource, ThreadStatus, TokenUsage,
 };
 
 mod store;
 mod turn;
 
 pub use store::{Settings, Store};
+pub use turn::test_connection;
 
 pub const AGENT_ID: &str = "model";
-
-static STORE: OnceLock<Arc<Store>> = OnceLock::new();
-
-/// Called by the host before the registry is built. `overrides` holds what the user typed in the
-/// reader; `base` is the reader's own configuration, reused when nothing was typed.
-pub fn configure(root: PathBuf, base: PathBuf) -> Arc<Store> {
-    let store = Arc::new(Store::new(root, base));
-    STORE.get_or_init(|| store.clone()).clone()
-}
-
-pub fn store() -> Option<Arc<Store>> {
-    STORE.get().cloned()
-}
 
 pub struct ModelAgent {
     store: Arc<Store>,
@@ -73,11 +58,7 @@ impl ModelAgent {
                 } else {
                     AuthState::Required
                 },
-                methods: vec![AuthMethod {
-                    id: "configure".into(),
-                    name: "Model endpoint".into(),
-                    description: Some("Enter the endpoint, key and model name".into()),
-                }],
+                methods: Vec::new(),
                 account: settings.account_label(),
                 provider: None,
                 endpoint: settings.endpoint_label(),
@@ -122,10 +103,7 @@ impl Agent for ModelAgent {
     }
 
     fn process_auth(&self) -> Option<AuthState> {
-        self.store
-            .settings()
-            .usable()
-            .then_some(AuthState::Ok)
+        Some(self.info_now().auth.state)
     }
 
     async fn options(
@@ -133,10 +111,7 @@ impl Agent for ModelAgent {
         _cwd: Option<&Path>,
         _selected: &BTreeMap<String, String>,
     ) -> Result<AgentOptions> {
-        Ok(AgentOptions {
-            options: self.store.options(),
-            commands: Vec::new(),
-        })
+        Ok(AgentOptions::default())
     }
 
     async fn list(&self, _cursor: Option<String>) -> Result<SessionPage> {
@@ -169,9 +144,9 @@ impl Agent for ModelAgent {
     async fn start(&self, req: StartRequest, sink: EventSink) -> Result<Arc<dyn AgentSession>> {
         let settings = self.store.require()?;
         let id = store::new_id()?;
-        self.store.create(&id, &req.content)?;
+        self.store.create(&id)?;
         let session = Arc::new(ModelSession::new(id, self.store.clone(), sink));
-        session.begin(settings, req.content, req.options);
+        session.begin(settings, req.content)?;
         Ok(session)
     }
 
@@ -198,15 +173,13 @@ impl Agent for ModelAgent {
     async fn shutdown(&self) {}
 }
 
+#[derive(Clone)]
 struct ModelSession {
     id: String,
     store: Arc<Store>,
     sink: EventSink,
     log: Arc<WireLog>,
-    cancel: Arc<AtomicBool>,
-    /// One turn at a time, so a queued prompt cannot interleave with the running request.
-    turn: Arc<AsyncMutex<()>>,
-    running: Arc<Mutex<bool>>,
+    running: Arc<Mutex<Option<watch::Sender<bool>>>>,
 }
 
 impl ModelSession {
@@ -216,53 +189,48 @@ impl ModelSession {
             store,
             sink,
             log: Arc::new(WireLog::new(256 * 1024)),
-            cancel: Arc::new(AtomicBool::new(false)),
-            turn: Arc::new(AsyncMutex::new(())),
-            running: Arc::new(Mutex::new(false)),
+            running: Arc::new(Mutex::new(None)),
         }
     }
 
-    fn begin(
-        self: &Arc<Self>,
-        settings: Settings,
-        content: Vec<ContentBlock>,
-        options: BTreeMap<String, String>,
-    ) {
+    fn begin(&self, settings: Settings, content: Vec<ContentBlock>) -> Result<()> {
+        let mut running = self.running.lock().unwrap();
+        if running.is_some() {
+            return Err(AgentError::new(
+                ErrorCode::Busy,
+                "The model is still answering",
+            ));
+        }
+        let (cancel, stopped) = watch::channel(false);
+        *running = Some(cancel);
         let session = self.clone();
-        *self.running.lock().unwrap() = true;
-        let _ = self.sink.send(SessionEvent::Status(ThreadStatus::Running));
+        self.emit(SessionEvent::Status(ThreadStatus::Running));
         tokio::spawn(async move {
-            let guard = session.turn.clone();
-            let _turn = guard.lock().await;
-            session.cancel.store(false, Ordering::SeqCst);
-            let result = turn::run(&session, settings, content, options).await;
-            *session.running.lock().unwrap() = false;
-            if let Err(error) = result {
-                session.fail(error);
+            if let Err(error) = turn::run(&session, settings, content, stopped).await {
+                let id = store::turn_id(
+                    &session.id,
+                    session.store.turns(&session.id).saturating_sub(1),
+                );
+                session.emit(SessionEvent::Item(ItemDraft::turn_end(
+                    &id,
+                    StopReason::Error,
+                    Some(store::now()),
+                    None,
+                    None,
+                )));
+                session.emit(SessionEvent::Item(Record::failure(&id, error).draft()));
             }
+            let mut running = session.running.lock().unwrap();
+            *running = None;
+            session.emit(SessionEvent::Status(ThreadStatus::Idle));
         });
+        Ok(())
     }
 
-    fn fail(&self, error: AgentError) {
-        let turn_id = store::turn_id(&self.id, self.store.turns(&self.id));
-        self.emit(SessionEvent::Item(ItemDraft {
-            id: format!("{turn_id}:error"),
-            ts: Some(store::now()),
-            turn_id: Some(turn_id.clone()),
-            kind: ItemKind::Notice {
-                level: verre_proto::NoticeLevel::Error,
-                text: error.message.clone(),
-                detail: None,
-            },
-        }));
-        self.emit(SessionEvent::Item(ItemDraft::turn_end(
-            &turn_id,
-            StopReason::Error,
-            Some(store::now()),
-            None,
-            None,
-        )));
-        self.emit(SessionEvent::Status(ThreadStatus::Idle));
+    fn cancel(&self) {
+        if let Some(cancel) = self.running.lock().unwrap().as_ref() {
+            cancel.send_replace(true);
+        }
     }
 
     fn emit(&self, event: SessionEvent) {
@@ -276,44 +244,24 @@ impl AgentSession for ModelSession {
         &self.id
     }
 
-    fn initial_options(&self) -> Option<AgentOptions> {
-        Some(AgentOptions {
-            options: self.store.options(),
-            commands: Vec::new(),
-        })
-    }
-
-    fn current_options(&self) -> Option<Vec<ConfigOption>> {
-        Some(self.store.options())
-    }
-
     fn can_send_during_turn(&self, _content: &[ContentBlock], _awaiting_input: bool) -> bool {
         false
     }
 
     async fn send(&self, content: Vec<ContentBlock>) -> Result<()> {
-        let settings = self.store.require()?;
-        let session: Arc<ModelSession> = Arc::new(ModelSession {
-            id: self.id.clone(),
-            store: self.store.clone(),
-            sink: self.sink.clone(),
-            log: self.log.clone(),
-            cancel: self.cancel.clone(),
-            turn: self.turn.clone(),
-            running: self.running.clone(),
-        });
-        session.begin(settings, content, BTreeMap::new());
-        Ok(())
+        self.begin(self.store.require()?, content)
     }
 
     async fn interrupt(&self) -> Result<()> {
-        self.cancel.store(true, Ordering::SeqCst);
+        self.cancel();
         Ok(())
     }
 
-    async fn set_option(&self, option_id: &str, value: &str) -> Result<Vec<ConfigOption>> {
-        self.store.set_option(option_id, value)?;
-        Ok(self.store.options())
+    async fn set_option(&self, _option_id: &str, _value: &str) -> Result<Vec<ConfigOption>> {
+        Err(AgentError::new(
+            ErrorCode::BadRequest,
+            "Set the model in AI chat settings",
+        ))
     }
 
     async fn respond(&self, _request_id: &str, _resolution: RequestResolution) -> Result<()> {
@@ -324,7 +272,7 @@ impl AgentSession for ModelSession {
     }
 
     async fn detach(&self) {
-        self.cancel.store(true, Ordering::SeqCst);
+        self.cancel();
     }
 
     fn wire_log(&self) -> Arc<WireLog> {
@@ -353,6 +301,19 @@ pub(crate) struct Record {
 }
 
 impl Record {
+    fn failure(turn_id: &str, error: AgentError) -> Self {
+        Self {
+            id: format!("{turn_id}:error"),
+            ts: Some(store::now()),
+            turn_id: Some(turn_id.into()),
+            kind: ItemKind::Notice {
+                level: verre_proto::NoticeLevel::Error,
+                text: error.message,
+                detail: None,
+            },
+        }
+    }
+
     pub fn draft(&self) -> ItemDraft {
         ItemDraft {
             id: self.id.clone(),
@@ -363,7 +324,13 @@ impl Record {
     }
 }
 
-pub(crate) fn session_record(id: &str, title: String, preview: Option<String>, updated_at: i64, created_at: Option<i64>) -> SessionRecord {
+pub(crate) fn session_record(
+    id: &str,
+    title: String,
+    preview: Option<String>,
+    updated_at: i64,
+    created_at: Option<i64>,
+) -> SessionRecord {
     SessionRecord {
         native_id: id.to_owned(),
         title,

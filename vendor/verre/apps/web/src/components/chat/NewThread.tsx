@@ -8,6 +8,8 @@ import { cn } from "~/lib/utils";
 import { getPrefs, rememberAgentOption, resolveSavedAgentOptions, savePrefs, usePrefs } from "~/state/prefs";
 import { actions, useStore } from "~/state/store";
 import { errorMessage, toast } from "~/state/toast";
+import { readerOrigin } from "~/lib/readerHost";
+import { loadReaderAi, readerAgentId, useReaderAi } from "~/state/reader-ai";
 import { AgentIcon } from "../AgentIcon";
 import { ProjectMonogram } from "../ProjectMonogram";
 import { SignInMethods } from "../SignIn";
@@ -26,8 +28,10 @@ function usable(agent: AgentInfo) {
   return agent.installed && !agent.error;
 }
 
-export function NewThread({ projectPath, agentId: routeAgent }: { projectPath: string | null; agentId: string | null }) {
+export function NewThread({ projectPath: routeProject, agentId: routeAgent }: { projectPath: string | null; agentId: string | null }) {
   const t = useT();
+  const readerConfig = useReaderAi((s) => s.config);
+  const projectPath = readerOrigin ? null : routeProject;
   const agents = useStore((s) => s.agents);
   const agentsLoading = useStore((s) => s.agentsLoading);
   const settings = useStore((s) => s.settings);
@@ -58,13 +62,13 @@ export function NewThread({ projectPath, agentId: routeAgent }: { projectPath: s
     if (routeAgent) setAgentId(routeAgent);
   }, [routeAgent]);
 
-  const agent =
+  const agent = readerOrigin ? agents.find((a) => a.id === readerAgentId(readerConfig) && usable(a)) : (
     agents.find((a) => a.id === agentId && isEnabled(a.id) && usable(a)) ??
     agents.find((a) => isEnabled(a.id) && usable(a) && a.auth.state !== "required") ??
     agents.find((a) => isEnabled(a.id) && usable(a)) ??
     agents.find((a) => a.id === agentId && usable(a)) ??
     agents.find((a) => usable(a) && a.auth.state !== "required") ??
-    agents.find(usable);
+    agents.find(usable));
   const visibleProjects = useMemo(() => {
     return projects
       .filter((p) => p.exists && !p.hidden && !isScratchOrTempPath(p.path) && !isQuickChatFolder(p.path, projects, app))
@@ -310,15 +314,19 @@ export function NewThread({ projectPath, agentId: routeAgent }: { projectPath: s
     }
   };
 
-  const needsSignIn = agent?.auth.state === "required";
+  const modelApi = !!readerOrigin && readerConfig?.mode === "api";
+  const needsSignIn = !modelApi && agent?.auth.state === "required";
   const remoteClient = useStore((s) => s.app?.remoteClient ?? false);
   const unknownFolder = remoteClient && !!effectiveCwd && !selectedProject;
-  const sendBlocked = needsSignIn ? t("composer.needsSignIn")
+  const setupBlocked = !!readerOrigin && (!agent || (modelApi && !readerConfig?.effective.available));
+  const sendBlocked = setupBlocked ? t("reader.aiNeedsSetup")
+    : modelApi ? null
+    : needsSignIn ? t("composer.needsSignIn")
     : unknownFolder ? t("remote.knownProject")
       : missingFolder ? t("sidebar.missing")
         : loadingOptions || optionsReadyFor !== optionContext ? t("common.loading")
           : missingModel ? t("composer.modelUnavailable") : null;
-  const agentName = agent?.name ?? "";
+  const agentName = modelApi ? readerConfig!.effective.model || t("reader.aiApi") : agent?.name ?? "";
   const sidebarCollapsed = useSidebarCollapsed();
   const integratedTitleBar = useIntegratedTitleBar();
   const drag = useWindowDragProps();
@@ -352,7 +360,7 @@ export function NewThread({ projectPath, agentId: routeAgent }: { projectPath: s
               ) : null}
             </>
           ) : (
-            <h1 className="text-2xl font-semibold tracking-tight text-foreground max-sm:text-xl">{t("new.title")}</h1>
+            <h1 className="text-2xl font-semibold tracking-tight text-foreground max-sm:text-xl">{t(readerOrigin ? "reader.aiNew" : "new.title")}</h1>
           )}
         </div>
         {needsSignIn && agent ? <SignInCard key={agent.id} agent={agent} /> : null}
@@ -365,7 +373,7 @@ export function NewThread({ projectPath, agentId: routeAgent }: { projectPath: s
           commands={commands}
           onOptionChange={changeOption}
           onSubmit={async (content) => {
-            if (!agent) return;
+            if (!agent) throw new Error(t("reader.aiNeedsSetup"));
             const changed: Record<string, string> = {};
             for (const [id, value] of Object.entries(overrides)) {
               const option = options.find((o) => o.id === id);
@@ -374,21 +382,25 @@ export function NewThread({ projectPath, agentId: routeAgent }: { projectPath: s
             savePrefs({ lastAgent: agent.id, ...(realProjectCwd ? { lastProject: realProjectCwd } : {}) });
             await actions.start(agent.id, effectiveCwd ?? "", content, changed);
           }}
-          imageInput={agent?.capabilities.imageInput ?? false}
+          imageInput={agent?.capabilities.imageInput ?? !!readerOrigin}
           agent={agent}
-          readOnly={!agent}
+          readOnly={!readerOrigin && !agent}
           sendBlocked={sendBlocked}
           placeholder={t("composer.placeholderNew", { agent: agentName || t("composer.agent") })}
           autoFocus
           leading={
             <>
-              <AgentPicker
+              {readerOrigin ? (
+                <button type="button" className={composerControlClass} onClick={() => void loadReaderAi(true)}>
+                  <SettingsIcon /><span>{agentName || t("reader.aiSettings")}</span>
+                </button>
+              ) : <AgentPicker
                 agents={pickerAgents.length > 0 ? pickerAgents : agents}
                 current={agent}
                 loading={agentsLoading}
                 onChange={setAgentId}
-              />
-              {loadingOptions ? <Spinner className="mx-1.5 size-3.5 text-muted-foreground" /> : null}
+              />}
+              {loadingOptions && !modelApi ? <Spinner className="mx-1.5 size-3.5 text-muted-foreground" /> : null}
               {needsSession && !loadingOptions && agent ? (
                 <button
                   type="button"
@@ -411,7 +423,7 @@ export function NewThread({ projectPath, agentId: routeAgent }: { projectPath: s
               ) : null}
             </>
           }
-          below={
+          below={readerOrigin ? null :
             <div className="flex min-w-0 flex-wrap items-center gap-1">
               <ProjectPicker
                 projects={visibleProjects}

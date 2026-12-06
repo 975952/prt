@@ -27,6 +27,7 @@ import type { ContentBlock, ThreadSummary } from "~/api/types";
 import { useT } from "~/i18n";
 import { basename, tildePath } from "~/lib/format";
 import { formatShortcut, useBinding } from "~/lib/keyboard";
+import { readerOrigin } from "~/lib/readerHost";
 import { cn, copyText } from "~/lib/utils";
 import { type OpenThread, actions, useIsLocalDesktop, useStore } from "~/state/store";
 import { rememberAgentOption, usePrefs } from "~/state/prefs";
@@ -327,7 +328,7 @@ function ThreadHeader({ thread, threadId }: { thread: OpenThread | undefined; th
   const [editing, setEditing] = useState(false);
   const drag = useWindowDragProps();
   const chromeClass = useHeaderChromeClass("main");
-  const cwd = summary.cwd?.trim() ? summary.cwd : null;
+  const cwd = !readerOrigin && summary.cwd?.trim() ? summary.cwd : null;
   const quickChat = isQuickChatFolder(cwd, projects, app);
   const branch = useStore((s) => (cwd && !quickChat ? s.gitStatus[cwd]?.branch : null));
   const worktrees = useStore((s) => (cwd && !quickChat ? s.worktrees[cwd] : undefined));
@@ -529,7 +530,7 @@ function ThreadComposer({ thread }: { thread: OpenThread }) {
     <Composer
       draftKey={summary.id}
       agentName={agentName}
-      cwd={summary.cwd}
+      cwd={readerOrigin ? null : summary.cwd}
       options={thread.options}
       commands={commands}
       queue={thread.queue}

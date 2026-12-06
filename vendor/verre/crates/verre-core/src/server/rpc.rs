@@ -76,7 +76,7 @@ impl StartReceipts {
 fn delivery_unknown() -> AgentError {
     AgentError::new(
         ErrorCode::DeliveryUnknown,
-        "Verre could not confirm delivery. Check the thread history before sending again.",
+        "Check the conversation history before trying to send the message again.",
     )
 }
 
@@ -168,7 +168,32 @@ async fn call(
     if !connection.hello && method != "app.hello" {
         return Err(bad_request("Call app.hello first"));
     }
+    if core.is_reader() && (client.remote()
+        || method.starts_with("remote.")
+        || method.starts_with("workspace.")
+        || method.starts_with("fs.")
+        || matches!(method, "projects.add" | "projects.remove" | "projects.update"
+            | "settings.update" | "app.checkUpdate" | "app.installUpdate"))
+    {
+        return Err(bad_request("This operation is unavailable in PRT AI Chat"));
+    }
     match method {
+        #[cfg(feature = "reader")]
+        "reader.settings" | "reader.configure" | "reader.testModel" => {
+            client.desktop()?;
+            let model = core.registry().reader_model().ok_or_else(|| bad_request("PRT AI Chat is unavailable"))?;
+            match method {
+                "reader.settings" => output(model.public()),
+                "reader.configure" => {
+                    model.update(&params)?;
+                    output(model.public())
+                }
+                _ => {
+                    verre_agent_model::test_connection(model.candidate(&params)?).await?;
+                    empty()
+                }
+            }
+        }
         "app.hello" => {
             if connection.hello {
                 return Err(bad_request("app.hello already completed"));
@@ -197,7 +222,9 @@ async fn call(
         }
         "agents.options" => {
             let mut params: AgentOptionsParams = parse(params)?;
-            if client.remote() {
+            if core.is_reader() {
+                params.cwd = None;
+            } else if client.remote() {
                 params.cwd = match params
                     .cwd
                     .as_deref()
@@ -212,6 +239,9 @@ async fn call(
         }
         "agents.mentions" => {
             let mut params: AgentMentionsParams = parse(params)?;
+            if core.is_reader() {
+                return output(AgentMentionsResult { targets: Vec::new() });
+            }
             if client.remote() {
                 params.cwd = checked_cwd(state, &params.cwd)?;
             }
@@ -277,7 +307,7 @@ async fn call(
                         let result = tokio::select! {
                             biased;
                             _ = stopping.wait_for(|stopping| *stopping) => {
-                                Err(AgentError::new(ErrorCode::Busy, "Verre is shutting down"))
+                                Err(AgentError::new(ErrorCode::Busy, "AI chat is closing"))
                             }
                             result = core.start(params) => result.map(|(summary, _)| summary.id),
                         };
@@ -335,7 +365,7 @@ async fn call(
                     tokio::select! {
                         biased;
                         _ = stopping.wait_for(|stopping| *stopping) => {
-                            Err(AgentError::new(ErrorCode::Busy, "Verre is shutting down"))
+                            Err(AgentError::new(ErrorCode::Busy, "AI chat is closing"))
                         }
                         result = thread.send(params.content, Some(key)) => result,
                     }
@@ -489,7 +519,10 @@ async fn call(
         }
         "settings.get" => {
             let mut settings = core.home.settings();
-            if client.remote() {
+            if core.is_reader() {
+                settings.agents.clear();
+                settings.custom_acp_agents.clear();
+            } else if client.remote() {
                 for agent in settings.agents.values_mut() {
                     agent
                         .env

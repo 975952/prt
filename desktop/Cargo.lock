@@ -3609,6 +3609,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "verre-agent-model"
+version = "0.6.1"
+dependencies = [
+ "futures-util",
+ "getrandom 0.3.4",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "verre-agent-api",
+ "verre-proto",
+]
+
+[[package]]
 name = "verre-core"
 version = "0.6.1"
 dependencies = [
@@ -3640,6 +3655,7 @@ dependencies = [
  "verre-agent-api",
  "verre-agent-claude",
  "verre-agent-codex",
+ "verre-agent-model",
  "verre-proto",
  "verre-store-antigravity",
  "windows-sys 0.61.2",

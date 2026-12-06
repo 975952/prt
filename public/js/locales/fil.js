@@ -1,5 +1,13 @@
 // Filipino interface catalog. Chinese source strings are stable keys.
 export const fil = {
+  "AI 对话": "AI Chat",
+  "对话设置": "Mga setting ng AI chat",
+  "加入当前对话": "Idagdag sa kasalukuyang usapan",
+  "已添加引用": "Nakalakip na ang sipi",
+  "已添加截图": "Nakalakip na ang screenshot",
+  "正在启动 AI 对话…": "Sinisimulan ang AI Chat…",
+  "AI 对话连接中断，请重新连接。": "Naputol ang koneksyon sa AI Chat. Kumonekta muli.",
+  "请先打开题目所在的 PDF，或附上题图。": "Buksan ang PDF ng pagsasanay o ilakip ang diagram nito.",
   "请先打开题目所在的 PDF，或在 Verre 中附上题图。": "Buksan ang PDF ng pagsasanay o ilakip ang diagram nito sa Verre.",
   "无法读取 PDF 页面，请重试。": "Hindi mabasa ang pahina ng PDF. Subukan muli.",
   "无法定位题图 {0}，请指定 PDF 页码或附上题图。": "Hindi matukoy ang pahina ng diagram {0}. Tukuyin ang pahina ng PDF o ilakip ang diagram.",

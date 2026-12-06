@@ -1,6 +1,14 @@
 // Source-language keys keep Chinese copy readable at each call site.
 // Parameters are positional and never translated, including user names and paper text.
 export const en = {
+  "AI 对话": "AI Chat",
+  "对话设置": "AI settings",
+  "加入当前对话": "Add to current chat",
+  "已添加引用": "Passage attached",
+  "已添加截图": "Screenshot attached",
+  "正在启动 AI 对话…": "Starting AI Chat…",
+  "AI 对话连接中断，请重新连接。": "AI Chat disconnected. Reconnect to continue.",
+  "请先打开题目所在的 PDF，或附上题图。": "Open the PDF containing the exercise or attach its diagram.",
   "请先打开题目所在的 PDF，或在 Verre 中附上题图。": "Open the PDF containing the exercise or attach its diagram in Verre.",
   "无法读取 PDF 页面，请重试。": "Could not read the PDF page. Please try again.",
   "无法定位题图 {0}，请指定 PDF 页码或附上题图。": "Could not locate figure {0}. Specify the PDF page or attach the figure.",

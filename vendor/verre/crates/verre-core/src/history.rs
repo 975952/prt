@@ -186,6 +186,10 @@ impl WatchState {
 
 impl Core {
     pub(crate) async fn history_worker(self: Arc<Self>) {
+        if self.is_reader() {
+            self.live_index_worker().await;
+            return;
+        }
         let mut workers = JoinSet::new();
         workers.spawn(self.clone().live_index_worker());
         let mut changed = self.registry_changed.subscribe();

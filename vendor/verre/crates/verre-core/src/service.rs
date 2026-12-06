@@ -33,6 +33,7 @@ pub struct WindowTheme {
 }
 
 pub struct Core {
+    reader: bool,
     registry: RwLock<Arc<Registry>>,
     pub(crate) registry_changed: watch::Sender<()>,
     theme: watch::Sender<WindowTheme>,
@@ -70,6 +71,27 @@ impl Core {
             home.log(&format!("Index unavailable: {error}"));
             Index::temporary()
         });
+        Self::with_index(home, registry, store, false)
+    }
+
+    #[cfg(feature = "reader")]
+    pub fn new_reader(home: Home, registry: Registry) -> Result<Arc<Self>> {
+        let root = home.root().join("reader-history");
+        std::fs::create_dir_all(&root).map_err(internal)?;
+        if std::fs::canonicalize(&root).map_err(internal)?
+            != std::fs::canonicalize(home.root()).map_err(internal)?.join("reader-history")
+        {
+            return Err(internal("Conversation storage redirects outside PRT"));
+        }
+        let store = Index::open_reader(&root)?;
+        Ok(Self::with_index(home, registry, store, true))
+    }
+
+    pub(crate) fn is_reader(&self) -> bool {
+        self.reader
+    }
+
+    fn with_index(home: Home, registry: Registry, store: Index, reader: bool) -> Arc<Self> {
         let local_prefs = home.prefs("local");
         let theme = watch::channel(window_theme(&local_prefs)).0;
         let language = watch::channel(window_language(&local_prefs)).0;
@@ -92,9 +114,14 @@ impl Core {
                 crate::voice::cleanup_stale_temp(&voice_root, Some(Duration::from_secs(1800)));
             }
         }
-        let external_rate_limits = rate_limits::load(home.root()).unwrap_or_default();
+        let external_rate_limits = if reader {
+            rate_limits::Feed::default()
+        } else {
+            rate_limits::load(home.root()).unwrap_or_default()
+        };
         Arc::new(Self {
             home,
+            reader,
             registry: RwLock::new(Arc::new(registry)),
             registry_changed: watch::channel(()).0,
             theme,
@@ -391,7 +418,7 @@ impl Core {
     }
 
     pub(crate) fn check_agent_enabled(&self, id: &str) -> Result<()> {
-        if self
+        if !self.reader && self
             .home
             .settings()
             .agents
@@ -1471,6 +1498,9 @@ impl Core {
     }
 
     pub(crate) fn projects(&self) -> Result<Vec<Project>> {
+        if self.reader {
+            return Ok(Vec::new());
+        }
         let mut projects = BTreeMap::new();
         for activity in self.store.projects(&self.overlay_json()?)? {
             let mut project = project_at(activity.path.clone());

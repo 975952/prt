@@ -44,6 +44,8 @@ import {
 } from "~/lib/notifications";
 import { connectPrefs, type Filters, flushPrefs, getPrefs, getStoredUnreadCompleted, type PrefsData, resolvedLanguage, sanitizeFilters, savePrefs, saveUnreadCompleted, setSidebarCollapsed, usePrefs } from "./prefs";
 import { errorMessage, toast } from "./toast";
+import { readerOrigin } from "~/lib/readerHost";
+import { loadReaderAi } from "./reader-ai";
 
 export interface OpenThread {
   summary: ThreadSummary;
@@ -693,6 +695,7 @@ export function isExcludedCodexThread(thread: Pick<ThreadSummary, "agentId" | "o
 
 /** Sidebar lists hold root threads only, so child sessions never eat into a page. */
 function rootListParams() {
+  if (readerOrigin) return { includeArchived: true, includeChildren: false, includeInternal: false };
   const { showInternal, sources } = get().filters;
   return {
     includeArchived: true,
@@ -797,12 +800,13 @@ export function startSync() {
         .catch(() => undefined);
     }
     if (status !== "open") return;
+    if (readerOrigin) void loadReaderAi();
     reportPresence();
     if (info?.remoteClient) void syncPush(resolvedLanguage(usePrefs.getState().language)).catch(() => undefined);
     lastBadgeCount = null;
     syncBadge();
     void syncLists().catch((error) => toast.error(errorMessage(error)));
-    if (info && !info.remoteClient && !updateCheckDone && !updateCheckTimer) {
+    if (!readerOrigin && info && !info.remoteClient && !updateCheckDone && !updateCheckTimer) {
       updateCheckTimer = setTimeout(() => {
         updateCheckTimer = null;
         if (get().connection !== "open" || get().app?.remoteClient) return;
@@ -1042,6 +1046,10 @@ const closeAfterOpen = new Set<string>();
 
 export const actions = {
   navigate(route: Route, replace = false) {
+    if (readerOrigin && route.view === "settings") {
+      void loadReaderAi(true);
+      return;
+    }
     const url = routeToUrl(route);
     if (replace) history.replaceState(null, "", url);
     else if (url !== `${location.pathname}${location.search}`) history.pushState(null, "", url);

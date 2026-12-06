@@ -103,7 +103,7 @@ function nextFrame(ms = 120) {
 /** AI 区的分块定义。默认一个都不显示，用到哪块就自动出现，也可以手动增删。 */
 const AI_BLOCKS = [
   { id: 'translate', title: tr("译文"), hint: tr("翻译选文、粘贴的文字或截图") },
-  { id: 'chat', title: 'Verre', hint: tr("围绕论文提问，或选中一段文字深入讨论") },
+  { id: 'chat', title: tr("AI 对话"), hint: tr("围绕论文提问，或选中一段文字深入讨论") },
 ];
 
 
@@ -181,7 +181,7 @@ const PANEL_DEFS = [
   // 但会被 normalizeLeftPanels() 收敛成「只有一块可见」。
   { id: 'relations', title: tr("参考文献"), dock: 'left', visible: false, collapsed: true },
   { id: 'translate', title: tr("译文"), dock: 'right', visible: false },
-  { id: 'chat', title: 'Verre', dock: 'right', visible: false },
+  { id: 'chat', title: tr("AI 对话"), dock: 'right', visible: false },
 ];
 const PANEL_IDS = PANEL_DEFS.map((d) => d.id);
 /** 右栏面板 id（顺序与旧 AI_BLOCKS 一致，兼容老 reader.ai 的 order 数组） */
@@ -3257,12 +3257,13 @@ async function verreReaderContext(question, { source, hasUserImage = false } = {
   if (target.status === 'missing') throw new Error(tr("书架中未找到「{0}」，请确认文件名或导入该文件。", target.query));
   if (target.invalidPage) throw new Error(tr("页码必须是大于 0 的整数。"));
   const paper = target.paper || focus;
+  const parts = [`Answer language: ${responseLanguage()}`], images = [];
+  if (hasUserImage) parts.push('Use the attached image as evidence. If the drawing or a label is unreadable, say which detail is missing.');
   if (!paper && !target.targets?.length) {
-    if (!hasUserImage && (target.page || refersToPdfFigure(question))) throw new Error(tr('请先打开题目所在的 PDF，或在 Verre 中附上题图。'));
-    return '';
+    if (!hasUserImage && (target.page || refersToPdfFigure(question))) throw new Error(tr('请先打开题目所在的 PDF，或附上题图。'));
+    return { text: parts.join('\n\n'), images };
   }
   const targets = target.targets || [{ paper, page: target.page || (selected?.paperId === paper.paperId ? source?.page : null) }];
-  const parts = [`Answer language: ${responseLanguage()}`], images = [];
   for (const item of targets) {
     const doc = item.paper, same = current?.paperId === doc.paperId && current?.documentRevision === doc.documentRevision;
     const page = item.page || (same ? screenPage : 1);
@@ -3270,7 +3271,7 @@ async function verreReaderContext(question, { source, hasUserImage = false } = {
     if (page > reader.numPages) throw new RangeError(tr("《{0}》只有 {1} 个 PDF 页面，请核对指定页码 {2}。", doc.name, reader.numPages, page));
     const [evidence, location] = await Promise.all([
       verrePageEvidence({ question, selectedText: selected && selected.paperId === doc.paperId ? source.text : '', page,
-        explicitPage: !!item.page, visibleDocument: same, namedDocument: target.explicit, hasUserImage,
+        explicitPage: !!item.page, namedDocument: target.explicit, hasUserImage,
         reader: { getPageText: n => reader.getPageText(n), capturePageImage: (n, opts) => paperAccess.renderPageImage(doc.url, n, opts) },
         search: (number, matchPage) => paperAccess.search(doc.url, number, { matchPage, maxHits: 2, timeBudgetMs: 4000 }) }),
       integrationRequest('verre-document', { paperId: doc.paperId, documentRevision: doc.documentRevision }).catch(() => null),
@@ -6858,7 +6859,7 @@ function showBubble(sel) {
   const add = b.querySelector('button[data-act="add"]');
   if (add) {
     const label = add.querySelector('span');
-    if (label) label.textContent = 'Verre';
+    if (label) label.textContent = tr("加入当前对话");
     add.title = right
       ? tr("加入问答区：可以继续加多段文字（不改正文选区）")
       : tr("加入对话：可以连续加多段文字，也可以加图片 (Q)");

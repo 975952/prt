@@ -86,13 +86,13 @@ export function createVerrePanel({ doc = document, host = window, request = inte
   }
   function failed() {
     loaded = ready = false;
-    const message = tr('Verre 连接中断，请重新连接。');
+    const message = tr('AI 对话连接中断，请重新连接。');
     notice(message, true);
     for (const job of jobs.values()) job.finish(null, new Error(message));
   }
   function connect() {
     if (connecting) return connecting;
-    notice(tr('正在连接 Verre…'));
+    notice(tr('正在启动 AI 对话…'));
     connecting = (async () => {
       const { url } = await request('verre-panel', {}, { signal: AbortSignal.timeout(20000) });
       const src = validateVerrePanelUrl(url, host.location.origin);
@@ -100,7 +100,7 @@ export function createVerrePanel({ doc = document, host = window, request = inte
       loaded = ready = false;
       origin = new URL(src).origin;
       frame = doc.createElement('iframe');
-      frame.title = 'Verre'; frame.referrerPolicy = 'no-referrer';
+      frame.title = tr('AI 对话'); frame.referrerPolicy = 'no-referrer';
       frame.setAttribute('sandbox', 'allow-scripts allow-same-origin allow-forms allow-popups allow-downloads');
       frame.src = src + '&prtOrigin=' + encodeURIComponent(host.location.origin) + '&prtLang=' + encodeURIComponent(locale);
       frames.replaceChildren(frame);
@@ -152,7 +152,7 @@ export function createVerrePanel({ doc = document, host = window, request = inte
   async function complete({ messages, signal }) {
     signal?.throwIfAborted();
     if ((!frame || (!retry.hidden && !loaded)) && !await connect()) {
-      throw new Error(tr('Verre 连接中断，请重新连接。'));
+      throw new Error(tr('AI 对话连接中断，请重新连接。'));
     }
     return new Promise((resolve, reject) => {
       const id = crypto.randomUUID();
@@ -179,8 +179,9 @@ export function createVerrePanel({ doc = document, host = window, request = inte
       ready = msg.ready === true;
       if (ready) void pump();
     } else if (msg?.type === 'verre/prt-receipt' && activeItem && activeItem.id === msg.id) {
+      const { source, passage, image } = activeItem;
       host.clearTimeout(receiptTimer); queue.shift(); activeItem = null;
-      notice(msg.error || (msg.drafted ? tr('原文已加入 Verre 草稿。') : ''));
+      notice(msg.error || (msg.drafted ? (source || passage ? tr('已添加引用') : image ? tr('已添加截图') : '') : ''));
       void pump();
     } else if (msg?.type === 'verre/prt-context' && sourceId.test(msg.id)) {
       const target = frame, destination = origin;
@@ -209,14 +210,15 @@ export function createVerrePanel({ doc = document, host = window, request = inte
   openButton.addEventListener('click', () => full ? close(true) : open(getSelection()));
   back.addEventListener('click', () => close(true));
   byId('verreExpand').addEventListener('click', () => open());
+  byId('verreAiConfig')?.addEventListener('click', () => navigate('settings', false));
   byId('verreCapture').addEventListener('click', capture);
   retry.addEventListener('click', () => { if (loaded && ready && queue.length) void pump(); else void connect(); });
   const observer = new MutationObserver(sync);
   observer.observe(doc.body, { attributes: true, attributeFilter: ['class'] });
   observer.observe(side, { attributes: true, attributeFilter: ['data-active-panel'] });
   sync();
-  function navigate(view) {
-    if (view === 'settings' || (!full && !doc.body.classList.contains('reading'))) open(); else if (!full) showDock();
+  function navigate(view, expand = view === 'settings') {
+    if (expand || (!full && !doc.body.classList.contains('reading'))) open(); else if (!full) showDock();
     if (loaded) post({ type: 'prt/navigate', view }); else pendingCommand = view;
   }
   return { open, close, deliver, complete, navigate, get active() { return full; } };

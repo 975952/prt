@@ -4,10 +4,10 @@
  */
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import net from 'node:net';
-import { randomBytes } from 'node:crypto';
+import http from 'node:http';
+import { createHash, randomBytes } from 'node:crypto';
 import { execFileSync, spawn } from 'node:child_process';
 import { setTimeout as sleep } from 'node:timers/promises';
 import puppeteer from 'puppeteer-core';
@@ -28,13 +28,36 @@ const live = process.argv.includes('--live-codex') ? 'Codex' : process.argv.incl
 // Low-labelled worktree the extracted EXE cannot start agents using a normal user profile.
 for (const dir of [data, profile]) execFileSync('icacls.exe', [dir, '/setintegritylevel', '(OI)(CI)M'], { stdio: 'ignore', windowsHide: true });
 const fixtureLog = path.join(staged.dir, 'fixture-turns.jsonl');
+const external = path.join(profile, 'outside-dsh');
+const externalId = 'be0fbd39-8bb1-4c0a-832f-b1fa83b458aa';
+const externalName = 'Outside PRT project';
+const externalJson = JSON.stringify({ sessionId: externalId, title: externalName, cwd: external });
+const configPath = path.join(data, 'config.json');
+const modelRequests = [];
+const upstream = http.createServer(async (req, res) => {
+  const chunks = [];
+  for await (const chunk of req) chunks.push(chunk);
+  const body = JSON.parse(Buffer.concat(chunks));
+  modelRequests.push({ path: req.url, auth: req.headers.authorization, body });
+  res.writeHead(200, { 'content-type': 'text/event-stream' });
+  res.write('data: ' + JSON.stringify({ choices: [{ delta: { content: 'Fixture API ' } }] }) + '\n\n');
+  await sleep(40);
+  res.end('data: ' + JSON.stringify({ choices: [{ delta: { content: 'answer.' }, finish_reason: 'stop' }] }) + '\n\ndata: [DONE]\n\n');
+});
 if (!live) {
-  installFixtureAgent(data, fixtureLog, { includeTextOnly: true });
+  installFixtureAgent(data, fixtureLog, { configured: false });
+  fs.mkdirSync(external, { recursive: true });
+  fs.writeFileSync(path.join(external, 'external-session.json'), externalJson);
+  await new Promise(resolve => upstream.listen(0, '127.0.0.1', resolve));
   writeLinkFixture(path.join(papers, 'Visual.pdf'), '3.4.14');
 }
+const provider = live ? '' : 'http://127.0.0.1:' + upstream.address().port;
+const savedConfig = JSON.stringify({ baseURL: provider + '/v1', model: 'fixture-saved-model', apiKey: 'fixture-translation-key' });
+if (!live) fs.writeFileSync(configPath, savedConfig);
 const token = randomBytes(32).toString('hex');
-let app, browser, page, base;
+let app, browser, page, base, savedModelThread;
 const errors = [];
+const requestFailures = [];
 const directModelCalls = [];
 async function until(label, job, timeout = 30000) {
   const end = Date.now() + timeout;
@@ -61,8 +84,7 @@ async function start() {
     PRT_DATA_DIR: data, PRT_PAPERS_DIR: papers, PRT_INTEGRATION_SETTINGS_DIR: path.join(staged.dir, 'integration'),
     PRT_API_TOKEN: token, PRT_REQUIRE_TOKEN: '1', PRT_ALLOW_MULTI_INSTANCE: '1', PRT_DIAGNOSTICS: '1',
     ...(useEdge ? { USERPROFILE: profile, HOME: profile } : {}),
-    CODEX_HOME: live === 'Codex' ? process.env.CODEX_HOME || path.join(os.homedir(), '.codex') : path.join(profile, '.codex'),
-    CLAUDE_CONFIG_DIR: live === 'Claude Code' ? process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude') : path.join(profile, '.claude'),
+    CODEX_HOME: path.join(profile, '.codex'), CLAUDE_CONFIG_DIR: path.join(profile, '.claude'), DSH_HOME: external,
     WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: '--remote-debugging-port=0 --disable-background-timer-throttling --disable-renderer-backgrounding',
   };
   app = nodeHost ? spawn(process.execPath, [path.join(import.meta.dirname, '../server.js')], {
@@ -85,6 +107,10 @@ async function start() {
     await cdp.send('Emulation.setFocusEmulationEnabled', { enabled: true });
   }
   page.on('pageerror', e => errors.push(e.name + ': ' + e.message));
+  page.on('requestfailed', request => {
+    const failure = request.failure()?.errorText;
+    if (failure && failure !== 'net::ERR_ABORTED') requestFailures.push(new URL(request.url()).pathname + ' ' + failure);
+  });
   page.on('request', r => { if (new URL(r.url()).pathname === '/api/chat') directModelCalls.push(r.method()); });
   await page.waitForFunction(() => window.__ctx && !document.documentElement.hasAttribute('data-startup'), { polling: 100 });
 }
@@ -103,7 +129,7 @@ async function composer(child) {
   if (!await child.$(selector)) {
     await until('Verre new session control', () => child.evaluate(() => {
       const btn = [...document.querySelectorAll('button')].find(item =>
-        /新建会话|新建对话|new (session|chat|thread)/i.test([item.innerText, item.title, item.getAttribute('aria-label')].join(' ')));
+        /新建?对话|新建会话|new (session|chat|thread)/i.test([item.innerText, item.title, item.getAttribute('aria-label')].join(' ')));
       if (btn) { btn.click(); return true; }
     }));
   }
@@ -133,16 +159,45 @@ async function clickReference(child, id) {
   }, id);
   await child.click('#fixture-source');
 }
+function clickButton(child, expression, scope = '[role="dialog"]') {
+  return until('enabled button ' + expression, () => child.evaluate((scope, pattern) => {
+    const matcher = new RegExp(pattern, 'i');
+    const root = scope ? document.querySelector(scope) : document;
+    const button = [...(root?.querySelectorAll('button') || [])].find(el =>
+      !el.disabled && el.getBoundingClientRect().width && matcher.test(el.textContent.trim()));
+    if (!button) return false;
+    button.click();
+    return true;
+  }, scope, expression));
+}
+async function openSetup(child) {
+  if (await child.$('[role="dialog"]')) return;
+  await page.click('#verreAiConfig');
+  await child.waitForSelector('[role="dialog"]', { visible: true });
+}
 async function useAgent(child, agent) {
-  const picker = 'button[aria-label="Agent"],button[aria-label="智能体"],button[aria-label="代理"],button[aria-label="助手"]';
-  const selected = await until('agent picker', () => child.$eval(picker, b => b.innerText.trim()));
-  if (selected.includes(agent)) return;
-  await child.click(picker);
-  await until('available ' + agent, () => child.evaluate(name => {
-    const row = [...document.querySelectorAll('[role="menuitemradio"]')].find(el => el.textContent.includes(name));
-    if (row && row.getAttribute('aria-disabled') !== 'true') { row.click(); return true; }
-  }, agent));
-  await until('selected ' + agent, () => child.$eval(picker, (b, name) => b.innerText.includes(name), agent));
+  await openSetup(child);
+  await clickButton(child, '使用本机智能体|Use a local agent');
+  await clickButton(child, agent);
+  await clickButton(child, '^保存$|^Save$');
+  await child.waitForSelector('[role="dialog"]', { hidden: true });
+}
+function aiRpc(child, method, params = {}) {
+  return child.evaluate((method, params) => new Promise((resolve, reject) => {
+    const socket = new WebSocket('ws://' + location.host + '/api/ws');
+    const timeout = setTimeout(() => { socket.close(); reject(new Error(method + ' timed out')); }, 10000);
+    const send = (id, method, params) => socket.send(JSON.stringify({ id, method, params }));
+    socket.onopen = () => send(1, 'app.hello', {
+      protocolVersion: 1, clientName: 'PRT isolated test', session: sessionStorage.getItem('verre:session'),
+    });
+    socket.onmessage = ({ data }) => {
+      const response = JSON.parse(data);
+      if (response.id === 1 && response.error) {
+        clearTimeout(timeout); socket.close(); reject(new Error(response.error.message));
+      } else if (response.id === 1) send(2, method, params);
+      if (response.id === 2) { clearTimeout(timeout); socket.close(); resolve(response); }
+    };
+  }), method, params);
 }
 async function liveCitation(child, id) {
   const textarea = await child.$('textarea[data-composer]');
@@ -205,7 +260,45 @@ try {
     return await page.$eval('#verrePanel', panel => !panel.hidden) ? result : false;
   });
   let child = await frame(); await composer(child);
-  assert.equal(await page.$eval('#bubble', el => el.getBoundingClientRect().width), 0, 'reader selection menu stays inside the reader');
+  await until('reader selection menu closes after attaching its quote', () =>
+    page.$eval('#bubble', el => el.getBoundingClientRect().width === 0));
+  await child.waitForSelector('[role="dialog"]', { visible: true });
+  if (!live) {
+    await clickButton(child, '使用模型 API|Use a model API');
+    await clickButton(child, '测试连接|Test connection');
+    await until('saved API config reaches the model', () => modelRequests.length === 1);
+    await child.waitForFunction(() => /模型连接成功|Model connection succeeded/i.test(document.body.innerText));
+    assert.equal(modelRequests[0].body.model, 'fixture-saved-model');
+    assert.equal(modelRequests[0].auth, 'Bearer fixture-translation-key');
+    await child.$$eval('[name="model-source"]', options => options[1].click());
+    await child.locator('[role="dialog"] input[type="url"]').fill(provider + '/custom/v1');
+    await child.locator('[role="dialog"] input[type="password"]').fill('fixture-chat-key');
+    await child.locator('[role="dialog"] input[spellcheck="false"]:not([type="url"])').fill('fixture-custom-model');
+    if (process.argv.includes('--screenshots')) await page.screenshot({ path: path.join(staged.dir, 'chat-settings.png') });
+    await clickButton(child, '测试连接|Test connection');
+    await until('custom API config reaches the model', () => modelRequests.length === 2);
+    assert.equal(modelRequests[1].path, '/custom/v1/chat/completions');
+    assert.equal(modelRequests[1].auth, 'Bearer fixture-chat-key');
+    await clickButton(child, '^保存(?:并新建对话)?$|^Save(?: and start a new chat)?$');
+    await child.waitForSelector('[role="dialog"]', { hidden: true });
+    assert.equal(fs.readFileSync(configPath, 'utf8'), savedConfig);
+    const config = await aiRpc(child, 'reader.settings');
+    assert.equal(config.result.mode, 'api');
+    assert(!JSON.stringify(config).includes('fixture-chat-key') && !JSON.stringify(config).includes('fixture-translation-key'));
+    await openSetup(child);
+    await clickButton(child, '使用本机智能体|Use a local agent');
+    await clickButton(child, '^Claude Code');
+    await clickButton(child, '改用模型 API|Switch to model API');
+    await child.waitForSelector('[role="dialog"]', { hidden: true });
+    assert.equal((await aiRpc(child, 'reader.settings')).result.mode, 'api');
+    await useAgent(child, '^DeepSeek');
+    assert.equal((await aiRpc(child, 'reader.settings')).result.mode, 'agent');
+    assert.deepEqual((await aiRpc(child, 'projects.list')).result.projects, []);
+    assert.equal((await aiRpc(child, 'threads.open', { threadId: 'deepseek:' + externalId })).error.code, 'not_found');
+    assert(!await child.evaluate(name => document.body.innerText.includes(name), externalName));
+    assert(!await child.evaluate(() => /\bVerre\b/i.test(document.title + ' ' + document.body.innerText)));
+    console.log('PASS first-run API test, saved and custom configurations, local detection, API fallback, and private history');
+  }
   assert.equal(await page.$eval('#verrePanel', p => p.dataset.view), 'docked');
   assert.equal(await page.$eval('#composer', el => el.getBoundingClientRect().height), 0);
   assert.equal(await page.$eval('#viewer', el => el.getBoundingClientRect().width > 0 && !el.closest('[inert]')), true);
@@ -254,16 +347,6 @@ try {
   console.log('PASS source-linked in-process Verre, dock/full/dock retain the live composer and draft');
   if (live) await liveCitation(child, id);
   else {
-    await useAgent(child, 'Text fixture');
-    const visualQuestion = '请看 Visual.pdf 的图题 3.4.14。';
-    await child.locator('textarea[data-composer]').fill(visualQuestion);
-    await child.locator('button[aria-label="Send"],button[aria-label="发送"]').click();
-    await until('text-only agent reports it cannot accept the PDF image', () => child.evaluate(() =>
-      [...document.querySelectorAll('[role="alert"]')].some(el => /Text fixture.*(?:images|图片)/i.test(el.textContent))));
-    assert.equal(await child.$eval('textarea[data-composer]', e => e.value), visualQuestion);
-    assert(!fs.existsSync(fixtureLog), 'the figure question is never submitted without its required image');
-    console.log('PASS text-only agent reports unsupported page image and retains the unsent draft');
-    await useAgent(child, 'Reader fixture');
     await child.locator('textarea[data-composer]').fill(draft);
     assert.equal(await child.$eval('[data-reader-passage]', b => b.dataset.readerPassage), id, 'editing the question preserves its source');
     assert.equal(await child.$eval('textarea[data-composer]', e => e.value), draft);
@@ -273,6 +356,9 @@ try {
     assert(records.some(row => row.text.includes(source.text) && row.text.includes('Fixture.pdf') && row.text.includes('#prt-source-')));
     assert(records.every(row => !row.text.includes(extra)), 'a removed passage and its citation are absent from the agent request');
     assert(records.every(row => !row.readerToken));
+    assert(records.every(row => row.home.toLowerCase() === path.join(data, 'verre', 'agent-home', 'deepseek').toLowerCase()));
+    assert.deepEqual(fs.readdirSync(external), ['external-session.json']);
+    assert.equal(fs.readFileSync(path.join(external, 'external-session.json'), 'utf8'), externalJson);
     const sentQuestion = await child.$eval('[data-user-message]', bubble => bubble.innerText.trim());
     assert(sentQuestion.includes(draft) && !sentQuestion.includes('Answer language:') && !sentQuestion.includes(source.label) && !sentQuestion.includes('#prt-source-'),
       'the user message shows only the question');
@@ -352,11 +438,35 @@ try {
     await page.type('#paperOrganizerInstructions', 'PRT_FIXTURE_GROUP');
     assert.equal(await page.$eval('#paperOrganizerInstructions', input => input.value), 'PRT_FIXTURE_GROUP');
     await page.click('#paperOrganizerClassify');
-    await until('reviewable Verre classification', () => page.evaluate(() =>
+    await until('reviewable AI classification', () => page.evaluate(() =>
       [...document.querySelectorAll('dialog input')].some(input => input.value === 'Fixture group')));
     assert(turns().some(turn => turn.text.includes('PRT_FIXTURE_GROUP')));
     assert.deepEqual(directModelCalls, []);
-    console.log('PASS explanation, screenshot and classification use Verre; the translation API received zero chat turns');
+    console.log('PASS local explanation, screenshot and classification use private agent storage');
+    await page.keyboard.press('Escape');
+    await page.waitForSelector('#paperOrganizer[open]', { hidden: true });
+    await page.click('#verreOpen');
+    await openSetup(child);
+    await clickButton(child, '使用模型 API|Use a model API');
+    await clickButton(child, '^保存(?:并新建对话)?$|^Save(?: and start a new chat)?$');
+    await child.waitForSelector('[role="dialog"]', { hidden: true });
+    await clickButton(child, '^新对话$|^New chat$', '');
+    const modelQuestion = '请分析 Visual.pdf 第2页的电路图。';
+    await child.locator('textarea[data-composer]').fill(modelQuestion);
+    await child.locator('button[aria-label="Send"],button[aria-label="发送"]').click();
+    await until('streamed API answer', () => child.evaluate(() => document.body.innerText.includes('Fixture API answer.')));
+    const modelTurn = modelRequests.at(-1);
+    const parts = modelTurn.body.messages.at(-1).content;
+    assert.equal(modelTurn.body.model, 'fixture-custom-model');
+    assert.equal(modelTurn.auth, 'Bearer fixture-chat-key');
+    assert.equal(parts[0].text, modelQuestion);
+    assert(parts.some(part => part.text?.includes('Visual.pdf · p. 2/2')));
+    const image = parts.find(part => part.type === 'image_url').image_url.url;
+    assert.equal(createHash('sha256').update(Buffer.from(image.split(',')[1], 'base64')).digest('hex'), expectedImage);
+    savedModelThread = (await aiRpc(child, 'threads.list', { limit: 50 })).result.threads.find(thread => thread.title === modelQuestion)?.id;
+    assert(savedModelThread?.startsWith('model:'));
+    assert.deepEqual(directModelCalls, []);
+    console.log('PASS same chat interface delivers the rendered PDF image and streams the model API answer');
   }
   await stop(); await start();
   assert.deepEqual((await request('verre-source', { action: 'read', id })).source, source);
@@ -371,10 +481,22 @@ try {
     return listing.papers.some(paper => paper.name === 'Fixture.pdf' && paper.documentRevision !== source.revision);
   });
   await page.click('#verreOpen'); child = await frame();
+  if (savedModelThread) {
+    await child.waitForSelector('textarea[data-composer]');
+    const savedChat = await aiRpc(child, 'threads.open', { threadId: savedModelThread });
+    assert.equal(savedChat.result.thread.id, savedModelThread);
+    assert(savedChat.result.items.some(item => item.type === 'agent_message' && item.text === 'Fixture API answer.'));
+    assert(!(await aiRpc(child, 'threads.list', { limit: 50 })).result.threads.some(thread => thread.title === externalName));
+    console.log('PASS API conversation reloads from PRT storage after restart');
+  }
   await clickReference(child, id);
   await until('stale citation feedback', () => page.$eval('#verreStatus', e => /source could not|无法定位/i.test(e.textContent)));
   assert.equal(await page.$eval('#verrePanel', el => el.hidden), false);
   console.log('PASS replaced PDF gives visible feedback and the reader never highlights a different revision');
   assert.deepEqual(errors, []);
+  assert.deepEqual(requestFailures, []);
   console.log('PASS ' + (nodeHost ? 'Node in-process add-on' : useEdge ? 'Edge' : 'native WebView2') + ' Verre end-to-end checks');
-} finally { await stop(); }
+} finally {
+  await stop();
+  if (upstream.listening) await new Promise(resolve => upstream.close(resolve));
+}

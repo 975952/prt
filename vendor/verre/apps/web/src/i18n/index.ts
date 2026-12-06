@@ -9,6 +9,7 @@ import {
   usePrefs,
 } from "~/state/prefs";
 import { en, type MessageKey } from "./en";
+import { readerOrigin } from "~/lib/readerHost";
 
 export { htmlLangTag, LOCALE_LABELS, LOCALES, normalizeLocale, type Locale };
 export type Translate = (key: MessageKey, vars?: Record<string, string | number>) => string;
@@ -91,7 +92,8 @@ export function loadedTranslations(key: MessageKey): string[] {
 export function translate(lang: Locale, key: MessageKey, vars?: Record<string, string | number>) {
   const dict = loaded[lang];
   if (!dict && lang !== "en") void ensureLocale(lang);
-  const template: string = dict?.[key] ?? en[key];
+  const message: string = dict?.[key] ?? en[key];
+  const template = readerOrigin ? message.replace(/\bVerre\b/gi, "PRT") : message;
   if (!vars) return template;
   return template.replace(/\{(\w+)\}/g, (match, name: string) => (name in vars ? String(vars[name]) : match));
 }

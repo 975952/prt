@@ -17,6 +17,10 @@ assert.equal(refersToPdfFigure('电路如图，求电流'), true);
 assert.equal(refersToPdfFigure('什么是串联电路？'), false);
 await assert.rejects(() => verrePageEvidence({ ...evidence, visibleDocument: false, namedDocument: true, question: '请讲图题 7.8.9',
   search: async () => ({ hits: [], complete: true }) }), /7\.8\.9/, 'a missing figure in another document cannot fall back to its first page');
+await assert.rejects(() => verrePageEvidence({ ...evidence, question: '请讲图题 7.8.9',
+  search: async () => ({ hits: [], complete: true }) }), /7\.8\.9/, 'an unrelated visible page cannot replace a missing numbered figure');
+await assert.rejects(() => verrePageEvidence({ ...evidence, question: '这道题怎么做？',
+  reader: { ...evidence.reader, capturePageImage: async () => null } }), /PDF/, 'a page render failure blocks the figure request');
 
 const origin = 'http://127.0.0.1:3000';
 const childOrigin = 'http://127.0.0.1:3001';

@@ -175,7 +175,7 @@ export class MockTransport implements Transport {
 
   async request<M extends Method>(method: M, params: Params<M>): Promise<Result<M>> {
     await sleep(10 + Math.random() * 40);
-    const handler = this.handlers[method] as unknown as ((params: Params<M>) => Result<M> | Promise<Result<M>>) | undefined;
+    const handler = this.handlers[method as keyof typeof this.handlers] as unknown as ((params: Params<M>) => Result<M> | Promise<Result<M>>) | undefined;
     if (!handler) throw new RpcFailure("bad_request", `Unknown method ${method}`);
     return structuredClone(await handler(structuredClone(params)));
   }
@@ -576,7 +576,7 @@ export class MockTransport implements Transport {
     return { paths: scored.slice(0, params.limit ?? 20).map((entry) => entry.path) };
   }
 
-  private handlers: { [M in Method]: (params: Params<M>) => Result<M> | Promise<Result<M>> } = {
+  private handlers: { [M in Exclude<Method, `reader.${string}`>]: (params: Params<M>) => Result<M> | Promise<Result<M>> } = {
     "app.hello": () => ({
       version: "0.1.0-mock",
       protocolVersion: 1,

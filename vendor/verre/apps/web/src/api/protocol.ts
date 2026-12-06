@@ -37,6 +37,7 @@ import type { SearchParams } from "./bindings/SearchParams";
 import type { SearchResult } from "./bindings/SearchResult";
 import type { ServerEvent } from "./bindings/ServerEvent";
 import type { Settings } from "./bindings/Settings";
+import type { ReaderAiConfig, ReaderAiPatch } from "~/state/reader-ai";
 import type { SettingsUpdateParams } from "./bindings/SettingsUpdateParams";
 import type { ThreadAcknowledgeFailureParams } from "./bindings/ThreadAcknowledgeFailureParams";
 import type { ThreadForkParams } from "./bindings/ThreadForkParams";
@@ -131,6 +132,9 @@ export interface Methods {
   "app.checkUpdate": [Empty, UpdateCheckResult];
   "app.installUpdate": [UpdateInstallParams, UpdateInstallResult];
   "settings.get": [Empty, Settings];
+  "reader.settings": [Empty, ReaderAiConfig];
+  "reader.configure": [ReaderAiPatch, ReaderAiConfig];
+  "reader.testModel": [ReaderAiPatch, Empty];
   "settings.update": [SettingsUpdateParams, Settings];
   "prefs.get": [Empty, Prefs];
   "prefs.set": [Prefs, Empty];
