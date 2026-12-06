@@ -3240,7 +3240,7 @@ function deliverVerrePassage(sel, prompt = '') {
   const text = sel?.cleanText || sel?.text;
   if (!text?.trim()) return;
   const source = captureVerreSource(state.doc, sel);
-  return verrePanel.deliver({ text: source ? prompt : [prompt, text].filter(Boolean).join('\n\n'), source, send: !!prompt });
+  return verrePanel.deliver({ text: prompt, source, passage: source ? null : { text, label: tr("选段") }, send: !!prompt });
 }
 
 async function verreReaderContext(question, { source, hasUserImage = false } = {}) {
@@ -3248,19 +3248,20 @@ async function verreReaderContext(question, { source, hasUserImage = false } = {
     ? state.doc : null;
   const screenPage = current ? viewer.currentVisiblePage?.() || viewer.current || 1 : null;
   const snapshot = current && snapshotChatReader();
-  const target = source ? {} : resolvePaperTarget({ question, papers: state.papers, currentDocId: current?.docId,
-    currentPath: current?.path, currentPage: screenPage });
+  const selected = source && state.papers.find(p => p.paperId === source.paperId && p.documentRevision === source.revision);
+  if (source && !selected) throw new Error(tr('无法定位这条引用，论文可能已被替换或移除。'));
+  const focus = selected || current;
+  const target = resolvePaperTarget({ question, papers: state.papers, currentDocId: focus?.docId,
+    currentPath: focus?.path, currentPage: source?.page || screenPage });
   if (target.status === 'ambiguous') throw new Error(tr("找到多份匹配文件，请使用完整文件名或路径：{0}", target.candidates.map(p => p.path).join('；')));
   if (target.status === 'missing') throw new Error(tr("书架中未找到「{0}」，请确认文件名或导入该文件。", target.query));
   if (target.invalidPage) throw new Error(tr("页码必须是大于 0 的整数。"));
-  const selected = source && state.papers.find(p => p.paperId === source.paperId && p.documentRevision === source.revision);
-  if (source && !selected) throw new Error(tr('无法定位这条引用，论文可能已被替换或移除。'));
-  const paper = selected || target.paper || current;
+  const paper = target.paper || focus;
   if (!paper && !target.targets?.length) {
     if (!hasUserImage && (target.page || refersToPdfFigure(question))) throw new Error(tr('请先打开题目所在的 PDF，或在 Verre 中附上题图。'));
     return '';
   }
-  const targets = target.targets || [{ paper, page: source?.page || target.page }];
+  const targets = target.targets || [{ paper, page: target.page || (selected?.paperId === paper.paperId ? source?.page : null) }];
   const parts = [`Answer language: ${responseLanguage()}`], images = [];
   for (const item of targets) {
     const doc = item.paper, same = current?.paperId === doc.paperId && current?.documentRevision === doc.documentRevision;
@@ -3268,7 +3269,8 @@ async function verreReaderContext(question, { source, hasUserImage = false } = {
     const reader = same ? snapshot : await createLibraryReader(doc, { page });
     if (page > reader.numPages) throw new RangeError(tr("《{0}》只有 {1} 个 PDF 页面，请核对指定页码 {2}。", doc.name, reader.numPages, page));
     const [evidence, location] = await Promise.all([
-      verrePageEvidence({ question, page, explicitPage: !!item.page, visibleDocument: same, namedDocument: target.explicit, hasUserImage,
+      verrePageEvidence({ question, selectedText: selected && selected.paperId === doc.paperId ? source.text : '', page,
+        explicitPage: !!item.page, visibleDocument: same, namedDocument: target.explicit, hasUserImage,
         reader: { getPageText: n => reader.getPageText(n), capturePageImage: (n, opts) => paperAccess.renderPageImage(doc.url, n, opts) },
         search: (number, matchPage) => paperAccess.search(doc.url, number, { matchPage, maxHits: 2, timeBudgetMs: 4000 }) }),
       integrationRequest('verre-document', { paperId: doc.paperId, documentRevision: doc.documentRevision }).catch(() => null),
@@ -10812,7 +10814,7 @@ async function runTeaching(opId, {
   if (!state.doc || !viewer?.pdf) { toast(tr("先打开一篇论文"), 'err', 3000); return null; }
   if (verrePanel) {
     const image = opId === 'visual' ? (await viewer.capturePageImage(teaching?.page || viewer.current, { maxDim: 1400 }).catch(() => null))?.dataUrl : '';
-    return verrePanel.deliver({ text: [ask || op.ask, extraUser].filter(Boolean).join('\n\n'), image, send: true });
+    return verrePanel.deliver({ text: ask || op.ask, passage: extraUser ? { label: tr("来源"), text: extraUser } : null, image, send: true });
   }
   if (state.busy) { toast(tr("正在生成中，等它跑完或者点停止"), 'err', 3000); return null; }
 
@@ -15683,7 +15685,7 @@ async function captureToChat(topDoc, bottomDoc, leftVp, rightVp, session) {
   // 所以这里绝不能调 ensureReady()，否则没配密钥时截图会被静默拦掉
   const captured = await captureRegionShot(topDoc, bottomDoc, leftVp, rightVp);
   if (!captured || !session.current()) return;
-  if (verrePanel) return verrePanel.deliver({ text: captured.label, image: captured.shot.dataUrl });
+  if (verrePanel) return verrePanel.deliver({ imageLabel: [state.doc?.name, captured.label].filter(Boolean).join(' · '), image: captured.shot.dataUrl });
   addImageToChat(captured.shot, captured.page, captured.label, { allowBusy: true, owner });
 }
 

@@ -76,7 +76,7 @@ try {
   await frame.waitForSelector(chatInput, { visible: true });
   await frame.waitForFunction(() => [...document.querySelectorAll('button')].some(b => b.textContent.includes('Reader fixture')));
   await frame.type(chatInput, 'KEEP_QA_DRAFT');
-  let expectedChatDraft = 'KEEP_QA_DRAFT';
+  const expectedChatDraft = 'KEEP_QA_DRAFT';
   const cardBounds = () => page.$eval('#rightSide', el => {
     const r = el.getBoundingClientRect(); return { x: r.x, y: r.y, w: r.width, h: r.height };
   });
@@ -206,8 +206,7 @@ try {
   await page.waitForFunction(() => window.captureGate?.started); await hidden('QA capture rendering');
   await release();
   await frame.waitForSelector(imagesInChat);
-  expectedChatDraft = await frame.$eval(chatInput, input => input.value);
-  assert.ok(expectedChatDraft.startsWith('KEEP_QA_DRAFT'), 'attaching the screenshot retains the original Verre draft');
+  assert.equal(await frame.$eval(chatInput, input => input.value), expectedChatDraft, 'a screenshot leaves the whole typed question untouched');
   await restored('QA capture');
   assert.equal(await page.$$eval('#translationCardAttachments img', images => images.length), 1, 'QA capture leaves translation attachment unchanged');
   console.log('PASS delayed rendering and failures restore cards; captures return to the correct editor');

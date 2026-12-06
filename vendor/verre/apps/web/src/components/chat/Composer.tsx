@@ -1,4 +1,4 @@
-import { AlertTriangleIcon, FileIcon, ImagePlusIcon, PlusIcon, SlashIcon, SlidersHorizontalIcon, SparklesIcon, XIcon } from "lucide-react";
+import { AlertTriangleIcon, FileIcon, ImagePlusIcon, PaperclipIcon, PlusIcon, SlashIcon, SlidersHorizontalIcon, SparklesIcon, XIcon } from "lucide-react";
 import { appendContext, attachReaderComposer, readerImage, readerOrigin, withReaderContext } from "~/reader";
 import { Fragment, type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { client } from "~/api/client";
@@ -7,6 +7,7 @@ import { useT } from "~/i18n";
 import { basename, formatTokens } from "~/lib/format";
 import { getDesktopChrome, listenFileDrops, pickSystemFiles } from "~/lib/desktopChrome";
 import { sendsMessage } from "~/lib/keyboard";
+import { splitReaderContent } from "~/lib/readerContent";
 import { cn } from "~/lib/utils";
 import { usePrefs } from "~/state/prefs";
 import { type DraftAttachment, actions, emptyDraft, nextAttachmentId, useStore } from "~/state/store";
@@ -158,7 +159,7 @@ export interface ComposerProps {
 
 export function Composer(props: ComposerProps) {
   const t = useT();
-  const { text: draft, attachments, mentioned } = useStore((s) => s.drafts[props.draftKey] ?? emptyDraft);
+  const { text: draft, attachments, mentioned, passages } = useStore((s) => s.drafts[props.draftKey] ?? emptyDraft);
   const [trigger, setTrigger] = useState<Trigger | null>(null);
   const [highlightKey, setHighlightKey] = useState<string | null>(null);
   const [files, setFiles] = useState<{ cwd: string; paths: string[] }>({ cwd: "", paths: [] });
@@ -179,14 +180,16 @@ export function Composer(props: ComposerProps) {
       const image = input.image && readerImage(input.image);
       if (image && !current.imageInput) throw new Error(t("composer.noImages", { agent: current.agentName }));
       if (input.send && !current.readOnly && !current.sendBlocked) {
-        const content: ContentBlock[] = [{ type: "text", text: input.text }];
+        const content: ContentBlock[] = input.text ? [{ type: "text", text: input.text }] : [];
         if (image) content.push({ type: "image", data: image.data, mimeType: image.mimeType, uri: null });
-        await current.onSubmit(appendContext(content, input.context, current.imageInput, current.agentName));
+        await current.onSubmit(appendContext(content, input.context, current.imageInput, current.agentName,
+          input.passage ? [input.passage] : [], image ? [input.imageLabel] : []));
         return false;
       }
       actions.updateDraft(current.draftKey, draft => ({
         ...draft, text: [draft.text, input.text].filter(Boolean).join("\n\n"),
-        attachments: image ? [...draft.attachments, { ...image, id: nextAttachmentId() }] : draft.attachments,
+        passages: input.passage ? [...draft.passages, input.passage] : draft.passages,
+        attachments: image ? [...draft.attachments, { ...image, id: nextAttachmentId(), label: input.imageLabel }] : draft.attachments,
       }));
       textareaRef.current?.focus();
       return true;
@@ -436,7 +439,7 @@ export function Composer(props: ComposerProps) {
     }
   };
 
-  const hasContent = draft.trim().length > 0 || attachments.length > 0;
+  const hasContent = draft.trim().length > 0 || attachments.length > 0 || passages.length > 0;
   const canSend = hasContent && !props.readOnly && !props.sendBlocked && !sending;
   const unconfirmed = useStore((s) => !!s.unconfirmedDrafts[props.draftKey]);
 
@@ -449,14 +452,15 @@ export function Composer(props: ComposerProps) {
     for (const path of mentioned) if (text.includes(`@${path}`)) content.push({ type: "file", path, name: basename(path) });
     setSending(true);
     try {
-      await props.onSubmit(await withReaderContext(content, props.imageInput, props.agentName));
+      await props.onSubmit(await withReaderContext(content, props.imageInput, props.agentName, passages, attachments.map(a => a.label ?? "")));
       actions.updateDraft(props.draftKey, (current) => {
         const keptAttachments = current.attachments.filter((attachment) => !attachments.includes(attachment));
+        const keptPassages = current.passages.filter(p => !passages.includes(p));
         if (current.text === text) {
           if (voiceCaretRef.current?.draftKey === props.draftKey) {
             voiceCaretRef.current = { draftKey: props.draftKey, start: 0, end: 0 };
           }
-          return { text: "", attachments: keptAttachments, mentioned: [] };
+          return { text: "", attachments: keptAttachments, passages: keptPassages, mentioned: [] };
         }
         if (text && current.text.startsWith(text)) {
           const remainder = current.text.slice(text.length).replace(/^\s+/, "");
@@ -466,9 +470,9 @@ export function Composer(props: ComposerProps) {
             const end = Math.max(start, voiceCaretRef.current.end - removed);
             voiceCaretRef.current = { draftKey: props.draftKey, start, end };
           }
-          return { text: remainder, attachments: keptAttachments, mentioned: [] };
+          return { text: remainder, attachments: keptAttachments, passages: keptPassages, mentioned: [] };
         }
-        return { text: current.text, attachments: keptAttachments, mentioned: current.mentioned };
+        return { ...current, attachments: keptAttachments, passages: keptPassages };
       });
     } catch (error) {
       toast.error(errorMessage(error));
@@ -512,16 +516,39 @@ export function Composer(props: ComposerProps) {
   const canCommand = props.commands.length > 0 && !props.readOnly;
 
   const queuedPreview = (content: ContentBlock[]) => {
-    const text = content
+    const { visible, passages } = splitReaderContent(content);
+    const text = visible
       .map((block) => (block.type === "text" ? block.text : block.type === "image" ? `[${t("item.image")}]` : `@${block.name ?? block.path}`))
       .join(" ")
       .replace(/\s+/g, " ")
       .trim();
-    return text || "…";
+    return text || passages.map(p => p.label).join(", ") || "…";
   };
 
   return (
     <div className="mx-auto w-full max-w-(--chat-content-max-width)">
+      {(passages.length > 0 || attachments.length > 0) && (
+        <div data-composer-attachments className="mb-1.5 flex flex-wrap items-center gap-2">
+          {passages.map(p => (
+            <button type="button" key={p.id} data-reader-passage={p.sourceId ?? p.id}
+              aria-label={`${t("composer.removeAttachment")} · ${p.label}`} title={t("composer.removeAttachment")}
+              className="inline-flex max-w-full items-center gap-1 rounded-md border bg-card px-2 py-1 text-xs text-muted-foreground hover:text-foreground"
+              onClick={() => actions.updateDraft(props.draftKey, d => ({ ...d, passages: d.passages.filter(other => other.id !== p.id) }))}>
+              <PaperclipIcon className="size-3 shrink-0" /><span className="truncate">{p.label}</span><XIcon className="size-3 shrink-0" />
+            </button>
+          ))}
+          {attachments.map(attachment => (
+            <div key={attachment.id} className="group/attachment relative">
+              <img src={attachment.url} alt={attachment.label || t("item.image")} className="size-14 rounded-lg border object-cover" />
+              <button type="button" aria-label={t("composer.removeAttachment")}
+                onClick={() => actions.updateDraft(props.draftKey, d => ({ ...d, attachments: d.attachments.filter(a => a.id !== attachment.id) }))}
+                className="absolute -top-1.5 -right-1.5 flex size-5 items-center justify-center rounded-full border bg-popover text-muted-foreground shadow-sm hover:text-foreground">
+                <XIcon className="size-3" />
+              </button>
+            </div>
+          ))}
+        </div>
+      )}
       {unconfirmed && hasContent && !props.readOnly ? (
         <div
           role="alert"
@@ -630,26 +657,6 @@ export function Composer(props: ComposerProps) {
                 ))
               )}
             </div>
-          </div>
-        ) : null}
-        {attachments.length > 0 ? (
-          <div className="flex flex-wrap gap-2 px-3 pt-3">
-            {attachments.map((attachment) => (
-              <div key={attachment.id} className="group/attachment relative">
-                <img src={attachment.url} alt="" className="size-14 rounded-lg border object-cover" />
-                <button
-                  type="button"
-                  aria-label={t("composer.removeAttachment")}
-                  onClick={() => actions.updateDraft(props.draftKey, (current) => ({
-                    ...current,
-                    attachments: current.attachments.filter((item) => item.id !== attachment.id),
-                  }))}
-                  className="absolute -top-1.5 -right-1.5 flex size-5 items-center justify-center rounded-full border bg-popover text-muted-foreground shadow-sm hover:text-foreground"
-                >
-                  <XIcon className="size-3" />
-                </button>
-              </div>
-            ))}
           </div>
         ) : null}
         <textarea

@@ -5,6 +5,7 @@ import type { ThreadTurn } from "~/api/bindings/ThreadTurn";
 import type { Item } from "~/api/types";
 import { useT } from "~/i18n";
 import { formatShortcut, useBinding } from "~/lib/keyboard";
+import { splitReaderContent } from "~/lib/readerContent";
 import { cn } from "~/lib/utils";
 import { useStore } from "~/state/store";
 import { Button } from "../ui/button";
@@ -28,7 +29,8 @@ function turnsFromItems(items: Item[]): ThreadTurn[] {
   const turns: ThreadTurn[] = [];
   for (const item of items) {
     if (item.type === "user_message") {
-      const text = item.content.flatMap((block) => (block.type === "text" ? [block.text] : [])).join(" ");
+      const { visible, passages } = splitReaderContent(item.content);
+      const text = visible.flatMap((block) => (block.type === "text" ? [block.text] : [])).join(" ") || passages.map(p => p.label).join(", ");
       turns.push({ itemId: item.id, ordinal: item.ordinal, prompt: preview(text), reply: null });
     } else if (item.type === "agent_message" && item.text.trim()) {
       const turn = turns.at(-1);

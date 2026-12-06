@@ -31,6 +31,7 @@ import { translate } from "~/i18n";
 import { normalizePathKey } from "~/lib/format";
 import { syncPush } from "~/lib/push";
 import { randomId } from "~/lib/utils";
+import { type ReaderPassage, isReaderPassage, readLegacyPassages, splitReaderContent } from "~/lib/readerContent";
 import {
   type NotificationKind,
   computeBadgeCount,
@@ -62,12 +63,14 @@ export interface DraftAttachment {
   mimeType: string;
   data: string;
   url: string;
+  label?: string;
 }
 
 interface Draft {
   text: string;
   attachments: DraftAttachment[];
   mentioned: string[];
+  passages: ReaderPassage[];
 }
 
 interface SendAttempt {
@@ -78,9 +81,10 @@ interface SendAttempt {
 
 interface StoredDraft extends Pick<Draft, "text" | "mentioned"> {
   pending?: SendAttempt;
+  passages?: ReaderPassage[];
 }
 
-export const emptyDraft: Draft = { text: "", attachments: [], mentioned: [] };
+export const emptyDraft: Draft = { text: "", attachments: [], mentioned: [], passages: [] };
 
 let attachmentSeq = 0;
 export const nextAttachmentId = () => ++attachmentSeq;
@@ -952,11 +956,14 @@ function restorePairedDrafts() {
   try {
     const stored = JSON.parse(sessionStorage.getItem(draftStorageKey) ?? "{}") as Record<string, StoredDraft>;
     for (const [key, draft] of Object.entries(stored)) {
-      if (!draft || typeof draft.text !== "string" || !draft.text || drafts.has(key)) continue;
+      if (!draft || typeof draft.text !== "string" || drafts.has(key)) continue;
+      const passages = Array.isArray(draft.passages) ? draft.passages.filter(isReaderPassage) : [];
+      const text = Array.isArray(draft.passages) ? draft.text : readLegacyPassages(draft.text, passages);
+      if (!text && !passages.length) continue;
       const mentioned = Array.isArray(draft.mentioned)
         ? draft.mentioned.filter((path) => typeof path === "string")
         : [];
-      drafts.set(key, { text: draft.text, mentioned, attachments: [] });
+      drafts.set(key, { text, mentioned, attachments: [], passages });
       if (typeof draft.pending?.id === "string" && typeof draft.pending.target === "string") {
         sendAttempts.set(key, { ...draft.pending, restored: true });
       }
@@ -969,9 +976,9 @@ function restorePairedDrafts() {
 
 function persistPairedDrafts() {
   if (!draftStorageKey) return;
-  const stored = Object.entries(get().drafts).filter(([, draft]) => draft.text).map(([key, draft]) => [
+  const stored = Object.entries(get().drafts).filter(([, draft]) => draft.text || draft.passages.length).map(([key, draft]) => [
     key,
-    { text: draft.text, mentioned: draft.mentioned, pending: sendAttempts.get(key) },
+    { text: draft.text, mentioned: draft.mentioned, passages: draft.passages, pending: sendAttempts.get(key) },
   ]);
   try {
     if (stored.length) sessionStorage.setItem(draftStorageKey, JSON.stringify(Object.fromEntries(stored)));
@@ -1552,11 +1559,12 @@ export const actions = {
     const drafts = { ...get().drafts };
     const previous = drafts[key] ?? emptyDraft;
     const draft = update(previous);
-    const changed = draft.text !== previous.text || draft.attachments !== previous.attachments || draft.mentioned !== previous.mentioned;
+    const changed = draft.text !== previous.text || draft.attachments !== previous.attachments
+      || draft.mentioned !== previous.mentioned || draft.passages !== previous.passages;
     if (changed) {
       sendAttempts.delete(key);
     }
-    if (draft.text || draft.attachments.length || draft.mentioned.length) drafts[key] = draft;
+    if (draft.text || draft.attachments.length || draft.mentioned.length || draft.passages.length) drafts[key] = draft;
     else delete drafts[key];
     if (changed && get().unconfirmedDrafts[key]) {
       const unconfirmedDrafts = { ...get().unconfirmedDrafts };
@@ -1571,16 +1579,18 @@ export const actions = {
   /** Puts a sent message back in the composer, above whatever is already there. Returns false when
    * part of it has no data left to restore. */
   restoreDraft(key: string, content: ContentBlock[]): boolean {
-    const text = content.flatMap((block) => (block.type === "text" ? [block.text] : [])).join("\n");
-    const mentioned = content.flatMap((block) => (block.type === "file" ? [block.path] : []));
-    const images = content.filter((block) => block.type === "image");
-    const attachments = images.flatMap(({ mimeType, data }) =>
-      data ? [{ id: nextAttachmentId(), mimeType, data, url: `data:${mimeType};base64,${data}` }] : [],
+    const { visible, passages, imageLabels } = splitReaderContent(content);
+    const text = visible.flatMap((block) => (block.type === "text" ? [block.text] : [])).join("\n");
+    const mentioned = visible.flatMap((block) => (block.type === "file" ? [block.path] : []));
+    const images = visible.filter((block) => block.type === "image");
+    const attachments = images.flatMap(({ mimeType, data }, index) =>
+      data ? [{ id: nextAttachmentId(), mimeType, data, url: `data:${mimeType};base64,${data}`, label: imageLabels[index] }] : [],
     );
     actions.updateDraft(key, (current) => ({
       text: [text, current.text].filter((part) => part.trim()).join("\n\n"),
       attachments: [...attachments, ...current.attachments],
       mentioned: [...new Set([...mentioned, ...current.mentioned])],
+      passages: [...passages.filter(p => !current.passages.some(other => p.id === other.id)), ...current.passages],
     }));
     return attachments.length === images.length;
   },

@@ -109,6 +109,20 @@ async function composer(child) {
   }
   await until('visible composer', () => child.$eval(selector, el => el.getBoundingClientRect().width > 0));
 }
+
+async function selectFirstLine(action) {
+  const text = await page.evaluate(async () => {
+    const reader = window.__viewer;
+    await reader.goToPage(1); await reader.refreshPage(1);
+    const line = reader.rendered.get(1).textDiv.querySelector('span').firstChild;
+    const range = document.createRange(); range.selectNodeContents(line);
+    const selection = getSelection(); selection.removeAllRanges(); selection.addRange(range);
+    document.querySelector('#viewer').dispatchEvent(new MouseEvent('mouseup', { bubbles: true }));
+    return selection.toString();
+  });
+  await page.waitForFunction(text => window.__state.selection?.page === 1 && window.__state.selection.text === text, {}, text);
+  await page.$eval('#bubble [data-act="' + action + '"]', b => b.click());
+}
 async function clickReference(child, id) {
   // Use browser input so the downstream bridge receives a trusted click.
   await child.evaluate(id => {
@@ -196,14 +210,23 @@ try {
   assert.equal(await page.$eval('#composer', el => el.getBoundingClientRect().height), 0);
   assert.equal(await page.$eval('#viewer', el => el.getBoundingClientRect().width > 0 && !el.closest('[inert]')), true);
   if (live) await useAgent(child, live);
-  await child.waitForFunction(() => document.querySelector('textarea[data-composer]')?.value.includes('#prt-source-'), { polling: 100 });
-  const draft = await child.$eval('textarea[data-composer]', e => e.value);
-  const id = draft.match(/#prt-source-([\da-f-]{36})/)[1];
+  await child.waitForSelector('[data-reader-passage]');
+  assert.equal(await child.$eval('textarea[data-composer]', e => e.value), '', 'a selected passage never writes into the editor');
+  const id = await child.$eval('[data-reader-passage]', b => b.dataset.readerPassage);
+  const draft = 'Explain the selected passage.';
+  await child.locator('textarea[data-composer]').fill(draft);
   const { source } = await request('verre-source', { action: 'read', id });
   assert.equal(source.paperId, expected.paperId);
   assert.equal(source.text.replace(/\s+/g, ' ').trim(), expected.text.replace(/\s+/g, ' ').trim());
   assert.deepEqual(Object.keys(source.rects), ['1', '2']);
-  assert(draft.includes(source.text));
+  assert.equal(await child.$eval('[data-reader-passage]', b => b.textContent), source.label);
+  await selectFirstLine('add');
+  await child.waitForFunction(() => document.querySelectorAll('[data-reader-passage]').length === 2);
+  const extra = await child.$eval('[data-reader-passage]:last-child', b => b.dataset.readerPassage);
+  assert.notEqual(extra, id);
+  assert.equal(await child.$eval('textarea[data-composer]', e => e.value), draft, 'attaching a second passage preserves all typed text');
+  await child.click('[data-reader-passage="' + extra + '"]');
+  assert.deepEqual(await child.$$eval('[data-reader-passage]', buttons => buttons.map(b => b.dataset.readerPassage)), [id]);
   if (process.argv.includes('--screenshots')) await page.screenshot({ path: path.join(staged.dir, 'verre-draft.png') });
   const address = (await request('verre-panel', {})).url;
   const width = await page.$eval('#verreFrameHost', el => el.clientWidth);
@@ -241,17 +264,18 @@ try {
     assert(!fs.existsSync(fixtureLog), 'the figure question is never submitted without its required image');
     console.log('PASS text-only agent reports unsupported page image and retains the unsent draft');
     await useAgent(child, 'Reader fixture');
-    // Paste the saved multiline selection as one input. Simulated Enter keys
-    // would submit individual lines under Verre's default send shortcut.
-    await child.locator('textarea[data-composer]').fill('');
-    await child.focus('textarea[data-composer]');
-    await page.keyboard.sendCharacter(draft);
+    await child.locator('textarea[data-composer]').fill(draft);
+    assert.equal(await child.$eval('[data-reader-passage]', b => b.dataset.readerPassage), id, 'editing the question preserves its source');
     assert.equal(await child.$eval('textarea[data-composer]', e => e.value), draft);
     await child.click('button[aria-label="Send"],button[aria-label="发送"]');
     await until('fixture answer', () => child.evaluate(() => document.body.innerText.includes('Fixture answer.')));
     const records = fs.readFileSync(fixtureLog, 'utf8').trim().split(/\r?\n/).map(JSON.parse);
     assert(records.some(row => row.text.includes(source.text) && row.text.includes('Fixture.pdf') && row.text.includes('#prt-source-')));
+    assert(records.every(row => !row.text.includes(extra)), 'a removed passage and its citation are absent from the agent request');
     assert(records.every(row => !row.readerToken));
+    const sentQuestion = await child.$eval('[data-user-message]', bubble => bubble.innerText.trim());
+    assert(sentQuestion.includes(draft) && !sentQuestion.includes('Answer language:') && !sentQuestion.includes(source.label) && !sentQuestion.includes('#prt-source-'),
+      'the user message shows only the question');
     const answerLink = await until('rendered citation in the fixture answer', async () => {
       const links = await child.$$('.chat-markdown a[href="#prt-source-' + id + '"]');
       for (const link of links) {
@@ -271,28 +295,18 @@ try {
   console.log('PASS trusted citation returns to the reader and highlights both PDF pages');
   if (!live) {
     const turns = () => fs.readFileSync(fixtureLog, 'utf8').trim().split(/\r?\n/).map(JSON.parse);
-    await page.evaluate(async () => {
-      const reader = window.__viewer;
-      await reader.goToPage(1); await reader.refreshPage(1);
-      const passage = reader.rendered.get(1).textDiv.querySelector('span').firstChild;
-      const range = document.createRange(); range.selectNodeContents(passage);
-      const selection = getSelection(); selection.removeAllRanges(); selection.addRange(range);
-      document.querySelector('#viewer').dispatchEvent(new MouseEvent('mouseup', { bubbles: true }));
-    });
-    await page.waitForFunction(() => window.__state.selection?.page === 1);
-    await page.$eval('#bubble [data-act="explain"]', b => b.click());
+    await selectFirstLine('explain');
     await until('direct explanation turn', () => turns().length >= 2);
     assert(turns().at(-1).text.includes('Fixture.pdf'));
     await page.click('#verreCapture');
     const rect = await page.$eval('#viewer', v => { const r = v.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + 55 }; });
     await page.mouse.move(rect.x, rect.y); await page.mouse.down();
     await page.mouse.move(rect.x + 95, rect.y + 55, { steps: 6 }); await page.mouse.up();
-    await child.waitForFunction(() => {
-      const input = document.querySelector('textarea[data-composer]');
-      return /Screenshot|截图/i.test(input?.value) && input.parentElement.querySelector('img[src^="data:image"]');
-    });
+    await child.waitForSelector('[data-composer-attachments] img[src^="data:image"]');
+    assert.equal(await child.$eval('textarea[data-composer]', e => e.value), '', 'the screenshot caption is metadata');
     await child.locator('button[aria-label="Send"],button[aria-label="发送"]').click();
     await until('screenshot received by agent', () => turns().some(turn => turn.image));
+    assert.match(turns().find(turn => turn.image).text, /Fixture\.pdf · (?:Screenshot|截图) p\.1/);
     const expectedImage = await page.evaluate(async () => {
       const { paperAccess } = await import('/js/pdfview.js');
       const paper = __state.papers.find(p => p.name === 'Visual.pdf');
@@ -315,6 +329,9 @@ try {
     await page.waitForFunction(() => __viewer.currentVisiblePage() === 2);
     const current = await ask('这道题怎么做？');
     assert.deepEqual(current.images, [expectedImage], 'question with text and a drawing sends the drawing without requiring the word figure');
+    const visualBubble = await until('visual question in history', () => child.evaluate(() =>
+      [...document.querySelectorAll('[data-user-message]')].find(el => el.textContent.includes('这道题怎么做？'))?.innerHTML));
+    assert(!/prt-reader-context|Answer language|<img\b/i.test(visualBubble), 'automatic page context and page images stay out of the question bubble');
     const plain = await ask('What does the word striped mean?');
     assert.deepEqual(plain.images, [], 'an ordinary vocabulary question on the same illustrated page stays text-only');
     await child.locator('textarea[data-composer]').fill('请讲 Visual.pdf 第999页的图');

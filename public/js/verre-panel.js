@@ -124,8 +124,8 @@ export function createVerrePanel({ doc = document, host = window, request = inte
       const context = await item.context;
       if (context?.error) { notice(context.error); queue.shift(); activeItem = null; void pump(); return; }
       if (!ready) { activeItem = null; void pump(); return; }
-      post({ type: 'prt/input', id: item.id, text: item.text, image: item.image,
-        passage: item.source && { text: item.source.text, label: item.source.label, id: item.anchor },
+      post({ type: 'prt/input', id: item.id, text: item.text, image: item.image, imageLabel: item.imageLabel,
+        passage: item.source ? { text: item.source.text, label: item.source.label, id: item.anchor } : item.passage,
         context, send: item.send, language: locale });
       receiptTimer = host.setTimeout(() => {
         // A lost receipt must never repeat an already submitted model turn.
@@ -139,11 +139,11 @@ export function createVerrePanel({ doc = document, host = window, request = inte
       notice(tr('无法加入草稿，请重试。'), true);
     }
   }
-  function deliver({ text = '', source = null, image = '', send = false } = {}) {
+  function deliver({ text = '', source = null, passage = null, image = '', imageLabel = '', send = false } = {}) {
     if (!full) showDock();
     if (source?.tooLong) { notice(tr('选区过长，请选择不超过 24000 个字符的原文。')); return; }
-    if (!source && !image && !text.trim()) return;
-    queue.push({ id: crypto.randomUUID(), text, source, image, send,
+    if (!source && !passage && !image && !text.trim()) return;
+    queue.push({ id: crypto.randomUUID(), text, source, passage, image, imageLabel, send,
       context: send ? Promise.resolve(getContext(text, { source, hasUserImage: !!image }))
         .catch(error => ({ error: error.message || tr('无法读取 PDF 页面，请重试。') })) : '' });
     sync();

@@ -26,10 +26,11 @@ import {
   WrenchIcon,
   XIcon,
 } from "lucide-react";
-import { memo, useLayoutEffect, useRef, useState } from "react";
+import { memo, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { ItemOf, Question, ToolKind } from "~/api/types";
 import { htmlLangTag, type Translate, useLang, useT } from "~/i18n";
 import { clockTime, formatDuration, formatTokens } from "~/lib/format";
+import { splitReaderContent } from "~/lib/readerContent";
 import { cn, copyText } from "~/lib/utils";
 import { actions, useStore } from "~/state/store";
 import { AgentIcon } from "../AgentIcon";
@@ -125,11 +126,13 @@ export const UserMessage = memo(function UserMessage({
 }) {
   const t = useT();
   const [copied, setCopied] = useState(false);
-  const text = item.content.map((block) => (block.type === "text" ? block.text : "")).join("\n");
-  const images = item.content.filter((block) => block.type === "image");
-  const files = item.content.filter((block) => block.type === "file");
+  const { visible, passages } = useMemo(() => splitReaderContent(item.content), [item.content]);
+  const text = visible.flatMap((block) => block.type === "text" ? [block.text] : []).join("\n");
+  const images = visible.filter((block) => block.type === "image");
+  const files = visible.filter((block) => block.type === "file");
   return (
-    <div className="group flex flex-col items-end gap-1">
+    <div data-user-message className="group flex flex-col items-end gap-1">
+      {!text && passages.length > 0 && <span className="text-xs text-muted-foreground">{passages.map(p => p.label).join(", ")}</span>}
       {images.length > 0 ? (
         <div className="flex max-w-[80%] flex-wrap justify-end gap-1.5">
           {images.map((image, index) =>

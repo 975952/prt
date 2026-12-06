@@ -7,6 +7,8 @@ const evidence = { page: 1, visibleDocument: true, reader: { getPageText: async 
   capturePageImage: async () => ({ dataUrl: pageImage }) }, search: () => assert.fail('Unexpected full-document lookup') };
 assert.equal((await verrePageEvidence({ ...evidence, question: '这道题怎么做？' })).image, pageImage, 'exercise with an uncaptioned vector drawing');
 assert.equal((await verrePageEvidence({ ...evidence, hasUserImage: true, question: '这道题怎么做？' })).image, '', 'the attached crop supplies the figure');
+assert.equal((await verrePageEvidence({ ...evidence, question: '请解释', selectedText: '如图所示的电路' })).image, pageImage,
+  'an attached excerpt can request a diagram without putting its text in the user question');
 assert.equal((await verrePageEvidence({ ...evidence, hasUserImage: true, namedDocument: true, question: '对照电路图' })).image, pageImage);
 assert.equal((await verrePageEvidence({ ...evidence, question: '介绍 Python 3.11.5' })).image, '');
 assert.equal(refersToPdfFigure('介绍 Python 3.11.5'), false);

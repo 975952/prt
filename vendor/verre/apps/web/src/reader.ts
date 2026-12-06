@@ -3,17 +3,17 @@ import type { ContentBlock } from "./api/types";
 import { getPrefs, resolvedLanguage, resolveSavedAgentOptions } from "./state/prefs";
 import { translate } from "./i18n";
 import { actions, useStore } from "./state/store";
+import { type ReaderPassage, readerContextBlock, readerSourceId as uuid } from "./lib/readerContent";
 
 const parentOrigin = new URLSearchParams(location.hash.slice(1)).get("prtOrigin");
 export const readerOrigin = parent !== window && parentOrigin !== location.origin
   && /^http:\/\/(?:127\.0\.0\.1|localhost|\[::1\]):[1-9]\d*$/.test(parentOrigin ?? "") ? parentOrigin : null;
-const uuid = /^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/i;
 const post = (message: object) => { if (readerOrigin) parent.postMessage(message, readerOrigin); };
 type Context = { text?: string; images?: string[]; error?: string };
 const requests = new Map<string, (context?: Context) => void>();
 const receipts = new Map<string, object>();
 const tasks = new Map<string, AbortController>();
-type Input = { text: string; image: string; send: boolean; context?: Context };
+type Input = { text: string; image: string; imageLabel: string; passage?: ReaderPassage; send: boolean; context?: Context };
 let composer: ((input: Input) => Promise<boolean>) | null = null;
 const imagePattern = /^data:(image\/(?:png|jpeg|webp));base64,/;
 export function readerImage(url: string) {
@@ -29,13 +29,16 @@ export function attachReaderComposer(callback: NonNullable<typeof composer>) {
   };
 }
 
-export function appendContext(content: ContentBlock[], context: Context | undefined, imageInput: boolean, agentName: string) {
+export function appendContext(content: ContentBlock[], context: Context | undefined, imageInput: boolean, agentName: string,
+  passages: ReaderPassage[], imageLabels: string[]) {
   if (context?.error) throw new Error(context.error);
-  if (!context?.text) return content;
-  const result: ContentBlock[] = [...content, { type: "text", text: context.text }];
+  const images = context?.images ?? [];
+  if (!context?.text && !images.length && !passages.length && !imageLabels.some(Boolean)) return content;
   const lang = resolvedLanguage(getPrefs().language ?? "system");
-  if (context.images?.length && !imageInput) throw new Error(translate(lang, "composer.noImages", { agent: agentName }));
-  for (const raw of context.images ?? []) {
+  const summary = content.some(b => b.type === "text") ? "" : passages[0]?.label || imageLabels.find(Boolean) || translate(lang, "item.image");
+  const result: ContentBlock[] = [...content, { type: "text", text: readerContextBlock(context?.text ?? "", images.length, passages, imageLabels, summary) }];
+  if (images.length && !imageInput) throw new Error(translate(lang, "composer.noImages", { agent: agentName }));
+  for (const raw of images) {
     const image = readerImage(raw);
     if (!image) throw new Error(translate(lang, "composer.attachFailed"));
     result.push({ type: "image", data: image.data, mimeType: image.mimeType, uri: null });
@@ -43,18 +46,19 @@ export function appendContext(content: ContentBlock[], context: Context | undefi
   return result;
 }
 
-export function withReaderContext(content: ContentBlock[], imageInput: boolean, agentName: string): Promise<ContentBlock[]> {
-  if (!readerOrigin) return Promise.resolve(content);
+export function withReaderContext(content: ContentBlock[], imageInput: boolean, agentName: string,
+  passages: ReaderPassage[], imageLabels: string[]): Promise<ContentBlock[]> {
+  if (!readerOrigin) return Promise.resolve(appendContext(content, undefined, imageInput, agentName, passages, imageLabels));
   const id = crypto.randomUUID();
   return new Promise((resolve, reject) => {
     const finish = (context?: Context) => {
       clearTimeout(timer); requests.delete(id);
-      try { resolve(appendContext(content, context, imageInput, agentName)); } catch (error) { reject(error); }
+      try { resolve(appendContext(content, context, imageInput, agentName, passages, imageLabels)); } catch (error) { reject(error); }
     };
     const timer = setTimeout(() => finish({ error: translate(resolvedLanguage(getPrefs().language ?? "system"), "reader.pageTimeout") }), 30000);
     requests.set(id, finish);
     const text = content.find(block => block.type === "text")?.text || "";
-    const sourceId = text.match(/\[PDF\]\(#prt-source-([\da-f-]{36})\)/i)?.[1];
+    const sourceId = passages.find(p => p.sourceId)?.sourceId ?? text.match(/\[PDF\]\(#prt-source-([\da-f-]{36})\)/i)?.[1];
     post({ type: "verre/prt-context", id, question: text, sourceId, hasUserImage: content.some(block => block.type === "image") });
   });
 }
@@ -143,16 +147,14 @@ if (readerOrigin) {
     }
     if (msg.type !== "prt/input" || !composer) return;
     if (receipts.has(msg.id)) { const receipt = receipts.get(msg.id)!; if ("type" in receipt) post(receipt); return; }
-    let text = typeof msg.text === "string" ? msg.text : "";
+    const text = typeof msg.text === "string" ? msg.text : "";
     const p = msg.passage;
-    if (p && uuid.test(p.id) && typeof p.text === "string" && p.text.length <= 24000) {
-      const link = "[PDF](#prt-source-" + p.id + ")";
-      text += (text ? "\n\n" : "") + p.label + "\n\n" + p.text + "\n\n"
-        + (msg.language === "zh-CN" ? "引用这段原文时，请保留链接 " : "When citing this passage, include ") + link;
-    }
+    const passage: ReaderPassage | undefined = p && typeof p.text === "string" && typeof p.label === "string"
+      ? { id: msg.id, text: p.text, label: p.label, sourceId: uuid.test(p.id) ? p.id : undefined } : undefined;
     receipts.set(msg.id, {});
     const receipt = { type: "verre/prt-receipt", id: msg.id, drafted: false, error: "" };
-    try { receipt.drafted = await composer({ text, image: msg.image || "", context: msg.context || "", send: msg.send === true }); }
+    try { receipt.drafted = await composer({ text, passage, image: msg.image || "", imageLabel: msg.imageLabel || "",
+      context: msg.context || undefined, send: msg.send === true }); }
     catch (error) { receipt.error = String(error); }
     receipts.set(msg.id, receipt);
     if (receipts.size > 256) receipts.delete(receipts.keys().next().value!);
