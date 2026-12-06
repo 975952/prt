@@ -28,6 +28,8 @@ pub enum AgentKind {
     Codex,
     /// Any Agent Client Protocol agent over stdio (Antigravity `agy acp`, `devin acp`, ...).
     Acp,
+    /// An OpenAI-compatible model endpoint called directly by the reader.
+    Model,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
