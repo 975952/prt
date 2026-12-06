@@ -18,7 +18,7 @@ const visiblePaper = paper => paper?.name || paper?.title || paper?.path || pape
 const labelFor = (values, key) => Object.hasOwn(values, key) ? t(values[key]) : String(key || '');
 const timestamp = value => new Date(value).toLocaleString(intlLocale);
 
-export function createCodexSettings({ root, getPapers, getConversation, onProviderChange, onMigration, notes, onContinue, onNewConversation,
+export function createCodexSettings({ root, getPapers, getConversation, onProviderChange, onMigration, notes, onContinue, onNewConversation, libraryToolsOnly = false,
   call = integrationCall, request = integrationRequest, runtime = codexCall } = {}) {
   if (!root) return { refresh: async () => {}, hasDraft: () => false, saveDraft: async () => false };
   const doc = root.ownerDocument;
@@ -59,7 +59,7 @@ export function createCodexSettings({ root, getPapers, getConversation, onProvid
   const notice = node('p', '', 'codex-settings-state');
   notice.setAttribute('role', 'status');
   const contents = node('div');
-  root.replaceChildren(heading, notice, contents);
+  root.replaceChildren(...(libraryToolsOnly ? [] : [heading]), notice, contents);
 
   function message(text = '', failed = false) {
     notice.textContent = text;
@@ -479,6 +479,10 @@ export function createCodexSettings({ root, getPapers, getConversation, onProvid
   }
 
   function render() {
+    if (libraryToolsOnly) {
+      contents.replaceChildren(renderMigration(), renderConnections(), renderPlans(), renderOperations(), renderDrafts());
+      return;
+    }
     contents.replaceChildren(renderRuntime(), renderConversation(), renderMigration(), renderConnections(), renderPlans(), renderOperations(), renderDrafts());
     void updateTask();
   }
@@ -499,7 +503,8 @@ export function createCodexSettings({ root, getPapers, getConversation, onProvid
     const token = ++generation;
     if (clearMessage) message();
     const results = await Promise.allSettled([
-      Promise.resolve().then(() => getConversation?.()), call('status'), request('connections/list'), call('list_library_plans'), runtime('status'), call('list_operations'),
+      Promise.resolve().then(() => getConversation?.()), call('status'), request('connections/list'), call('list_library_plans'),
+      libraryToolsOnly ? null : runtime('status'), call('list_operations'),
     ]);
     if (token !== generation) return;
     const [current, lib, connections, pendingPlans, available, history] = results.map(result => result.status === 'fulfilled' ? result.value : null);

@@ -13,6 +13,10 @@ if errorlevel 1 (
 )
 
 echo.
+if not exist "desktop\target\release\prt_verre_host.dll" (
+  powershell -NoProfile -ExecutionPolicy Bypass -File "tools\build-verre-panel.ps1" -NodeHost
+  if errorlevel 1 exit /b 1
+)
 echo   Starting prt...
 node server.js
 

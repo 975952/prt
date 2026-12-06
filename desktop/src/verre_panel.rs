@@ -1,211 +1,21 @@
-//! Starts the packaged Verre core for the in-app assistant panel.
+//! PDF anchors and the reader's in-process Verre assistant.
 use serde_json::{json, Value};
-use std::io::{BufRead, BufReader, Read};
-use std::path::PathBuf;
-use std::process::{Child, Command, Stdio};
-use std::sync::{mpsc, Mutex};
-use std::time::Duration;
 
-struct Panel {
-    #[cfg(windows)]
-    _job: crate::codex_runtime::Job,
-    child: Child,
-    url: String,
-}
-impl Drop for Panel {
-    fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+pub fn start(prt_port: u16) -> Result<String, &'static str> {
+    let preferred = crate::store::read_json("verre/port.json", Value::Null).as_u64()
+        .and_then(|n| u16::try_from(n).ok()).filter(|p| *p >= 1024 && *p != prt_port);
+    let url = prt_verre_host::start(crate::util::dirs().data.join("verre"), preferred.unwrap_or(0))
+        .map_err(|error| {
+            crate::log_line(&format!("Verre initialization: {error}"));
+            "VERRE_START_FAILED"
+        })?;
+    if let Some(port) = url::Url::parse(&url).ok().and_then(|u| u.port()) {
+        if preferred != Some(port) { crate::store::write_json("verre/port.json", &json!(port)); }
     }
-}
-static PANEL: Mutex<Option<Panel>> = Mutex::new(None);
-
-pub fn available() -> bool {
-    cfg!(feature = "bundled-verre")
-        || crate::util::dirs()
-            .exe
-            .join("verre-core/verre.exe")
-            .is_file()
+    Ok(url)
 }
 
-#[cfg(feature = "bundled-verre")]
-fn executable() -> Result<PathBuf, &'static str> {
-    use sha2::{Digest, Sha256};
-    const BYTES: &[u8] = include_bytes!("../target/verre-core/verre.exe");
-    let dir = crate::util::dirs()
-        .data
-        .join("verre/runtime")
-        .join(format!("{:x}", Sha256::digest(BYTES)));
-    std::fs::create_dir_all(&dir).map_err(|_| "VERRE_INSTALL_FAILED")?;
-    for (name, bytes) in [
-        (
-            "LICENSE-Verre.txt",
-            include_bytes!("../../docs/licenses/Verre-MIT.txt").as_slice(),
-        ),
-        (
-            "THIRD_PARTY_NOTICES.md",
-            include_bytes!("../../docs/licenses/Verre-THIRD-PARTY-NOTICES.md").as_slice(),
-        ),
-        ("verre.exe", BYTES),
-    ] {
-        materialize(&dir.join(name), bytes).map_err(|_| "VERRE_INSTALL_FAILED")?;
-    }
-    Ok(dir.join("verre.exe"))
-}
-
-#[cfg(feature = "bundled-verre")]
-fn materialize(target: &std::path::Path, contents: &[u8]) -> std::io::Result<()> {
-    use std::{
-        fs,
-        io::{self, Write},
-    };
-    let matches = || fs::read(target).is_ok_and(|bytes| bytes == contents);
-    if matches() {
-        return Ok(());
-    }
-    let temp = target.with_extension(format!(
-        "{}.tmp",
-        crate::integration_transport::random_hex(16).map_err(io::Error::other)?
-    ));
-    let written = (|| -> std::io::Result<()> {
-        let mut file = fs::OpenOptions::new()
-            .create_new(true)
-            .write(true)
-            .open(&temp)?;
-        file.write_all(contents)?;
-        file.sync_all()?;
-        drop(file);
-        fs::rename(&temp, target)
-    })();
-    if let Err(error) = written {
-        let _ = fs::remove_file(temp);
-        if !matches() {
-            return Err(error);
-        }
-    }
-    Ok(())
-}
-
-#[cfg(not(feature = "bundled-verre"))]
-fn executable() -> Result<PathBuf, &'static str> {
-    Ok(crate::util::dirs().exe.join("verre-core/verre.exe"))
-}
-
-fn launch_url(line: &str, prt_port: u16) -> Option<String> {
-    let url = url::Url::parse(line.trim()).ok()?;
-    let port = url.port()?;
-    let token = url.fragment()?.strip_prefix("token=")?;
-    if url.scheme() != "http"
-        || url.host_str() != Some("127.0.0.1")
-        || port == prt_port
-        || port == 0
-        || url.path() != "/"
-        || url.query().is_some()
-        || !url.username().is_empty()
-        || url.password().is_some()
-        || !(32..=128).contains(&token.len())
-        || !token.bytes().all(|byte| byte.is_ascii_hexdigit())
-    {
-        return None;
-    }
-    Some(url.to_string())
-}
-
-pub fn start(prt_port: u16) -> Result<Option<String>, &'static str> {
-    let mut slot = PANEL.lock().map_err(|_| "VERRE_STATE_ERROR")?;
-    if let Some(panel) = slot.as_mut() {
-        if matches!(panel.child.try_wait(), Ok(None)) {
-            return Ok(Some(panel.url.clone()));
-        }
-    }
-    slot.take();
-    if !available() {
-        return Ok(None);
-    }
-    let exe = executable()?;
-    let home = crate::util::dirs().data.join("verre");
-    let workspace = home.join("workspace");
-    std::fs::create_dir_all(&workspace).map_err(|_| "VERRE_START_FAILED")?;
-    let preferred = crate::store::read_json("verre/port.json", Value::Null)
-        .as_u64()
-        .and_then(|n| u16::try_from(n).ok())
-        .filter(|n| *n >= 1024 && *n != prt_port);
-    let launch = |port: u16| -> Result<Panel, &'static str> {
-        let mut command = Command::new(&exe);
-        command
-            .args(["serve", "--port"])
-            .arg(port.to_string())
-            .current_dir(&workspace)
-            .env("VERRE_HOME", &home)
-            .env_remove("VERRE_WEB_DIR")
-            .env_remove("PRT_API_TOKEN")
-            .env_remove("PRT_DATA_DIR")
-            .env_remove("PRT_PAPERS_DIR")
-            .env_remove("PRT_INTEGRATION_SETTINGS_DIR")
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null());
-        #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt;
-            command.creation_flags(0x0800_0000);
-        }
-        #[allow(unused_mut)]
-        let mut child = command.spawn().map_err(|_| "VERRE_START_FAILED")?;
-        #[cfg(windows)]
-        let job = match crate::codex_runtime::Job::assign(&child) {
-            Ok(job) => job,
-            Err(_) => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err("VERRE_START_FAILED");
-            }
-        };
-        let mut panel = Panel {
-            #[cfg(windows)]
-            _job: job,
-            child,
-            url: String::new(),
-        };
-        let out = panel.child.stdout.take().ok_or("VERRE_START_FAILED")?;
-        let (send, recv) = mpsc::sync_channel(1);
-        std::thread::spawn(move || {
-            let mut line = String::new();
-            let _ = send.send(
-                BufReader::new(out)
-                    .take(512)
-                    .read_line(&mut line)
-                    .ok()
-                    .map(|_| line),
-            );
-        });
-        let line = recv
-            .recv_timeout(Duration::from_secs(8))
-            .ok()
-            .flatten()
-            .ok_or("VERRE_START_FAILED")?;
-        panel.url = launch_url(&line, prt_port).ok_or("VERRE_INVALID_URL")?;
-        Ok(panel)
-    };
-    let panel = match preferred {
-        Some(port) => launch(port).or_else(|_| launch(0))?,
-        None => launch(0)?,
-    };
-    let url = panel.url.clone();
-    if let Some(port) = url::Url::parse(&url).ok().and_then(|url| url.port()) {
-        if preferred != Some(port) {
-            crate::store::write_json("verre/port.json", &json!(port));
-        }
-    }
-    *slot = Some(panel);
-    Ok(Some(url))
-}
-
-pub fn shutdown() {
-    if let Ok(mut panel) = PANEL.lock() {
-        panel.take();
-    }
-}
+pub use prt_verre_host::shutdown;
 
 fn source_id(value: &str) -> bool {
     value.len() == 36
@@ -261,25 +71,5 @@ pub fn source(body: &Value) -> Result<Value, &'static str> {
             Ok(json!({ "id": id }))
         }
         _ => Err("INVALID_ARGUMENT"),
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn accepts_only_distinct_loopback_verre_origin() {
-        let token = "a".repeat(64);
-        let url = |host| format!("http://{host}/#token={token}");
-        assert!(launch_url(&url("127.0.0.1:8002"), 8001).is_some());
-        for host in [
-            "localhost:8002",
-            "127.0.0.1:8001",
-            "127.0.0.1.evil.test:8002",
-            "attacker@127.0.0.1:8002",
-        ] {
-            assert!(launch_url(&url(host), 8001).is_none());
-        }
-        assert!(launch_url("http://127.0.0.1:8002/#token=not-a-token", 8001).is_none());
     }
 }

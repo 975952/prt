@@ -2562,6 +2562,23 @@ async function handle(req, res) {
     }
   }
 
+  if (['/api/integration/verre-panel', '/api/integration/verre-source', '/api/integration/verre-document'].includes(pathname)) {
+    if (req.method !== 'POST') return send(res, 405, 'Method Not Allowed');
+    const body = await readJsonBodyOrReq(req, res, 1024 * 1024);
+    if (!body) return;
+    try {
+      if (pathname.endsWith('/verre-document')) {
+        const paper = await integrationApp.library.call('prt_get_paper', body, integrationApp.localActor());
+        const file = safeJoin(PAPERS_DIR, paper.path);
+        if (!file) return sendJson(res, 404, { error: { code: 'NOT_FOUND' } });
+        return sendJson(res, 200, { path: file });
+      }
+      return sendJson(res, 200, await require('./integration/verre-host').route(pathname.split('/').pop(), body, DATA_DIR, PORT));
+    } catch (error) {
+      const code = error.message === 'INVALID_ARGUMENT' ? error.message : 'VERRE_UNAVAILABLE';
+      return sendJson(res, code === 'INVALID_ARGUMENT' ? 400 : 503, { error: { code, message: code } });
+    }
+  }
   if (integrationApp && await integrationApp.route(req, res, url)) return;
 
   // ---- AI 代理
@@ -3302,6 +3319,7 @@ async function handle(req, res) {
 
 const TOKEN_SNIPPET = `<!-- prt-auth: 本地 API 令牌（勿外传，刷新即失效） -->
 <meta name="prt-token" content="@@PRT_TOKEN@@" />
+<meta name="prt-verre" content="1" />
 <script>
 (function () {
   var T = "@@PRT_TOKEN@@";
@@ -3425,6 +3443,7 @@ async function main() {
     server.closeAllConnections();
     server.close();
     await integrationApp.close().catch(() => {});
+    require('./integration/verre-host').close();
     process.exit(0);
   };
   process.once('SIGINT', shutdown);

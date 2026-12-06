@@ -62,7 +62,7 @@ jobs:
           # rust-embed must see newly added frontend files on every release build.
           (Get-Item desktop/src/assets.rs).LastWriteTimeUtc = [DateTime]::UtcNow
           & ./tools/build-verre-panel.ps1
-          cargo build --manifest-path desktop/Cargo.toml --release --locked --features bundled-verre
+          cargo build --manifest-path desktop/Cargo.toml --release --locked
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Install Inno Setup compiler
         run: |

@@ -125,9 +125,7 @@
   <span class="doc-name" id="docName" data-wry-drag-region>Library</span>
   <nav class="workspace-nav" id="workspaceNav" aria-label="工作区切换" data-no-drag>
     <button class="tbtn" id="homeBtn" type="button" title="书架" aria-label="书架"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M4 19.2V5.2A2.2 2.2 0 0 1 6.2 3H20v14.6H6.2A2.2 2.2 0 0 0 4 19.8z"/><path d="M4 19.2a2.2 2.2 0 0 0 2.2 2.2H20v-3.8"/></svg><span>书架</span></button>
-    <button class="tbtn agent-open" id="homeAgent" type="button" title="助手" aria-label="助手"><span class="agent-icon" data-agent-icon="alina" aria-hidden="true"></span><span data-agent-name>Alina</span></button>
-    <button class="tbtn agent-open" id="agentBtn" type="button" title="助手" aria-label="助手" aria-expanded="false"><span class="agent-icon" data-agent-icon="alina" aria-hidden="true"></span><span data-agent-name>Alina</span></button>
-    <button class="tbtn" id="verreOpen" type="button" aria-controls="verrePanel" aria-expanded="false" hidden>Verre</button>
+    <button class="tbtn" id="verreOpen" type="button" aria-controls="verrePanel" aria-expanded="false">Verre</button>
   </nav>
   <div id="tabBarMount"></div>
   <span class="spacer" data-wry-drag-region></span>
@@ -355,6 +353,17 @@
       <div class="agent-paper-list" id="agentPaperList"></div>
     </section>
     <div class="aibar" id="aiBar" role="tablist" aria-label="译文 / 问答切换"></div>
+  <section id="verrePanel" aria-label="Verre" hidden>
+    <div class="verre-toolbar">
+      <button type="button" class="tbtn" id="verreBack" hidden>返回</button>
+      <button type="button" class="model-profile-button" id="verreInsertSelection" hidden>把选中的原文放进草稿</button>
+      <button type="button" class="tbtn" id="verreCapture">截图</button>
+      <button type="button" class="tbtn" id="verreExpand">展开</button>
+      <span id="verreStatus" role="status" aria-live="polite"></span>
+      <button type="button" class="tbtn" id="verreReconnect" hidden>重新连接</button>
+    </div>
+    <div id="verreFrameHost"></div>
+  </section>
     <div class="translation-view-controls">
       <div class="translation-view-mode" role="group" aria-label="原文对照">
         <button type="button" id="translationBoth">对照</button>
@@ -452,15 +461,6 @@
   </div>
   </div><!-- /main-row -->
 
-  <section id="verrePanel" aria-label="Verre" hidden>
-    <div class="verre-toolbar">
-      <button type="button" class="tbtn" id="verreBack">返回</button>
-      <button type="button" class="model-profile-button" id="verreInsertSelection" hidden>把选中的原文放进草稿</button>
-      <span id="verreStatus" role="status" aria-live="polite"></span>
-      <button type="button" class="tbtn" id="verreReconnect">重新连接</button>
-    </div>
-    <div id="verreFrameHost"></div>
-  </section>
 </main>
 
 <div class="reader-tool-menu" id="readerZoomMenu" popover aria-label="缩放">
@@ -488,7 +488,6 @@
   <button data-act="add" title="加入对话：可以连续加多段文字，也可以加图片 (Q)"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M20 11.4c0 3.5-3.63 6.4-8.1 6.4-.99 0-1.94-.16-2.81-.44L4.4 19.4l1.27-3.24A6.15 6.15 0 0 1 3.8 11.4c0-3.5 3.63-6.4 8.1-6.4.61 0 1.2.06 1.77.18"/><path d="M19.2 2.6v4.2"/><path d="M17.1 4.7h4.2"/></svg><span>对话</span><kbd>Q</kbd></button>
   <button data-act="note" title="写笔记（只在页边留一个小书签，不加黄色高亮）"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M16.1 3.6a2.05 2.05 0 0 1 2.9 2.9L7.4 18.1l-4 1.1 1.1-4z"/><path d="M14.6 5.1 18.9 9.4"/></svg><span>笔记</span></button>
   <button data-act="copy" title="复制"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><rect x="8.8" y="8.8" width="11.4" height="11.4" rx="2.2"/><path d="M15.2 6.1V5.8a2.2 2.2 0 0 0-2.2-2.2H5.8a2.2 2.2 0 0 0-2.2 2.2v7.2a2.2 2.2 0 0 0 2.2 2.2h.3"/></svg><span>复制</span></button>
-  <button data-act="verre" title="在 Verre 中使用选区" hidden><span>Verre</span></button>
 </div>
 
 <div class="translation-card hidden" id="translationCard" role="dialog" aria-label="划词译文">
@@ -543,18 +542,19 @@
     <div class="settings-body">
       <nav class="settings-nav" role="tablist" aria-label="设置分类" aria-orientation="vertical">
         <button type="button" class="settings-nav-item" id="settingsNavLanguage" data-pane="language" role="tab" aria-selected="false" aria-controls="settingsPaneLanguage">语言 / Language</button>
-        <button type="button" class="settings-nav-item on" id="settingsNavCodex" data-pane="codex" role="tab" aria-selected="true" aria-controls="settingsPaneCodex">对话连接</button>
-        <button type="button" class="settings-nav-item" id="settingsNavModel" data-pane="model" role="tab" aria-selected="false" aria-controls="settingsPaneModel">模型连接</button>
-        <button type="button" class="settings-nav-item" id="settingsNavAgent" data-pane="agent" role="tab" aria-selected="false" aria-controls="settingsPaneAgent">智能体</button>
+        <button type="button" class="settings-nav-item on" id="settingsNavCodex" data-pane="codex" role="tab" aria-selected="true" aria-controls="settingsPaneCodex">Verre</button>
+        <button type="button" class="settings-nav-item" id="settingsNavModel" data-pane="model" role="tab" aria-selected="false" aria-controls="settingsPaneModel">翻译 API</button>
         <button type="button" class="settings-nav-item" id="settingsNavAppearance" data-pane="appearance" role="tab" aria-selected="false" aria-controls="settingsPaneAppearance">阅读外观</button>
         <button type="button" class="settings-nav-item" id="settingsNavBehavior" data-pane="behavior" role="tab" aria-selected="false" aria-controls="settingsPaneBehavior">阅读与问答</button>
-        <button type="button" class="settings-nav-item" id="settingsNavSession" data-pane="session" role="tab" aria-selected="false" aria-controls="settingsPaneSession">会话</button>
-        <button type="button" class="settings-nav-item" id="settingsNavMemory" data-pane="memory" role="tab" aria-selected="false" aria-controls="settingsPaneMemory">记忆</button>
         <button type="button" class="settings-nav-item" id="settingsNavUpdates" data-pane="updates" role="tab" aria-selected="false" aria-controls="settingsPaneUpdates">应用更新</button>
         <button type="button" class="settings-nav-item" id="settingsNavLibrary" data-pane="library" role="tab" aria-selected="false" aria-controls="settingsPaneLibrary">PDF 整理</button>
       </nav>
       <div class="settings-panes">
-        <section class="settings-pane" id="settingsPaneCodex" data-pane="codex" role="tabpanel" aria-labelledby="settingsNavCodex"></section>
+        <section class="settings-pane" id="settingsPaneCodex" data-pane="codex" role="tabpanel" aria-labelledby="settingsNavCodex">
+          <div class="settings-pane-title">Verre</div>
+          <button type="button" class="model-profile-button" id="verreSettings">配置 Verre 智能体</button>
+          <details><summary>MCP</summary><div id="externalLibraryTools"></div></details>
+        </section>
         <section class="settings-pane hidden" id="settingsPaneUpdates" data-pane="updates" role="tabpanel" aria-labelledby="settingsNavUpdates">
           <div class="settings-pane-title">应用更新</div>
           <div class="settings-pane-sub">自动检查新版本，一键更新并重启，保留论文、记忆和设置。</div>
@@ -582,8 +582,8 @@
           <label class="field"><span>回答语言</span><select id="answerLanguage"><option value="auto">跟随界面</option><option value="zh-CN">简体中文</option><option value="en">English</option><option value="fil">Filipino</option><option value="de">Deutsch</option></select></label>
         </section>
         <section class="settings-pane hidden" id="settingsPaneModel" data-pane="model" role="tabpanel" aria-labelledby="settingsNavModel">
-          <div class="settings-pane-title">模型连接</div>
-          <div class="settings-pane-sub">用于原有模型接口、独立翻译和 AI 分类。Codex 对话无需配置此页。</div>
+          <div class="settings-pane-title">翻译 API</div>
+          <div class="settings-pane-sub">用于划词、粘贴文本和截图翻译。</div>
     <div class="model-profile-toolbar">
       <label class="field"><span>模型配置</span><select id="cfgProfile" aria-label="已保存的模型配置"></select></label>
       <button type="button" class="model-profile-button" id="newProfile">新增</button>

@@ -1,6 +1,10 @@
 // Source-language keys keep Chinese copy readable at each call site.
 // Parameters are positional and never translated, including user names and paper text.
 export const en = {
+  "翻译 API": "Translation API",
+  "配置 Verre 智能体": "Configure Verre agents",
+  "用于划词、粘贴文本和截图翻译。": "For selected text, pasted text, and screenshot translation.",
+
   "重新连接": "Reconnect",
   "在 Verre 中使用选区": "Use selection in Verre",
   "选区过长，请选择不超过 24000 个字符的原文。": "Select a passage of up to 24,000 characters.",

@@ -1,5 +1,7 @@
 # prt × Codex 双向集成
 
+当前源码版的助手是 Verre。阅读侧栏、选区和翻译的用法见[在 PRT 里使用 Verre](#在-prt-里使用-verre)。外部客户端连接在 **设置 → Verre → MCP** 中管理。下文的“对话连接”和 Alina 界面属于 v1.5.1 的历史记录。
+
 审核与实施：2026-11-28 至 2026-11-29。基线 v1.4.7 / `ecbe805`，开工检查点 `303ac56`，基础契约检查点 `ead8c7f`。
 
 **版本：v1.5.1，首次公开发布 Codex 双向集成。** 包含 v1.5.0 的集成基础，以及整库工具、Claude Code 接入、执行时间线、连接偏好、联网与访问权限控制和运行时恢复修复。下面保留各阶段实际证据与未实测边界；基线构建的真实模型验证不等于每个后续构建都重新运行了相同模型任务。
@@ -186,10 +188,8 @@ v1.5.0 的基线兼容证据使用 Windows `codex-cli 0.146.0`，验证了原生
 
 ## 在 PRT 里使用 Verre
 
-Windows 版标题栏的「Verre」打开独立工作区。新建会话后选择本机可用的 Agent，例如 Codex 或 Claude Code，沿用该 Agent 的登录和模型配置。「返回」回到之前的 PDF、书架或 Alina 对话。
+顶栏的 **Verre** 打开完整工作区。阅读 PDF 时，在右栏选择 **Verre** 可边读边问。点「展开」切到完整工作区，点「返回」回到阅读。两个布局共用当前会话、输入草稿和已添加的图片。可以在 Verre 内选择本机可用的 Codex、Claude Code 或 ACP 智能体。
 
-在 PDF 里选中文字，点选区菜单中的「Verre」。打开或新建一个会话，点「把选中的原文放进草稿」，补充问题后点击发送。草稿携带论文名、页码和一个 PDF 来源链接。点回答里保留的链接可返回原文并高亮单页、跨页或 Ctrl 合并的多段选区。论文已被替换或移除时，PRT 会提示来源不可用。
+选中文字后，点「Verre」或按 Q 可加入草稿，点「解释」或按 E 会向当前智能体提问。「读懂论文」和 PDF 截图也进入 Verre。点回答中的 PDF 来源链接可以定位并高亮原选区。替换或移除的文件会显示来源不可用。译文标签、划词翻译和截图翻译使用 **设置 → 翻译 API** 中保存的配置。
 
-服务在首次打开时启动。运行时随 Windows EXE 分发，首次使用时解包到 PRT 数据目录的 `verre/runtime`。Verre 的应用状态和 PRT 的引用记录都在 `verre/` 下，Agent 登录由对应供应商管理。服务意外退出时，可以点击「重新连接」。
-
-构建环境需要 Git、Node 24、pnpm、Rust 和 Inno Setup。运行 `desktop/build.bat` 会编译固定版本的 Verre，内嵌到 Windows 程序并生成 `dist/prt-setup.exe`。
+固定版本的 Verre 源码保存在 `vendor/verre/`。React 聊天界面从本地源码构建，Rust 核心通过 `desktop/verre-host/` 链入阅读器，在同一进程内运行。智能体使用各自的登录，Verre 会话状态和 PRT 的 PDF 引用继续使用数据目录中的 `verre/`。Windows 安装包通过 `desktop/build.bat` 生成。Node 开发版可用 `tools/build-verre-panel.ps1 -NodeHost` 编译同一核心的原生模块。

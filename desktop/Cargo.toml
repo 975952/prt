@@ -2,7 +2,7 @@
 name = "prt"
 version = "1.6.0"
 edition = "2021"
-rust-version = "1.77"
+rust-version = "1.88"
 description = "prt —— 本地桌面壳（wry + tao + 内置 HTTP 服务，前端资源内嵌）"
 publish = false
 
@@ -10,10 +10,13 @@ publish = false
 name = "prt"
 path = "src/main.rs"
 
-[features]
-bundled-verre = []
+[workspace]
+members = ["verre-host"]
+default-members = ["."]
+resolver = "2"
 
 [dependencies]
+prt-verre-host = { path = "verre-host" }
 # 窗口 + WebView2
 wry = "0.55"
 tao = "0.35"

@@ -12,7 +12,7 @@
 cmd /d /c desktop\build.bat
 ```
 
-脚本使用 Git、Node 24、pnpm 和 Rust 构建内嵌的 Verre，生成 `desktop/target/release/prt.exe`，并用 Inno Setup 生成 `dist/prt-setup.exe`。后续构建会校验并复用匹配的 Verre 二进制。
+脚本使用 Node 24、pnpm 和 Rust 从仓库内的 `vendor/verre/` 编译聊天界面及核心，链接进 `desktop/target/release/prt.exe`，并用 Inno Setup 生成 `dist/prt-setup.exe`。开发用 Node 后端可运行 `tools/build-verre-panel.ps1 -NodeHost` 构建进程内原生模块。
 
 前端修改和新增文件都需要重建。测试必须使用最新 EXE 的隔离副本，不能用旧产物验证新源码。
 

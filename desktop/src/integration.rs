@@ -248,6 +248,12 @@ pub fn route(request: Request, path: &str, body: &[u8]) {
             return Ok(json!({ "url": crate::verre_panel::start(port).map_err(error)? }));
         }
         if path == "/api/integration/verre-source" { return crate::verre_panel::source(&body).map_err(error); }
+        if path == "/api/integration/verre-document" {
+            let paper = local_call("prt_get_paper", &body)?;
+            let rel = paper["path"].as_str().ok_or(error("NOT_FOUND"))?;
+            let file = crate::util::safe_join(&crate::util::dirs().papers, rel).ok_or(error("NOT_FOUND"))?;
+            return Ok(json!({ "path": file }));
+        }
         let hub = hub()?;
         match path {
             "/api/integration/call" => {

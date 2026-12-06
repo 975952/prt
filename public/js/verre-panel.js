@@ -35,118 +35,180 @@ export function captureVerreSource(doc, selection) {
     text, rects, label: (doc.name || 'PDF') + ' · p. ' + range };
 }
 
-export function createVerrePanel({ doc = document, host = window, request = integrationRequest, follow, getSelection }) {
+export function createVerrePanel({ doc = document, host = window, request = integrationRequest,
+  getSelection, getContext, follow, capture, showDock }) {
   const byId = id => doc.getElementById(id);
-  const panel = byId('verrePanel'), openButton = byId('verreOpen'), back = byId('verreBack');
-  const insert = byId('verreInsertSelection'), retry = byId('verreReconnect'), status = byId('verreStatus');
-  const frames = byId('verreFrameHost');
-  let active = false, epoch = 0, citation = 0, frame = null, address = '', childOrigin = '';
-  let loaded = false, ready = false, source = null, savedId = '', sending = false, connection = null;
-  let loadTimer, receiptTimer;
-  function showDraft() {
-    insert.hidden = !source || source.tooLong;
-    insert.disabled = !ready || sending || !loaded;
-    status.textContent = source?.tooLong ? tr('选区过长，请选择不超过 24000 个字符的原文。')
-      : source && loaded && !ready ? tr('请在 Verre 中新建或打开一个会话。') : '';
+  const panel = byId('verrePanel'), side = byId('rightSide'), frames = byId('verreFrameHost');
+  const openButton = byId('verreOpen'), back = byId('verreBack'), retry = byId('verreReconnect');
+  const insert = byId('verreInsertSelection'), status = byId('verreStatus');
+  const queue = [], jobs = new Map(), covered = [];
+  let full = false, docked = false, frame, origin, connecting, loaded = false, ready = false;
+  let activeItem, offered, citation = 0, loadTimer, receiptTimer, pendingCommand;
+  const post = data => frame?.contentWindow.postMessage(data, origin);
+  function notice(message = '', recover = false) {
+    status.textContent = message;
+    retry.hidden = !recover;
   }
-  function showConnectionError() {
-    loaded = false; ready = false;
-    insert.disabled = true;
-    status.textContent = tr('Verre 连接中断，请重新连接。');
+  function sync() {
+    const reading = doc.body.classList.contains('reading');
+    const immersive = doc.body.classList.contains('immersive-reading');
+    docked = reading && side.dataset.activePanel === 'chat' && (immersive
+      ? doc.body.classList.contains('immersive-chat-open') : !doc.body.classList.contains('no-right'));
+    panel.hidden = !full && !docked;
+    panel.dataset.view = full ? 'full' : 'docked';
+    back.hidden = !full;
+    byId('verreExpand').hidden = full;
+    byId('verreCapture').hidden = full || !reading;
+    openButton.setAttribute('aria-expanded', String(full));
+    if (!panel.hidden && !frame && !connecting && retry.hidden) void connect();
   }
-  async function connect(reload = false) {
-    if (connection) return connection;
-    if (!loaded) status.textContent = tr('正在连接 Verre…');
-    retry.disabled = true;
-    connection = (async () => {
-      try {
-        const { url } = await request('verre-panel', {}, { signal: AbortSignal.timeout(20000) });
-        const src = validateVerrePanelUrl(url, host.location.origin);
-        if (!src) throw new Error('VERRE_UNAVAILABLE');
-        if (!active) return;
-        if (src === address && frame && loaded && !reload) { showDraft(); return; }
-        host.clearTimeout(loadTimer);
-        host.clearTimeout(receiptTimer);
-        loaded = ready = sending = false;
-        address = src;
-        childOrigin = new URL(src).origin;
-        frame = doc.createElement('iframe');
-        frame.title = 'Verre';
-        frame.referrerPolicy = 'no-referrer';
-        frame.setAttribute('sandbox', 'allow-scripts allow-same-origin allow-forms allow-popups allow-downloads');
-        frame.src = src + '&prtOrigin=' + encodeURIComponent(host.location.origin);
-        frames.replaceChildren(frame);
-        insert.disabled = true;
-        status.textContent = tr('正在连接 Verre…');
-        loadTimer = host.setTimeout(() => { if (!loaded && active) showConnectionError(); }, 15000);
-      } catch {
-        if (active) showConnectionError();
-      } finally { retry.disabled = sending; connection = null; }
-    })();
-    return connection;
-  }
-  function close(restoreFocus = false) {
-    if (!active) return;
-    active = false; epoch++; citation++;
-    host.clearTimeout(receiptTimer);
-    sending = false;
-    panel.hidden = true;
-    byId('mainRow').inert = false;
-    openButton.setAttribute('aria-expanded', 'false');
-    if (restoreFocus) openButton.focus({ preventScroll: true });
-  }
-  function open(selection) {
-    source = selection ?? null;
-    savedId = '';
-    active = true; epoch++; citation++;
-    panel.hidden = false;
-    byId('mainRow').inert = true;
-    openButton.setAttribute('aria-expanded', 'true');
-    showDraft();
+  function open(selection = null) {
+    if (selection?.tooLong) notice(tr('选区过长，请选择不超过 24000 个字符的原文。'));
+    offered = selection?.tooLong ? null : selection;
+    insert.hidden = !offered;
+    if (!full) {
+      full = true;
+      for (const element of byId('mainRow').children) {
+        if (element.id !== 'rightCols' && !element.inert) { element.inert = true; covered.push(element); }
+      }
+      doc.body.classList.add('verre-full');
+    }
+    sync();
     back.focus({ preventScroll: true });
-    return connect();
+  }
+  function close(focus = false) {
+    if (!full) return;
+    full = false; citation++; offered = null; insert.hidden = true;
+    for (const element of covered.splice(0)) element.inert = false;
+    doc.body.classList.remove('verre-full');
+    sync();
+    if (focus) openButton.focus({ preventScroll: true });
+  }
+  function failed() {
+    loaded = ready = false;
+    const message = tr('Verre 连接中断，请重新连接。');
+    notice(message, true);
+    for (const job of jobs.values()) job.finish(null, new Error(message));
+  }
+  function connect() {
+    if (connecting) return connecting;
+    notice(tr('正在连接 Verre…'));
+    connecting = (async () => {
+      const { url } = await request('verre-panel', {}, { signal: AbortSignal.timeout(20000) });
+      const src = validateVerrePanelUrl(url, host.location.origin);
+      if (!src) throw new Error('VERRE_UNAVAILABLE');
+      loaded = ready = false;
+      origin = new URL(src).origin;
+      frame = doc.createElement('iframe');
+      frame.title = 'Verre'; frame.referrerPolicy = 'no-referrer';
+      frame.setAttribute('sandbox', 'allow-scripts allow-same-origin allow-forms allow-popups allow-downloads');
+      frame.src = src + '&prtOrigin=' + encodeURIComponent(host.location.origin) + '&prtLang=' + encodeURIComponent(locale);
+      frames.replaceChildren(frame);
+      host.clearTimeout(loadTimer);
+      loadTimer = host.setTimeout(failed, 20000);
+      return true;
+    })().catch(failed).finally(() => { connecting = null; });
+    return connecting;
+  }
+  async function pump() {
+    if (!loaded || activeItem || !queue.length) return;
+    if (!ready) { post({ type: 'prt/compose' }); return; }
+    const item = queue[0];
+    activeItem = item;
+    try {
+      if (item.source && !item.anchor) {
+        const { id } = await request('verre-source', { action: 'save', source: item.source });
+        if (!sourceId.test(id)) throw new Error('Invalid PDF anchor');
+        item.anchor = id;
+      }
+      const context = await item.context;
+      if (!ready) { activeItem = null; void pump(); return; }
+      post({ type: 'prt/input', id: item.id, text: item.text, image: item.image,
+        passage: item.source && { text: item.source.text, label: item.source.label, id: item.anchor },
+        context, send: item.send, language: locale });
+      receiptTimer = host.setTimeout(() => {
+        // A lost receipt must never repeat an already submitted model turn.
+        if (activeItem !== item) return;
+        if (item.send) queue.shift();
+        activeItem = null;
+        notice(tr('未收到草稿确认，请重新连接后再试。'), true);
+      }, item.send ? 90000 : 10000);
+    } catch {
+      activeItem = null;
+      notice(tr('无法加入草稿，请重试。'), true);
+    }
+  }
+  function deliver({ text = '', source = null, image = '', send = false } = {}) {
+    if (!full) showDock();
+    if (source?.tooLong) { notice(tr('选区过长，请选择不超过 24000 个字符的原文。')); return; }
+    if (!source && !image && !text.trim()) return;
+    queue.push({ id: crypto.randomUUID(), text, source, image, send,
+      context: send ? Promise.resolve(getContext(text)).catch(() => '') : '' });
+    sync();
+    void pump();
+  }
+  async function complete({ messages, signal }) {
+    signal?.throwIfAborted();
+    if ((!frame || (!retry.hidden && !loaded)) && !await connect()) {
+      throw new Error(tr('Verre 连接中断，请重新连接。'));
+    }
+    return new Promise((resolve, reject) => {
+      const id = crypto.randomUUID();
+      const start = () => post({ type: 'prt/classify', id, messages });
+      const cancel = () => { post({ type: 'prt/cancel', id }); finish(null, signal.reason); };
+      const finish = (value, error) => {
+        jobs.delete(id); signal?.removeEventListener('abort', cancel);
+        if (error) reject(error); else resolve(value);
+      };
+      jobs.set(id, { start, finish });
+      signal?.addEventListener('abort', cancel, { once: true });
+      if (signal?.aborted) cancel(); else if (loaded) start();
+    });
   }
   host.addEventListener('message', async event => {
-    if (!frame || event.source !== frame.contentWindow || event.origin !== childOrigin) return;
+    if (!frame || event.source !== frame.contentWindow || event.origin !== origin) return;
     const msg = event.data;
     if (msg?.type === 'verre/prt-loaded') {
-      host.clearTimeout(loadTimer); loaded = true; showDraft();
-    } else if (msg?.type === 'verre/prt-draft-ready' && typeof msg.ready === 'boolean') {
-      ready = msg.ready; showDraft();
-    } else if (msg?.type === 'verre/prt-inserted' && sending && msg.id === savedId) {
-      host.clearTimeout(receiptTimer);
-      sending = false; retry.disabled = false; source = null; savedId = ''; showDraft();
-      status.textContent = tr('原文已加入 Verre 草稿。');
-      frame.focus();
-    } else if (msg?.type === 'verre/prt-citation' && active && sourceId.test(msg.id)) {
+      host.clearTimeout(loadTimer); loaded = true; notice();
+      if (pendingCommand) { post({ type: 'prt/navigate', view: pendingCommand }); pendingCommand = null; }
+      for (const job of jobs.values()) job.start();
+      void pump();
+    } else if (msg?.type === 'verre/prt-draft-ready') {
+      ready = msg.ready === true;
+      if (ready) void pump();
+    } else if (msg?.type === 'verre/prt-receipt' && activeItem && activeItem.id === msg.id) {
+      host.clearTimeout(receiptTimer); queue.shift(); activeItem = null;
+      notice(msg.error || (msg.drafted ? tr('原文已加入 Verre 草稿。') : ''));
+      void pump();
+    } else if (msg?.type === 'verre/prt-context' && sourceId.test(msg.id)) {
+      const target = frame, destination = origin;
+      const context = !panel.hidden ? await getContext(String(msg.question || '').slice(0, 8000)).catch(() => '') : '';
+      if (target === frame) target.contentWindow.postMessage({ type: 'prt/context', id: msg.id, context }, destination);
+    } else if (msg?.type === 'verre/prt-result' && jobs.has(msg.id)) {
+      jobs.get(msg.id).finish(msg.text, msg.error ? new Error(msg.error) : null);
+    } else if (msg?.type === 'verre/prt-citation' && !panel.hidden && sourceId.test(msg.id)) {
       const seq = ++citation;
-      const current = () => active && citation === seq;
+      const current = () => !panel.hidden && citation === seq;
       try { await follow(msg.id, current); }
-      catch { if (current()) status.textContent = tr('无法定位这条引用，论文可能已被替换或移除。'); }
-    }
+      catch { if (current()) notice(tr('无法定位这条引用，论文可能已被替换或移除。')); }
+    } else if (msg?.type === 'verre/prt-back' && full) close(true);
   });
-  insert.addEventListener('click', async () => {
-    if (!active || !ready || !loaded || !source || source.tooLong || sending) return;
-    sending = true; insert.disabled = true; retry.disabled = true;
-    const seq = epoch;
-    try {
-      const id = savedId || (await request('verre-source', { action: 'save', source })).id;
-      if (seq !== epoch || !active) return;
-      if (!sourceId.test(id)) throw new Error('Invalid source ID');
-      savedId = id;
-      if (!ready || !loaded) throw new Error('Composer changed');
-      frame.contentWindow.postMessage({ type: 'prt/draft', id, text: source.text, label: source.label, language: locale }, childOrigin);
-      receiptTimer = host.setTimeout(() => {
-        sending = false; retry.disabled = false; showDraft(); status.textContent = tr('未收到草稿确认，请重新连接后再试。');
-      }, 5000);
-    } catch {
-      if (seq === epoch) { sending = false; retry.disabled = false; showDraft(); status.textContent = tr('无法加入草稿，请重试。'); }
-    }
+  insert.addEventListener('click', () => {
+    if (offered) deliver({ source: offered });
+    offered = null; insert.hidden = true;
   });
-  openButton.hidden = false;
-  openButton.addEventListener('click', () => active ? close(true) : open(getSelection()));
+  openButton.addEventListener('click', () => full ? close(true) : open(getSelection()));
   back.addEventListener('click', () => close(true));
-  retry.addEventListener('click', () => connect(!loaded));
-  host.addEventListener('focus', () => { if (active) void connect(); });
-  return { open, close, get active() { return active; } };
+  byId('verreExpand').addEventListener('click', () => open());
+  byId('verreCapture').addEventListener('click', capture);
+  retry.addEventListener('click', () => { if (loaded && ready && queue.length) void pump(); else void connect(); });
+  const observer = new MutationObserver(sync);
+  observer.observe(doc.body, { attributes: true, attributeFilter: ['class'] });
+  observer.observe(side, { attributes: true, attributeFilter: ['data-active-panel'] });
+  sync();
+  function navigate(view) {
+    if (view === 'settings' || (!full && !doc.body.classList.contains('reading'))) open(); else if (!full) showDock();
+    if (loaded) post({ type: 'prt/navigate', view }); else pendingCommand = view;
+  }
+  return { open, close, deliver, complete, navigate, get active() { return full; } };
 }

@@ -8,12 +8,14 @@ import { spawn } from 'node:child_process';
 import puppeteer from 'puppeteer-core';
 import { ROOT, SANDBOX, assertIsolatedDataDir } from './_env.mjs';
 import { stageExe, spawnReader, stopChild } from './_exe.mjs';
+import { installFixtureAgent } from './_verre.mjs';
 
 const desktop = process.argv.includes('--desktop');
 fs.mkdirSync(SANDBOX, { recursive: true });
 const scratch = fs.mkdtempSync(path.join(SANDBOX, `reading-capture-${desktop ? 'desktop' : 'node'}-`));
 const data = assertIsolatedDataDir(path.join(scratch, 'data')), papers = path.join(scratch, 'papers');
 fs.mkdirSync(data); fs.mkdirSync(papers);
+installFixtureAgent(data, path.join(scratch, 'fixture-turns.jsonl'));
 for (const name of ['Capture.pdf', 'Other.pdf']) {
   fs.copyFileSync(path.join(ROOT, 'test/fixtures/multipage-sample.pdf'), path.join(papers, name));
 }
@@ -65,7 +67,16 @@ try {
     await page.click(selector);
   };
   await openTool('#immersiveChat');
-  await page.type('#chatInput', 'KEEP_QA_DRAFT');
+  const frame = await (await page.waitForSelector('#verreFrameHost iframe')).contentFrame();
+  await frame.waitForFunction(() => document.querySelector('textarea[data-composer]') || [...document.querySelectorAll('button')]
+    .some(b => /新建(会话|对话)|new (session|chat|thread)/i.test([b.innerText, b.title, b.getAttribute('aria-label')].join(' '))));
+  if (!await frame.$('textarea[data-composer]')) await frame.evaluate(() => [...document.querySelectorAll('button')]
+    .find(b => /新建(会话|对话)|new (session|chat|thread)/i.test([b.innerText, b.title, b.getAttribute('aria-label')].join(' '))).click());
+  const chatInput = 'textarea[data-composer]';
+  await frame.waitForSelector(chatInput, { visible: true });
+  await frame.waitForFunction(() => [...document.querySelectorAll('button')].some(b => b.textContent.includes('Reader fixture')));
+  await frame.type(chatInput, 'KEEP_QA_DRAFT');
+  let expectedChatDraft = 'KEEP_QA_DRAFT';
   await page.evaluate(() => {
     const entry = __ctx.addEntry({ block: 'translate', tag: 'translation', quote: 'SAVED_SOURCE', page: 1, reveal: false });
     __ctx.finishEntry(entry, '已保存的译文', { status: 'complete', page: 1 });
@@ -87,7 +98,7 @@ try {
       return shot;
     };
   });
-  const snapshot = () => page.evaluate(() => {
+  const snapshot = async () => ({ ...await page.evaluate(() => {
     const card = node => {
       const r = node.getBoundingClientRect();
       return { visibility: getComputedStyle(node).visibility, hidden: node.classList.contains('hidden'),
@@ -95,10 +106,10 @@ try {
     };
     return { translation: card(document.querySelector('#translationCard')), qa: card(document.querySelector('#rightSide')),
       qaOpen: document.body.classList.contains('immersive-chat-open'),
-      translationDraft: document.querySelector('#translationCardInput').value, qaDraft: document.querySelector('#chatInput').value,
+      translationDraft: document.querySelector('#translationCardInput').value,
       translationText: document.querySelector('#translationCardText').textContent,
       capturing: document.body.classList.contains('reading-capture-active') };
-  });
+  }), qaDraft: await frame.$eval(chatInput, input => input.value) });
   const initial = await snapshot();
   assert.equal(initial.qaDraft, 'KEEP_QA_DRAFT', 'fixture retains the QA composer');
   assert.equal(initial.translationDraft, 'KEEP_TRANSLATION_DRAFT');
@@ -110,7 +121,7 @@ try {
     assert.equal(actual.qaOpen, true, `${label}: QA open state preserved`);
     assert.equal(actual.translation.hidden, false, `${label}: translation open state preserved`);
     assert.equal(actual.translationDraft, translationDraft, `${label}: translation draft preserved`);
-    assert.equal(actual.qaDraft, initial.qaDraft, `${label}: QA draft preserved`);
+    assert.equal(actual.qaDraft, expectedChatDraft, `${label}: QA draft preserved`);
     if (sameEntry) {
       assert.equal(actual.translation.entryId, initial.translation.entryId, `${label}: selected record preserved`);
       assert.equal(actual.translationText, initial.translationText, `${label}: result preserved`);
@@ -128,7 +139,7 @@ try {
     assert.equal(actual.translationDraft, initial.translationDraft, `${label}: draft intact`);
   };
   const begin = async (intent = 'translate') => {
-    await page.click(intent === 'translate' ? '#translationCardCapture' : '#clipBtn');
+    await page.click(intent === 'translate' ? '#translationCardCapture' : '#verreCapture');
     await page.waitForSelector('#regionOverlay:not(.hidden)'); await hidden(`${intent} selection`);
   };
   const drag = async (tiny = false) => {
@@ -169,13 +180,17 @@ try {
   await release(); await restored('translation capture');
   await page.waitForSelector('#translationCardAttachments img');
   assert.ok(await page.$eval('#translationCardAttachments img', image => image.src.startsWith('data:image/')));
-  assert.equal(await page.$$eval('#attachRow img', images => images.length), 0, 'translation screenshot stays in its own card');
+  const imagesInChat = 'img[src^="data:image"]';
+  assert.equal((await frame.$$(imagesInChat)).length, 0, 'translation screenshot stays in its own card');
   await page.screenshot({ path: path.join(scratch, 'translation-capture-restored.png') });
 
   await gate(false); await begin('chat'); await drag();
   await page.waitForFunction(() => window.captureGate?.started); await hidden('QA capture rendering');
-  await release(); await restored('QA capture');
-  await page.waitForSelector('#attachRow img');
+  await release();
+  await frame.waitForSelector(imagesInChat);
+  expectedChatDraft = await frame.$eval(chatInput, input => input.value);
+  assert.ok(expectedChatDraft.startsWith('KEEP_QA_DRAFT'), 'attaching the screenshot retains the original Verre draft');
+  await restored('QA capture');
   assert.equal(await page.$$eval('#translationCardAttachments img', images => images.length), 1, 'QA capture leaves translation attachment unchanged');
   console.log('PASS delayed rendering and failures restore cards; captures return to the correct editor');
 
@@ -208,7 +223,7 @@ try {
   await page.waitForFunction(() => !document.body.classList.contains('reading-capture-active'));
   assert.equal(await page.evaluate(() => document.body.classList.contains('immersive-chat-open')), false, 'cancel does not open an originally closed QA card');
   await page.click('#translationCardClose'); await openTool('#immersiveChat');
-  await page.click('#clipBtn'); await page.waitForSelector('#regionOverlay:not(.hidden)'); await page.keyboard.press('Escape');
+  await page.click('#verreCapture'); await page.waitForSelector('#regionOverlay:not(.hidden)'); await page.keyboard.press('Escape');
   assert.ok(await page.$eval('#translationCard', node => node.classList.contains('hidden')), 'QA cancel does not open an originally closed translation card');
 
   await openTool('#immersiveTranslate'); await gate(false);

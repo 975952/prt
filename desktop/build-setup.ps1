@@ -48,7 +48,7 @@ if (-not $SkipBuild) {
     Write-Host '[1/3] Building the embedded desktop application'
     & (Join-Path $projectRoot 'tools/build-verre-panel.ps1')
     (Get-Item -LiteralPath (Join-Path $desktopRoot 'src\assets.rs')).LastWriteTimeUtc = [DateTime]::UtcNow
-    & cargo build --release --locked --features bundled-verre --manifest-path $cargoPath
+    & cargo build --release --locked --manifest-path $cargoPath
     if ($LASTEXITCODE -ne 0) { throw 'The Rust release build failed.' }
 }
 if (-not (Test-Path -LiteralPath $ExePath -PathType Leaf)) { throw "Application executable does not exist: $ExePath" }

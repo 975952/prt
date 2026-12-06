@@ -23,7 +23,6 @@ These older screenshots illustrate the reading layout. v1.5.1 preserves the orig
 
 <sub>The library in dark mode, with first-page previews from six public papers including ViT and ResNet. [Papers and screenshot details](docs/assets/README.md).</sub>
 
-![Alina workspace with chat input and shortcuts to reading and paper search](docs/assets/alina-dark-16x10-en.png)
 
 ![Reader showing the Transformer architecture alongside an illustrative explanation](docs/assets/reader-dark-16x10-en.png)
 
@@ -34,7 +33,7 @@ When a paper or slide is hard to follow, you often copy text or take a screensho
 
 ## Main features
 
-Open **Verre** from the Windows title bar to use a local agent such as Codex or Claude Code. Select a PDF passage, choose Verre, then insert it into a draft. A PDF source link in the response takes you back to the highlighted passage.
+**Verre** is the built-in assistant. Ask in the reading sidebar or expand the same conversation from the title bar. Press Q to add a selected PDF passage to the draft, or E to ask for an explanation. PDF citations link back to the original passage.
 
 | Use case | In prt |
 | --- | --- |
@@ -48,23 +47,23 @@ Open **Verre** from the Windows title bar to use a local agent such as Codex or 
 | **External Codex / Claude Code** | Create a scoped MCP connection to search, read images, navigate and save notes from an external client, with actual reader acknowledgements |
 | **Reading comfort** | Continuous reading, two-page Book view, and single-page landscape slides; Glass, Rice paper, and Dark themes; Chinese, English, Filipino and German UI, with separate answer and translation languages |
 
-PPT/PPTX import requires **Microsoft PowerPoint installed locally on Windows** to convert slides to PDF for reading; it does not provide native slide editing. Codex chat uses the local Codex runtime and its model provider. Standalone translation, legacy AI classification and original direct-model chats can still use prt model profiles. Image questions require a vision-capable model.
+PPT/PPTX import uses Microsoft PowerPoint on Windows to convert slides to PDF. Paper chat, reading guides and classification use Verre agents. Translation uses the model API configured in prt. Screenshot questions require an agent with image support.
 
 Folder drops preserve nested paths and skip hidden names, system metadata, and folders without importable files. Drop onto a folder row in Library or the reader sidebar to choose the destination. Conflicting folder names receive a number. After import, the destination’s ancestors expand and the file tree refreshes to show its nested location.
 
 ## Library, the assistant, and the reader
 
-**v1.5.1** adds bidirectional Codex integration while retaining the original model connection, Alina or custom assistant identity, preferences and history. Choose Original model interface or Codex in Conversation connection; new chats remember the selected connection and model. Switching the connection of a chat with messages creates a new chat and preserves the original history. New Codex chats can use the whole library, choosing tools as needed and showing plans, execution steps and source citations. Windows prefers the runtime bundled with the Codex desktop app. Settings offer a fast reasoning mode and per-chat read-only or full access; the web toggle controls native Codex search. See the [integration guide and verification record](docs/codex-integration.md) for migration, external Claude Code setup, permissions and recovery.
+Verre provides the reading sidebar and full assistant workspace. To let an external Codex or Claude Code client use the library, manage its connection under **Settings → Verre → MCP**. See the [integration guide](docs/codex-integration.md).
 
 **v1.4.7** adds Filipino and German (Deutsch) for the interface, AI answers, and translation targets. Language changes preserve reading position and drafts; saved translations keep their original target when restored or retried.
 
 **v1.4.6** improves workspace navigation and document organization. Navigation remains usable without reading history. AI classification checks the first page of papers that remain unclear after regrouping and shows unresolved reasons. When removing a folder containing subfolders, choose to keep the internal structure and move its contents up one level, or move all papers to the library root. Subfolder name conflicts receive a number; conflicting papers or other files keep the original folder to avoid overwrites.
 
-Start in Library by default, or choose the reader or the assistant in settings. The assistant places the reading, paper search, and resume-chat actions together below the input. New chat stays in the sidebar, with a bubble-plus icon when collapsed. Workspace switches preserve reading position and conversations.
+Start in Library by default, or select the reader or Verre in Settings. Expand Verre from the reading sidebar, then use **Back** to resume reading the same page.
 
 PDF organization uses filenames first, then first-page text or images when needed. It proposes flat topic folders, groups similar documents, and preserves existing organization where appropriate. Each classification replaces previous suggestions; files move only after preview and confirmation. Library has a resizable sidebar and shares the assistant workspace's dark background.
 
-Source citations show the full document title and page number, with a link back to the original. Shared history includes document, folder, and global conversations. Follow-ups from either workspace are saved to the original conversation. New chats in the reader belong to the current document by default, with folder and global options in Settings.
+A selected passage carries the paper name and page number. A PDF citation in the reply returns to the source version and highlights the passage.
 
 The separate **Book view** mode uses a two-page spread with a realistic page fold for portrait documents and a single page for landscape slides. Toolbars hide automatically. Translation and chat use movable floating cards, with saved translation history, source comparison, copying, and notes. Ordinary F11 fullscreen keeps the continuous reading layout.
 
@@ -74,7 +73,7 @@ Browse **All papers, Recent, Unread, or folders** from the sidebar. Search by fi
 
 1. Download **prt-setup.exe** from [Releases](https://github.com/975952/prt/releases/latest) and install it for your Windows account. Administrator privileges are not required.
 2. Open **prt** from the Start menu or desktop shortcut and import PDF or PowerPoint files, or drag in an entire folder. Reading, search, and notes work without an AI service.
-3. For Codex, open **Settings → Conversation connection**, select Codex, check the local runtime and account or existing provider, then choose a model and save. New Codex chats can use the whole library by default. No second prt API key is required. Configure **Model connection** for standalone translation, legacy classification or direct-model conversations.
+3. Choose an available agent under **Settings → Verre**. Configure **Settings → Translation API** for passage, text and screenshot translation.
 4. The interface starts in **English**. Use **Settings → Language / 语言** to choose English, Simplified Chinese, Filipino or Deutsch (German). The answer language and translation target can be set separately.
 
 Windows 10/11 x64 and [WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/) are required. The reader and built-in MCP bridge do not require Node.js; Codex chat requires an available local Codex runtime. Settings reports runtime and connection issues. For portable use, place **prt.exe** in a writable folder. Provider charges may apply.
@@ -83,13 +82,11 @@ The [latest release](https://github.com/975952/prt/releases/latest) provides a W
 
 Switching between folders keeps open tabs, and reloading restores their order. Fullscreen keeps the tab bar and Home button visible, and generation continues while you browse Home. **Fit width** fills the available reading area and adapts when sidebars or window size change.
 
-Questions can target other imported files and specific pages without scanning an entire textbook. Scanned pages are supplied as images, and comparisons keep each file's page numbers separate. Generation stays with its conversation through navigation; cancellation, retries and ordered saves prevent late results from entering another conversation or replacing a newer answer.
+A question from the Verre sidebar includes the current PDF page. For scans, choose an agent that supports images.
 
 Updated appearance defaults include 17px reading text, 140% home zoom, 16% page transparency, 100% interface transparency, and 92% background brightness. All remain adjustable in **Settings → Appearance**. **Translation card material** offers independently saved Liquid glass and Frosted glass settings: Liquid starts at 35% transparency, 11.4px blur, and 99% edge refraction; Frosted starts at 71% transparency and 9.4px blur. See the [quick start](docs/quick-start.en.md#adjust-the-appearance) for the other defaults.
 
-Conversations are managed per paper by default, with history ordered by time. Choose folder sharing in Settings to continue a discussion across papers in the same folder; ungrouped files then share a common root-folder conversation space.
-
-Use **Settings → Memory** to manage names, preferences, learning records and conversation memory. Codex can read relevant records through the authorized memory tool, while follow-ups use its own persistent thread. `Ctrl+Shift+M` opens the memory page.
+Verre shares conversation history between the sidebar and the full workspace. Earlier chats stay in the original data directory. Translation history is available in the reader.
 
 This release also includes recent reading fixes: clearer input highlights and shadows, a 92%–100% background brightness range, up to three translations generating at once in submission order, correct selection boundaries in narrow-column papers, and readable pastel diagram backgrounds in dark mode. **Search paper in browser** opens the default browser with a Bing query from citation cards and reference lists.
 

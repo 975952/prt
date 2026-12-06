@@ -6,6 +6,8 @@ papers/
 
 # 构建产物
 desktop/target/
+/vendor/verre/apps/web/dist/
+/vendor/verre/target/
 /dist/
 *.exe
 !desktop/tools/*.exe

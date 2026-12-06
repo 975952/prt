@@ -1,5 +1,9 @@
 // Filipino interface catalog. Chinese source strings are stable keys.
 export const fil = {
+  "翻译 API": "API ng pagsasalin",
+  "配置 Verre 智能体": "I-configure ang mga agent ng Verre",
+  "用于划词、粘贴文本和截图翻译。": "Para sa pagsasalin ng pinili o idinikit na teksto at mga screenshot.",
+
   "重新连接": "Kumonekta muli",
   "在 Verre 中使用选区": "Gamitin ang napili sa Verre",
   "选区过长，请选择不超过 24000 个字符的原文。": "Pumili ng siping hanggang 24,000 character.",

@@ -1,5 +1,9 @@
 // German interface catalog. Chinese source strings are stable keys.
 export const de = {
+  "翻译 API": "Übersetzungs-API",
+  "配置 Verre 智能体": "Verre-Agenten konfigurieren",
+  "用于划词、粘贴文本和截图翻译。": "Für die Übersetzung von markiertem Text, eingefügtem Text und Screenshots.",
+
   "重新连接": "Erneut verbinden",
   "在 Verre 中使用选区": "Auswahl in Verre verwenden",
   "选区过长，请选择不超过 24000 个字符的原文。": "Bitte eine Passage mit höchstens 24.000 Zeichen auswählen.",

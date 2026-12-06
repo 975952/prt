@@ -179,7 +179,7 @@ export function createImmersiveReading({ getViewer, enterFullscreen, leaveFullsc
         wheelAt = 0; wheelDistance = 0; wheelTurned = false;
         raiseCard(translation.classList.contains('hidden') ? 'chat' : 'translate');
         // Escape the fixed reader's stacking context without replacing live chat DOM.
-        body.append(columns);
+        if (body.moveBefore) body.moveBefore(columns, null); else body.append(columns);
         document.getElementById('immersiveBtn')?.setAttribute('aria-pressed', 'true');
         if (await fullscreen === false) throw new Error(tr('全屏切换未完成，请重试'));
         await getViewer().setImmersive(true);
@@ -189,7 +189,8 @@ export function createImmersiveReading({ getViewer, enterFullscreen, leaveFullsc
         active = false; clearTimeout(hideTimer); hideTimer = 0; clearTimeout(turnTimer);
         body.classList.remove('immersive-reading', 'immersive-chat-open', 'immersive-chrome-visible');
         delete body.dataset.immersiveCard;
-        columnsHome.after(columns);
+        if (columnsHome.parentElement.moveBefore) columnsHome.parentElement.moveBefore(columns, columnsHome.nextSibling);
+        else columnsHome.after(columns);
         document.getElementById('immersiveBtn')?.setAttribute('aria-pressed', 'false');
         side.classList.remove('reading-qa-card');
         for (const name of ['left', 'right', 'top', 'width', 'height']) side.style.removeProperty(name);
@@ -203,7 +204,8 @@ export function createImmersiveReading({ getViewer, enterFullscreen, leaveFullsc
       active = false; clearTimeout(hideTimer); hideTimer = 0; clearTimeout(turnTimer);
       body.classList.remove('immersive-reading', 'immersive-chat-open', 'immersive-chrome-visible');
       delete body.dataset.immersiveCard;
-      columnsHome.after(columns);
+      if (columnsHome.parentElement.moveBefore) columnsHome.parentElement.moveBefore(columns, columnsHome.nextSibling);
+      else columnsHome.after(columns);
       document.getElementById('immersiveBtn')?.setAttribute('aria-pressed', 'false');
       side.classList.remove('reading-qa-card');
       for (const name of ['left', 'right', 'top', 'width', 'height']) side.style.removeProperty(name);

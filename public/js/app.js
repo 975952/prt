@@ -23,12 +23,10 @@ import { completedMarkdownEnd, splitAnswerSections, unfinishedDisplayMathStart }
 import { createComposerDraftStore } from './composer-drafts.js';
 import { createDraftPersistence } from './draft-persistence.js';
 import { createSessionWriteQueue } from './session-lifecycle.js';
-import { createAgentWorkspace } from './agent-workspace.js';
 import { discoverLocalPapers } from './paper-discovery.js';
 import { findOnlinePapers, paperDiscoveryIntent, safePaperLink } from './paper-discovery-online.js';
 import { renderPaperDiscovery, normalizePaperDiscovery } from './paper-discovery-ui.js';
 import { isPaperNavigationRequest, normalizePaperSearchPlan, PAPER_SEARCH_PLAN_PROMPT } from './paper-request.js';
-import { AGENT_PROFILE_KEY, readAgentProfile, writeAgentProfile, agentDisplayName } from './agent-profile.js';
 import { modelSetupReply, isModelSetupError } from './model-onboarding.js';
 import { createTranslationBatch, runTranslationBatch, stopTranslationBatch } from './translation-queue.js';
 import { createTranslationCard, getTranslationOriginalOpen, setTranslationOriginalOpen, TRANSLATION_ORIGINAL_OPEN_EVENT } from './translation-card.js';
@@ -104,7 +102,7 @@ function nextFrame(ms = 120) {
 /** AI 区的分块定义。默认一个都不显示，用到哪块就自动出现，也可以手动增删。 */
 const AI_BLOCKS = [
   { id: 'translate', title: tr("译文"), hint: tr("翻译选文、粘贴的文字或截图") },
-  { id: 'chat', title: tr("问答"), hint: tr("围绕论文提问，或选中一段文字深入讨论") },
+  { id: 'chat', title: 'Verre', hint: tr("围绕论文提问，或选中一段文字深入讨论") },
 ];
 
 
@@ -182,7 +180,7 @@ const PANEL_DEFS = [
   // 但会被 normalizeLeftPanels() 收敛成「只有一块可见」。
   { id: 'relations', title: tr("参考文献"), dock: 'left', visible: false, collapsed: true },
   { id: 'translate', title: tr("译文"), dock: 'right', visible: false },
-  { id: 'chat', title: tr("问答"), dock: 'right', visible: false },
+  { id: 'chat', title: 'Verre', dock: 'right', visible: false },
 ];
 const PANEL_IDS = PANEL_DEFS.map((d) => d.id);
 /** 右栏面板 id（顺序与旧 AI_BLOCKS 一致，兼容老 reader.ai 的 order 数组） */
@@ -1265,52 +1263,8 @@ async function initIntegration() {
   integrationWindow.start();
   if (window.__ctx) window.__ctx.integration = { context: integrationWindow.context, notes: entityNotes, getConversation: currentCodexConversation,
     executeAppTool: appCall => appTools.execute(appCall) };
-  codexSettings = createCodexSettings({ root: $('#settingsPaneCodex'), getPapers: () => state.papers,
-    getConversation: currentCodexConversation, getCurrentPaper: chatReadingPaper, notes: entityNotes,
-    onProviderChange: async next => {
-      const sourceKey = currentChatKey();
-      let saved = await currentCodexConversation();
-      if (sourceKey !== currentChatKey() || next.conversationId !== saved.id) throw new Error(tr('当前会话已切换。'));
-      if (next.expectedRevision !== saved.revision) throw new Error(tr('会话设置已在另一窗口改变，请刷新后重试。'));
-      if (saved.busy) throw new Error(tr('请先停止当前任务'));
-      // Changing the connection of a conversation that already has answers would hand the
-      // other provider this one's history, so prt starts the new conversation itself instead
-      // of asking the user to do it. The old conversation keeps its own connection and content.
-      let expectedRevision = next.expectedRevision;
-      const started = saved.provider !== next.provider
-        && (sessionsIsEntryMode() || state.sessionEntries.some(row => row.block === 'chat' && row.text));
-      if (started) {
-        await newSession({ silent: true });
-        const owner = captureSessionOwner();
-        saved = await currentCodexConversation();
-        if (!sessionOwnerCurrent(owner) || saved.id === next.conversationId) throw new Error(tr('当前会话已切换。'));
-        expectedRevision = saved.revision;
-      }
-      const scope = sessionScopeKey(), sid = activeSidFor(state.doc?.docId);
-      const result = await integrationRequest('conversation', { action: 'configure', conversationId: saved.id, expectedRevision,
-        provider: next.provider, model: next.model || '', paperIds: next.paperIds || [], accessMode: next.accessMode });
-      rememberConversationConnection(scope, sid, { ...result, id: saved.id });
-      updateComposerHint();
-      if (started) toast(tr('已新建会话并切换为{0}', next.provider === 'codex' ? 'Codex' : tr('原有模型接口')), 'ok', 2600);
-      return { ...result, switchedConversation: started };
-    },
-    onContinue: () => { closeSettings(); $('#chatInput')?.focus(); },
-    onNewConversation: async () => { await newSession(); return currentCodexConversation(); },
-    onNewPaperConversation: async ({ paperId, model }) => {
-      const previous = await currentCodexConversation();
-      if (previous.busy) throw new Error(tr('请先停止当前任务'));
-      if (chatReadingPaper()?.paperId !== paperId) throw new Error(tr('当前会话已切换。'));
-      await newSession({ silent: true });
-      const owner = captureSessionOwner();
-      const next = await currentCodexConversation();
-      if (!sessionOwnerCurrent(owner) || next.id === previous.id || next.revision !== 0 || chatReadingPaper()?.paperId !== paperId) {
-        throw new Error(tr('当前会话已切换。'));
-      }
-      const result = await integrationRequest('conversation', { action: 'configure', conversationId: next.id,
-        provider: 'codex', model: model || '', paperIds: [paperId], expectedRevision: 0 });
-      rememberConversationConnection(owner.scope, owner.sid, { ...result, id: next.id });
-      if (sessionOwnerCurrent(owner)) updateComposerHint();
-    },
+  codexSettings = createCodexSettings({ root: $('#externalLibraryTools'), getPapers: () => state.papers,
+    notes: entityNotes, libraryToolsOnly: true,
     onMigration: async () => {
       await saveSessionNow(); await saveProgressNow({ silent: true });
       const path = state.doc?.path;
@@ -1436,15 +1390,14 @@ const deletedSessionMemoryKeys = new Set();
   initSessions(sessionsContext());
   initSessionMemoryPanel();
   renderSessionBar();
-  initAgentWorkspace();
-  if (document.querySelector('meta[name="prt-verre"]')) {
-    verrePanel = createVerrePanel({ getSelection: () => {
-      const source = document.body.classList.contains('reading') && agentWorkspaceView !== 'full'
-        ? captureVerreSource(state.doc, state.selection || selectionForAction()) : null;
-      hideBubble();
-      return source;
-    }, follow: followVerreSource });
-  }
+  verrePanel = createVerrePanel({ getSelection: () => {
+    const source = document.body.classList.contains('reading')
+      ? captureVerreSource(state.doc, state.selection || selectionForAction()) : null;
+    hideBubble();
+    return source;
+  }, follow: followVerreSource, getContext: verreReaderContext, showDock: () => revealPanel('chat'),
+    capture: () => state.startRegion?.('chat') });
+  $('#verreSettings').onclick = () => { closeSettings(); verrePanel.navigate('settings'); };
   initReadingTools();
 
   await profileStore.load();
@@ -2392,6 +2345,7 @@ function initTopbar() {
   };
   const home = $('#homeBtn');
   if (home) home.onclick = () => {
+    if (verrePanel?.active) { verrePanel.close(); void showHome(); return; }
     const intendedView = pendingMainView?.view || activeMainView
       || (agentWorkspaceView === 'full' ? 'alina' : document.body.classList.contains('reading') ? 'reader' : 'library');
     if (intendedView === 'library') {
@@ -3141,7 +3095,6 @@ function flushMainViewNavigation() {
       activeMainView = next.view;
       try {
         if (next.view === 'library') await performShowHome();
-        else if (next.view === 'alina') await performOpenAgentWorkspace(next.options);
         else await performReturnToReader();
       } catch (error) {
         toast(tr('切换界面失败：{0}', error.message), 'err', 5000);
@@ -3270,6 +3223,35 @@ function updateAgentReadingCover(paper) {
     .finally(() => { if (agentReadingCoverRequest === request) agentReadingCoverRequest = null; });
 }
 
+function deliverVerrePassage(sel, prompt = '') {
+  const text = sel?.cleanText || sel?.text;
+  if (!text?.trim()) return;
+  const source = captureVerreSource(state.doc, sel);
+  return verrePanel.deliver({ text: source ? prompt : [prompt, text].filter(Boolean).join('\n\n'), source, send: !!prompt });
+}
+
+async function verreReaderContext(question) {
+  const paper = state.doc;
+  if (!document.body.classList.contains('reading') || !paper || state.viewerDocId !== paper.docId || !viewer?.pdf) return '';
+  const page = viewer.currentVisiblePage?.() || viewer.current || 1;
+  const reader = snapshotChatReader();
+  const [excerpt, location] = await Promise.all([
+    reader.getPageText(page).catch(() => ''),
+    integrationRequest('verre-document', { paperId: paper.paperId, documentRevision: paper.documentRevision }).catch(() => null),
+  ]);
+  const parts = [`PDF: ${paper.name} · p. ${page}/${reader.numPages}`, location?.path,
+    `Answer language: ${responseLanguage()}`, excerpt?.slice(0, 5500)];
+  if (/全文|这篇论文|整篇|总结|原文|whole|summari[sz]e|entire|full text/i.test(question)) {
+    // Avoid waiting on a large textbook for a normal sidebar question. Its verified file is available to the agent.
+    if (reader.numPages <= 120) {
+      const all = await reader.getAllText().catch(() => '');
+      if (all) parts.push(all.length <= 28000 ? all : pickRelevantPages(all, question, 8, 2000));
+    }
+  }
+  const image = !excerpt?.trim() ? (await reader.capturePageImage(page, { maxDim: 1200 }).catch(() => null))?.dataUrl : '';
+  return { text: parts.filter(Boolean).join('\n\n'), image };
+}
+
 async function followVerreSource(id, current) {
   let { source } = await integrationRequest('verre-source', { action: 'read', id });
   // Keep links created by the original preview readable on the same origin.
@@ -3369,116 +3351,7 @@ async function changeAgentScope(next, { pinnedOwner = null, folderOverride = nul
   mountChatSession();
   activateComposerDraft('chat');
 }
-function initAgentWorkspace() {
-  const profile = readAgentProfile();
-  agentName = agentDisplayName(profile);
-  agentWorkspace = createAgentWorkspace({
-    onOpen: () => (pendingMainView?.view || activeMainView || (agentWorkspaceView === 'full' ? 'alina' : 'reader')) === 'alina'
-      ? (readablePaper() ? returnToReader() : showHome()) : openAgentWorkspace(),
-    onExpand: () => openAgentWorkspace({ landing: false }),
-    onLanding: () => openAgentWorkspace({ landing: true }),
-    onStartSearch: () => $('#chatInput').focus({ preventScroll: true }),
-    onResume: async () => {
-      const row = latestAgentConversation();
-      if (!row) return;
-      sessionsHideEntryCard();
-      await openSessionFromHistory(row, { force: true });
-      setAgentLanding(false);
-      $('#chatInput').focus({ preventScroll: true });
-    },
-    onHistory: () => { $('#sessHist').click(); },
-    onMoveCurrent: sessionsMoveCurrent,
-    onSessionSelect: async row => {
-      if (!row || typeof row.sid !== 'string') return;
-      sessionsHideEntryCard();
-      await openSessionFromHistory(row, { force: true });
-      setAgentLanding(false);
-      updateAgentRecentSessions();
-    },
-    onSettings: async () => {
-      await openSettings(); showSettingsPane('codex');
-      setTimeout(() => document.querySelector('.settings-nav-item[data-pane="codex"]')?.focus(), 60);
-    },
-    onBack: async () => { await parkAgentConversation(); showHome(); },
-    onOpenPaper: openAgentPaper,
-    onOpenPapers: sessionsCloseOverlays,
-    onContinue: dismissAgentHandoff,
-    onRestore: () => chooseAgentLocalConversation(false),
-    onNew: () => chooseAgentLocalConversation(true),
-    getPapers: () => state.papers.map(paper => ({ ...paper, label: paperTitles.label(paper) })),
-    describeSourcePaper: (record, name) => {
-      const matches = name ? matchingCitationPapers(name) : [];
-      const paper = name ? (matches.length === 1 ? matches[0] : null)
-        : record?.docId ? paperForSessionSource(record) : state.doc;
-      const key = paper?.path || name || record?.docPath || record?.docId;
-      return key ? { key, label: paper ? paperTitles.label(paper) : name || record.docTitle || key } : null;
-    },
-    onProfileChange: value => {
-      const saved = writeAgentProfile(value);
-      agentName = agentDisplayName(saved);
-      refreshAgentTitle();
-      finishAgentNaming();
-    },
-    onConfigureModel: openModelKeySettings,
-    onNameDismiss: finishAgentNaming,
-  });
-  agentWorkspace.setProfile(profile);
-  window.addEventListener('storage', event => {
-    if (event.key !== AGENT_PROFILE_KEY) return;
-    const updated = readAgentProfile();
-    agentName = agentDisplayName(updated);
-    agentWorkspace.setProfile(updated);
-    refreshAgentTitle();
-  });
-}
-function openAgentWorkspace(options) { return requestMainView('alina', options); }
-async function performOpenAgentWorkspace({ landing } = {}) {
-  if (immersiveReading?.active) await immersiveReading.setActive(false);
-  if (agentNavigationBusy) return;
-  agentNavigationBusy = true;
-  const surface = $('#rightSide');
-  if (surface) surface.inert = true;
-  agentWorkspace?.setTransitioning(true);
-  try {
-    rememberReadingWorkspace();
-    const fresh = landing === true;
-    const expanding = landing === false;
-    landing ??= agentGlobalLanding ?? true;
-    const from = agentWorkspaceView === 'docked' ? agentWorkspace.captureRect() : null;
-    const parkGlobal = landing && agentSessionOverride === 'global';
-    const changeScope = !expanding || agentWorkspaceView === 'closed';
-    // Returning from Library restores the last global view. Expanding a docked
-    // chat keeps its current owner, conversation and unsent draft.
-    dismissAgentHandoff();
-    const update = () => {
-      setPanelVisible('chat', true);
-      setAgentWorkspaceView('full');
-      setAgentLanding(landing);
-      setView('reading');
-    };
-    const prepare = async () => {
-      if (parkGlobal) await parkAgentConversation();
-      if (changeScope) await changeAgentScope('global');
-      await sessionsOpenWorkspace({ choose: false });
-      // Give the landing its own empty conversation before accepting input.
-      // Otherwise the first question is saved as the previous conversation's
-      // draft and copied to a new sid only when sent, leaving a stale copy behind.
-      if (landing && (fresh || !activeSidFor(state.doc?.docId) || sessionHasChatContent())) {
-        await newSession({ silent: true });
-      }
-      setAgentLanding(landing);
-      activateComposerDraft('chat');
-      updateAgentRecentSessions();
-    };
-    if (from) await agentWorkspace.transitionLayout(update, { direction: 'expand', prepare });
-    else { update(); await prepare(); }
-  } finally {
-    if (surface) surface.inert = false;
-    agentNavigationBusy = false;
-    agentWorkspace?.setTransitioning(false);
-    void flushMainViewNavigation();
-  }
-}
+function openAgentWorkspace() { return verrePanel?.open(); }
 async function openAgentPaper(paper, sourceElement = null, { isCurrent } = {}) {
   requireNavigationContext(isCurrent);
   if (agentNavigationBusy || !paper?.docId) return;
@@ -4834,11 +4707,8 @@ async function openPaperOrganizer() {
     getPapers: async () => { await refreshPaperList(); return state.papers; },
     getFolders: () => state.folders,
     getLabel: paper => paperTitles.label(paper),
-    checkAIReady: () => {
-      if (!Settings.ready) throw new Error(tr("请先在设置中配置 AI 模型，再运行分类。"));
-    },
     groupCollection: options => groupPaperCollection({ ...options,
-      chat: request => streamChat({ idleMs: Number(Settings.data.idleMs) || 120000, ...request }),
+      chat: request => verrePanel.complete(request),
       readFirstPage: async (paper, { signal }) => {
         const reader = await createLibraryReader(paper, { signal, page: 1 });
         let text = '';
@@ -6861,14 +6731,8 @@ function initSelection() {
   $('#bubble').addEventListener('click', async (e) => {
     const btn = e.target.closest('button[data-act]');
     if (!btn) return;
-    // Keep the passage that opened this menu if PDF.js has rebuilt a text layer.
-    if (btn.dataset.act === 'verre') {
-      hideBubble();
-      await verrePanel?.open(captureVerreSource(state.doc, state.selection));
-      return;
-    }
     // 用最新选区：用户可能在气泡弹出后又调整了选择范围
-    const sel = selectionForAction();
+    const sel = selectionForAction() || state.selection;
     if (!sel?.cleanText) return;
     state.selection = sel;
     hideBubble();
@@ -6945,7 +6809,6 @@ function showBubble(sel) {
   hideTranslationCard();
   const b = $('#bubble');
   const right = sel?.source === 'right';
-  b.querySelector('[data-act="verre"]').hidden = right || !verrePanel || !state.doc?.documentRevision;
   b.dataset.source = right ? 'right' : 'body';
   // 同一套气泡：右栏里翻译 / 写笔记无意义（笔记需要正文锚点），只换文案
   const addTranslate = b.querySelector('button[data-act="add-translate"]');
@@ -6957,7 +6820,7 @@ function showBubble(sel) {
   const add = b.querySelector('button[data-act="add"]');
   if (add) {
     const label = add.querySelector('span');
-    if (label) label.textContent = right ? tr("加入问答") : tr("对话");
+    if (label) label.textContent = 'Verre';
     add.title = right
       ? tr("加入问答区：可以继续加多段文字（不改正文选区）")
       : tr("加入对话：可以连续加多段文字，也可以加图片 (Q)");
@@ -9736,6 +9599,7 @@ function sessionHasChatContent() {
    真正的会话读写、AI 区渲染、忙闲守卫仍由 app.js 负责，避免循环 import。 */
 function sessionsContext() {
   return {
+    openAssistant: view => verrePanel?.navigate(view),
     isBusy: () => !!state.busy || conversationMoveBusy,
     canSwitchWhileBusy: () => !conversationMoveBusy && !!chatJobs.get(displayedChatKey),
     hasLiveConversation: () => chatViews.has(currentChatKey()),
@@ -10910,6 +10774,10 @@ async function runTeaching(opId, {
   const op = teachingOpById(opId);
   if (!op) return null;
   if (!state.doc || !viewer?.pdf) { toast(tr("先打开一篇论文"), 'err', 3000); return null; }
+  if (verrePanel) {
+    const image = opId === 'visual' ? (await viewer.capturePageImage(teaching?.page || viewer.current, { maxDim: 1400 }).catch(() => null))?.dataUrl : '';
+    return verrePanel.deliver({ text: [ask || op.ask, extraUser].filter(Boolean).join('\n\n'), image, send: true });
+  }
   if (state.busy) { toast(tr("正在生成中，等它跑完或者点停止"), 'err', 3000); return null; }
 
   const docId = state.doc.docId;
@@ -11424,6 +11292,7 @@ async function runOperation(opId, { force = false, block = 'chat', retryEntry = 
   const op = opById(opId);
   if (!op) return null;
   if (!state.doc || !viewer?.pdf) { toast(tr("先打开一篇论文"), 'err', 3000); return null; }
+  if (verrePanel) return verrePanel.deliver({ text: op.ask, send: true });
   if (state.busy) { toast(tr("正在生成中，等它跑完或者点停止"), 'err', 3000); return null; }
 
   const docId = state.doc.docId;
@@ -13669,100 +13538,14 @@ function retryTranslateShot(payload) {
   })();
 }
 
-async function doExplain(sel) {
-  if (!await allowEdit(tr("问答"))) return;
-  if (state.busy) return;
-  const text = sel.cleanText || cleanText(sel.text);
-  if (!text || !ensureReady()) return;
-  /* 解释结果写在问答面板里。如果问答那边还停在「选择会话」卡片上（比如用户只在译文面板
-     里划词，从没点过会话），直接输出会写进看不见的空会话、事后选会话时又整段丢掉。
-     先把最近的会话打开（没有就新建），再继续解释 —— 结果会接在那段对话后面。 */
-  if (sessionsIsEntryMode()) {
-    const ok = await sessionsOpenLatestForOutput();
-    if (!ok) return;
-  }
-  const docId = state.doc?.docId || null;
-  const openSeq = state.openSeq;
-  const sid = activeSidFor(docId);
-  const history = snapshotHistory(state.history);
-  const fromRight = sel.source === 'right';
-  const reading = resolveReadingRequest({ question: tr("请解释这段内容涉及的知识。"), selection: text, page: sel.page, history,
-    selectionSource: fromRight ? 'right' : '' });
-  // 「释」直接写在侧栏里，不弹浮层 —— 解释是要读的，不是瞄一眼的
-  revealPanel('chat');
-  const entry = addEntry({ block: 'chat', tag: 'explanation', page: sel.page, quote: text,
-    retry: { kind: 'explain', docId: state.doc?.docId || null, text, page: sel.page || null,
-      source: fromRight ? 'right' : '' } });
-  const target = streamTarget(entry.body);
-  const ctl = makeController();
-  if (!ctl) return;
-  setBusy(true, '0s');
-  let received = '';
-  try {
-    const context = sel.page ? await viewer.getContextAround(sel.page, text) : '';
-    const references = await readingReferences(text);
-    if (!readingRequestCurrent({ docId, openSeq, sid })) return;
-    if (ctl.signal.aborted) throw new DOMException(tr("已停止"), 'AbortError');
-    const citationMat = citationMaterialsFor({
-      context, references, scanned: false, pageRole: 'selection',
-      pending: { firstPage: sel.page || null, reading },
-    });
-    activeCitationPlan = null;
-    const full = await chat({
-      messages: explainMessages({ selection: text, context, page: sel.page, docTitle: state.doc?.name, history, reading, references,
-        selectionSource: fromRight ? 'right' : '',
-        profileBlock: askProfileBlock(text + "\n" + context, reading.question, { docId }),
-        availablePages: citationMat.availablePages,
-        scopeLabel: tr("选区"), objectLabel: objectLabelFor({ question: reading.question }, reading) }),
-      signal: ctl.signal,
-      onDelta: (piece, all) => { received = all; target.push(all); },
-      onTick: (ms) => setBusy(true, `${(ms / 1000).toFixed(0)}s`),
-    });
-    if (!readingRequestCurrent({ docId, openSeq, sid })) return;
-    await auditAnswerCitations(full, { availablePages: citationMat.availablePages, scanned: false });
-    if (!readingRequestCurrent({ docId, openSeq, sid })) return;
-    target.done(full);
-    state.history = snapshotHistory([...state.history, ...readingTurn(reading, full)]);
-    scheduleSessionSummary();
-    finishEntry(entry, full, { page: sel.page, basis: citationMat.basis, onAsk: () => addToChat(sel) });
-  } catch (e) {
-    if (!readingRequestCurrent({ docId, openSeq, sid })) return;
-    if (isAbort(e)) {
-      target.done(received);
-      finishEntry(entry, received, { page: sel.page, status: 'stopped', onAsk: () => addToChat(sel), onRetry: () => doExplain(sel) });
-    }
-    else {
-      target.fail(errText(e));
-      addFailureRetry(entry, errText(e), () => doExplain(sel));
-    }
-  } finally {
-    if (state.abort === ctl) { state.abort = null; state.abortReason = ''; setBusy(false); }
-  }
+function doExplain(sel) {
+  return deliverVerrePassage(sel, tr("请解释这段内容涉及的知识。"));
 }
-
 
 const uid = () => `a${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
 
 /** 把选中的文字加进「待发送附件」，可以连续加多段，也可以再加图片 */
-function addToChat(sel) {
-  if (!sel || state.busy) return;
-  const text = sel.cleanText || cleanText(sel.text || '');
-  if (!text) return;
-  revealPanel('chat');
-  const fromRight = sel.source === 'right';
-  state.attachments.push({
-    id: uid(), kind: 'text',
-    // 右栏文字不挂页码；正文选区自带页，兜底也按屏幕实际页现算（viewer.current 有滚动节流，会慢一拍）
-    page: fromRight ? null : (sel.page || viewer?.currentVisiblePage?.() || viewer?.current || null),
-    text,
-    // 来源只用于附件行的提示：正文划选 / 右栏回答或译文里划选
-    from: fromRight ? 'right' : '',
-  });
-  renderAttachments();
-  revealPanel('chat');            // 必须把「问答」切到当前标签，否则输入框是 display:none，focus 白调
-  $('#chatInput').focus();
-  flashHint(tr("已加入问答区（共 {0} 项，可以继续加）", state.attachments.length));
-}
+function addToChat(sel) { return deliverVerrePassage(sel); }
 
 /** 把一张截图加进附件 */
 function addImageToChat(shot, page, label, { allowBusy = false, owner = null } = {}) {
@@ -14777,6 +14560,11 @@ function chatRetryPayload(pending) {
   };
 }
 async function send(retryPending = null, retryDraft = null) {
+  if (verrePanel && (retryPending || composerMode() !== 'translate')) {
+    const input = $('#chatInput'), text = retryPending?.question || input.value.trim();
+    if (text) { verrePanel.deliver({ text, send: true }); if (!retryPending) input.value = ''; }
+    return;
+  }
   const key = currentChatKey();
   if (sendPreparing.has(key)) return;
   const preparation = {};
@@ -15859,6 +15647,7 @@ async function captureToChat(topDoc, bottomDoc, leftVp, rightVp, session) {
   // 所以这里绝不能调 ensureReady()，否则没配密钥时截图会被静默拦掉
   const captured = await captureRegionShot(topDoc, bottomDoc, leftVp, rightVp);
   if (!captured || !session.current()) return;
+  if (verrePanel) return verrePanel.deliver({ text: captured.label, image: captured.shot.dataUrl });
   addImageToChat(captured.shot, captured.page, captured.label, { allowBusy: true, owner });
 }
 
@@ -16599,6 +16388,7 @@ const SETTINGS_PANES = ['language', 'codex', 'model', 'agent', 'appearance', 'be
 /** chosen=true 表示这次是用户主动点进来的分类（点左列、或某个入口指过来），
  *  不是打开设置时恢复上次停留的分类——只有主动进来才解释「会话归属」。 */
 function showSettingsPane(name, chosen = true) {
+  if (verrePanel && ['agent', 'session', 'memory'].includes(name)) name = 'codex';
   const pane = SETTINGS_PANES.includes(name) ? name : 'codex';
   document.querySelectorAll('.settings-nav-item').forEach((item) => {
     const on = item.dataset.pane === pane;
@@ -16615,7 +16405,7 @@ function showSettingsPane(name, chosen = true) {
   try { localStorage.setItem(SETTINGS_PANE_KEY, pane); } catch (e) { /* 隐私模式写不了，忽略 */ }
   if (pane === 'library') void renderOrganizerHistory();
   if (pane === 'updates') void appUpdates?.refresh();
-  if (pane === 'codex') { void codexSettings?.refresh(); if (chosen) noticeSessionScopeDefault(); }
+  if (pane === 'codex') void codexSettings?.refresh();
   if (pane === 'session' && chosen) noticeSessionScopeDefault();
   if (pane === 'memory') {
     setSessionMemoryContext(hasChatScope());
@@ -16886,7 +16676,7 @@ function checkConfigWarning() {
   warn.classList.toggle('hidden', !need);
   if (need) {
     warn.replaceChildren(
-      el('span', { text: tr("已可以阅读 PDF。连接模型后，可使用翻译和问答。") }),
+      el('span', { text: tr("用于划词、粘贴文本和截图翻译。") }),
       el('button', { type: 'button', class: 'welcome-action', text: tr("连接模型"), onclick: async () => {
         await openSettings(); showSettingsPane('model');
       } }));

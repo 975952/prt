@@ -1436,10 +1436,10 @@ function onGlobalShortcut(e) {
   const key = String(e.key || '').toLowerCase();
   if (key === 'n' && (e.shiftKey || e.altKey) && !(e.shiftKey && e.altKey)) {
     e.preventDefault(); e.stopPropagation();
-    doNewSession();
+    if (st.ctx.openAssistant) st.ctx.openAssistant('new'); else doNewSession();
   } else if (key === 'h' && (e.shiftKey || e.altKey) && !(e.shiftKey && e.altKey)) {
     e.preventDefault(); e.stopPropagation();
-    toggleHistory();
+    if (st.ctx.openAssistant) st.ctx.openAssistant('history'); else toggleHistory();
   }
 }
 

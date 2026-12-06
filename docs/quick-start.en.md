@@ -2,13 +2,9 @@
 
 [Home](../README.en.md) · [中文指南](使用说明书.md)
 
-This guide covers the current v1.5.0 main branch. See the [Codex integration guide](codex-integration.md) for runtime connection, paper access, migration, receipts and recovery. Available downloads are listed in [Releases](https://github.com/975952/prt/releases/latest).
+This guide covers the build with Verre built into the reader. Public downloads are listed in [Releases](https://github.com/975952/prt/releases/latest).
 
-The existing assistant, model profiles, persona settings and chats remain available. In a new empty chat, choose **Original model interface** or **Codex** under **Settings → Conversation connection**. Codex uses the local runtime and its account or existing provider without a second prt model. Choose papers before the first turn, or leave access empty for general chat. Stopping does not undo saved notes; use the operation history for conditional undo.
-
-Existing conversations keep their original connection; switching connection requires a new chat. Legacy prt memory is not copied into Codex threads automatically. Standalone translation and legacy classification still use their configured prt model.
-
-Name an imported file and page in your question to read it without opening it on screen. Comparisons can specify a different page for each file. “Next page” follows the previous source; “current page” refers to the visible file. Use a full path when names or editions are ambiguous. Page numbers initially refer to PDF positions; printed book numbers may require checking an offset. Stopping rejects late output, and regenerating replaces both the answer and its corresponding conversation history.
+Open **Settings → Verre** to configure a locally available agent such as Codex, Claude Code or an ACP agent. Use **Verre** in the title bar for the full workspace, or open it in the reading sidebar alongside a PDF. Verre keeps its own conversations. Older Alina chats stay in the prt data directory and are not imported into Verre history.
 
 ## Open a paper
 
@@ -44,19 +40,9 @@ The import panel stays visible with queued, converting, completed and failed tas
 
 Choose **Open PDF / PPT**, or drop `.ppt` / `.pptx` files into the library or a folder. Multiple files are supported. Conversion uses Microsoft PowerPoint installed on Windows; complete Office first-run setup first. Files stay on your computer. The limit is 256 MB per source file, with a conversion timeout of about two minutes. The resulting PDF is added to the library and opens automatically for a single-file import. The original presentation is unchanged; only the PDF is stored in the library. Existing PDFs are preserved using numbered filenames. Animation and media become static pages; encrypted or damaged presentations may fail.
 
-## Connect the original AI service
+## Set up translation
 
-For standalone translation, legacy classification or original direct-model chats, use **Settings → Model connection** to enter the service URL, model name and API key. Save and test the profile. This is optional for Codex conversations. Use a vision-capable model for image questions and keep credentials private.
-
-Select text to translate (`T`), explain (`E`), or add it to a question (`Q`). Use screenshot selection (`R`) for figures or pages without a text layer. You can also paste text into Translation or type a question in Chat. Press Enter to send and Shift+Enter for a new line.
-
-Conversations are managed per paper by default, with history ordered by time. **Settings → Conversations** lets you choose independent paper conversations, shared folder conversations, or global sharing, and choose how conversations open. Use history to switch, rename, or manage conversations. Saved drafts and unfinished translation tasks can be restored.
-
-Returning to papers or folders already open in the workspace resumes their conversation without repeating the initial New or Choose policy. Browsing a folder on Home does not replace a running conversation.
-
-Switching papers within the same conversation preserves the message view and continues generation. Switching to another conversation hides the original view while its task keeps running; you can ask a question in the other conversation and return to see the original task's latest output. Every task keeps the paper materials and page context from when its question was submitted.
-
-With folder sharing enabled, papers in the same folder can continue a conversation. Ungrouped files in the `papers/` root also share one common folder space. Per-paper mode continues to keep each file's conversations separate.
+Open **Settings → Translation API**, enter the service URL, model name and API key, then save and test the profile. Select a passage and press `T`, or paste text into Translation. Screenshot translation uses the same service and requires an image-capable model.
 
 Delete an individual translation using its top-right trash icon. Deletion is immediate, without confirmation, and works for saved, screenshot, failed, and unfinished results. Deleting an active result cancels that request while other batch items continue. The deletion persists and syncs across windows without changing other translations or Chat.
 
@@ -66,15 +52,11 @@ Translate successive selections without waiting for earlier results. Sidebar ent
 
 ## Use Verre with a PDF
 
-Click **Verre** in the Windows title bar and open a conversation with your local agent. To ask about a passage, select it in the reader, click **Verre** in the selection menu, and add it to the draft. Send your question when ready. A PDF link in the reply opens the original selection, including passages spanning multiple pages.
+Open **Verre** in the reading sidebar and type a question. The agent receives the current paper, PDF page number and page text. For a graph or scan, use **Screenshot** to select a region and send it to an image-capable agent.
 
-## Manage memory
+Select a passage and press `Q` to add it to the draft, or `E` to ask for an explanation immediately. A PDF link in the reply returns to the highlighted passage, including selections that span pages. Use **Expand** for the full workspace and **Back** to continue reading. Both views share the conversation, draft and attached images.
 
-Open **Settings → Memory**, or press `Ctrl+Shift+M`. Saved names, preferences, and learning records appear as cards with their global, paper, or conversation scope. Global memory remains available when no conversation is open. Memory is managed from Settings.
-
-For example, “Remember, my name is Cyan” saves the name and displays it here when the write succeeds. Editing or deleting a card changes the actual record used in later answers, and the change survives reloading. Failed saves are shown with a retry action; an assistant's promise alone is not a save receipt.
-
-With a conversation open, you can also add a conversation memory as a note, tag, reference, or question. **Personal background and preferences** lets you supply additional background and response preferences; click **Save** at the bottom of Settings after editing it. Memories help adapt explanations and do not establish facts about a paper.
+**Organize PDFs** in Library also uses Verre. Review the proposed folders before choosing which papers to move.
 
 ## Adjust the appearance
 
