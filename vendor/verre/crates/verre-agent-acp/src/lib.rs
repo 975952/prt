@@ -1,6 +1,7 @@
 use std::{
     collections::{BTreeMap, HashMap},
     env,
+    ffi::OsString,
     path::{Path, PathBuf},
     sync::{Arc, Mutex, Weak},
     time::{Duration, Instant},
@@ -23,6 +24,7 @@ pub use quota::QuotaCommand;
 pub use verre_agent_api::process::SpawnSpec;
 
 mod devin_history;
+mod gemini_provider;
 mod interaction;
 mod kiro_history;
 mod mapping;
@@ -38,6 +40,7 @@ pub struct AcpAgent {
     id: String,
     name: String,
     spec: SpawnSpec,
+    gemini_provider_home: Option<PathBuf>,
     steering: bool,
     version: OnceCell<Option<String>>,
     runtime: AsyncMutex<Option<Arc<Runtime>>>,
@@ -53,6 +56,7 @@ struct Runtime {
     methods: Vec<AuthMethod>,
     prepared: Mutex<Option<(Instant, Arc<AcpSession>)>>,
     auth_probe: OnceCell<()>,
+    provider_env: BTreeMap<OsString, OsString>,
 }
 
 const PREPARED_TTL: Duration = Duration::from_secs(60);
@@ -87,12 +91,18 @@ impl AcpAgent {
             id,
             name: name.into(),
             spec,
+            gemini_provider_home: None,
             version: OnceCell::new(),
             runtime: AsyncMutex::new(None),
             directories: Mutex::new(HashMap::new()),
             connection: Mutex::new(Weak::new()),
             quota: None,
         }
+    }
+
+    pub fn with_reader_gemini_provider(mut self, home: Option<PathBuf>) -> Self {
+        self.gemini_provider_home = home;
+        self
     }
 
     pub fn antigravity() -> Self {
@@ -128,14 +138,17 @@ impl AcpAgent {
 
     async fn runtime(&self, cwd: Option<&Path>) -> Result<Arc<Runtime>> {
         let mut current = self.runtime.lock().await;
+        let provider_env = self.gemini_provider_home.as_deref()
+            .map(gemini_provider::load).transpose()?.unwrap_or_default();
         if let Some(runtime) = current
             .as_ref()
-            .filter(|runtime| runtime.connection.alive())
+            .filter(|runtime| runtime.provider_env == provider_env && runtime.connection.alive())
         {
             return Ok(Arc::clone(runtime));
         }
         *current = None;
         let mut spec = self.resolved_spec()?;
+        spec.env.extend(provider_env.clone());
         if spec.cwd.is_none() {
             spec.cwd = cwd.map(Path::to_owned);
         }
@@ -175,6 +188,7 @@ impl AcpAgent {
             connection,
             prepared: Mutex::new(None),
             auth_probe: OnceCell::new(),
+            provider_env,
             capabilities: Capabilities {
                 image: agent["promptCapabilities"]["image"]
                     .as_bool()
@@ -575,6 +589,10 @@ impl Agent for AcpAgent {
         };
         match runtime {
             Ok(runtime) => {
+                if let Some(endpoint) = gemini_provider::endpoint(&runtime.provider_env) {
+                    info.auth.provider = Some("custom".into());
+                    info.auth.endpoint = Some(endpoint);
+                }
                 let caps = &runtime.capabilities;
                 info.capabilities = AgentCapabilities {
                     image_input: caps.image,

@@ -185,6 +185,12 @@ async fn call(
             match method {
                 "reader.settings" => output(model.public()),
                 "reader.configure" => {
+                    if let Some(id) = params["agentId"].as_str() {
+                        let id = id.trim();
+                        if id == verre_agent_model::AGENT_ID || core.registry().get(id).is_err() {
+                            return Err(bad_request("请选择受支持的本机智能体。"));
+                        }
+                    }
                     model.update(&params)?;
                     output(model.public())
                 }

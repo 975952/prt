@@ -1,7 +1,7 @@
 use std::{
     collections::BTreeMap,
     env,
-    ffi::OsStr,
+    ffi::{OsStr, OsString},
     io,
     path::{Path, PathBuf},
     sync::{Arc, Mutex, Weak},
@@ -20,6 +20,7 @@ use verre_proto::{
 
 mod events;
 mod history;
+mod reader_provider;
 mod session;
 
 use session::{ClaudeSession, LaunchMode};
@@ -29,6 +30,7 @@ pub struct ClaudeAgent {
     projects: PathBuf,
     sessions: Mutex<Vec<Weak<ClaudeSession>>>,
     reader_login: bool,
+    provider_home: Option<PathBuf>,
     login: Mutex<Weak<Process>>,
 }
 
@@ -55,6 +57,7 @@ impl Default for ClaudeAgent {
             projects: config.map(|dir| dir.join("projects")).unwrap_or_default(),
             sessions: Mutex::default(),
             reader_login: false,
+            provider_home: None,
             login: Mutex::default(),
         }
     }
@@ -71,12 +74,14 @@ impl ClaudeAgent {
             projects: projects.into(),
             sessions: Mutex::default(),
             reader_login: false,
+            provider_home: None,
             login: Mutex::default(),
         }
     }
 
-    pub fn with_reader_login(mut self) -> Self {
+    pub fn with_reader_provider(mut self, provider_home: Option<PathBuf>) -> Self {
         self.reader_login = true;
+        self.provider_home = provider_home;
         self
     }
 
@@ -92,13 +97,31 @@ impl ClaudeAgent {
         auth
     }
 
-    fn spawn_spec(&self) -> Result<&SpawnSpec> {
+    fn spawn_spec(&self) -> Result<SpawnSpec> {
+        let mut spec = self.base_spec()?.clone();
+        if let Some(home) = &self.provider_home {
+            spec.env.extend(reader_provider::load(home)?);
+        }
+        Ok(spec)
+    }
+
+    fn base_spec(&self) -> Result<&SpawnSpec> {
         self.spec.as_ref().ok_or_else(|| {
             AgentError::new(
                 ErrorCode::AgentUnavailable,
                 "Claude Code executable not found",
             )
         })
+    }
+
+    fn base_url(&self) -> Option<OsString> {
+        let key = "ANTHROPIC_BASE_URL";
+        self.spawn_spec().ok()
+            .and_then(|spec| spec.env.into_iter().find(|(name, _)| {
+                name == OsStr::new(key)
+                    || (cfg!(windows) && name.to_string_lossy().eq_ignore_ascii_case(key))
+            }).map(|(_, url)| url))
+            .or_else(|| env::var_os(key))
     }
 
     async fn launch(
@@ -110,7 +133,7 @@ impl ClaudeAgent {
         sink: EventSink,
     ) -> Result<Arc<ClaudeSession>> {
         let session =
-            ClaudeSession::launch(self.spawn_spec()?.clone(), id, cwd, mode, choices, sink)?;
+            ClaudeSession::launch(self.spawn_spec()?, id, cwd, mode, choices, sink)?;
         {
             let mut sessions = self.sessions.lock().unwrap();
             sessions.retain(|session| session.strong_count() > 0);
@@ -158,7 +181,7 @@ impl ClaudeAgent {
         selected: &BTreeMap<String, String>,
     ) -> Result<(Value, AgentOptions)> {
         let (sink, _events) = tokio::sync::mpsc::unbounded_channel();
-        let mut spec = self.spawn_spec()?.clone();
+        let mut spec = self.spawn_spec()?;
         if !spec
             .args
             .iter()
@@ -191,18 +214,7 @@ impl Agent for ClaudeAgent {
     }
 
     fn snapshot(&self) -> Option<AgentInfo> {
-        let key = "ANTHROPIC_BASE_URL";
-        let base_url = self
-            .spec
-            .as_ref()
-            .and_then(|spec| {
-                spec.env.iter().find_map(|(name, value)| {
-                    (name == OsStr::new(key)
-                        || (cfg!(windows) && name.to_string_lossy().eq_ignore_ascii_case(key)))
-                    .then(|| value.clone())
-                })
-            })
-            .or_else(|| env::var_os(key));
+        let base_url = self.base_url();
         let installed = self
             .spec
             .as_ref()
@@ -248,18 +260,7 @@ impl Agent for ClaudeAgent {
         let account = reply.and_then(|reply| reply.get("account"));
         let error = probe.as_ref().err();
         let auth_required = error.is_some_and(|error| error.code == ErrorCode::AuthRequired);
-        let key = "ANTHROPIC_BASE_URL";
-        let base_url = self
-            .spec
-            .as_ref()
-            .and_then(|spec| {
-                spec.env.iter().find_map(|(name, value)| {
-                    (name == OsStr::new(key)
-                        || (cfg!(windows) && name.to_string_lossy().eq_ignore_ascii_case(key)))
-                    .then(|| value.clone())
-                })
-            })
-            .or_else(|| env::var_os(key));
+        let base_url = self.base_url();
         AgentInfo {
             id: self.id().into(),
             name: "Claude Code".into(),

@@ -38,6 +38,8 @@ pub struct SpawnSpec {
     pub program: PathBuf,
     pub args: Vec<OsString>,
     pub cwd: Option<PathBuf>,
+    /// Omit argument values from the diagnostic log when they contain provider configuration.
+    pub redact_args: bool,
     /// The agent inherits the environment with these overrides. Values are masked in the log.
     pub env: BTreeMap<OsString, OsString>,
 }
@@ -48,6 +50,7 @@ impl SpawnSpec {
             program: program.into(),
             args: Vec::new(),
             cwd: None,
+            redact_args: false,
             env: BTreeMap::new(),
         }
     }
@@ -82,7 +85,7 @@ impl Process {
             RawDirection::Spawn,
             json!({
                 "program": spec.program.as_os_str().to_string_lossy(),
-                "args": spec.args.iter().map(|arg| arg.to_string_lossy()).collect::<Vec<_>>(),
+                "args": (!spec.redact_args).then(|| spec.args.iter().map(|arg| arg.to_string_lossy()).collect::<Vec<_>>()),
                 "cwd": spec.cwd.as_ref().map(|cwd| cwd.as_os_str().to_string_lossy()),
                 "env": spec.env.keys().map(|key| (key.to_string_lossy(), "<redacted>"))
                     .collect::<BTreeMap<_, _>>(),

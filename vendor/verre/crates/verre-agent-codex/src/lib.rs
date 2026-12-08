@@ -4,6 +4,7 @@ mod interaction;
 #[cfg(test)]
 mod live;
 mod mapping;
+mod reader_provider;
 mod session;
 
 use std::{
@@ -47,8 +48,9 @@ const TIMEOUT: Duration = Duration::from_secs(60);
 
 pub struct CodexAgent {
     spec: Option<SpawnSpec>,
+    provider_home: Option<PathBuf>,
     missing_binary_message: &'static str,
-    app: AsyncMutex<Option<Arc<App>>>,
+    app: AsyncMutex<Option<(Arc<App>, Option<reader_provider::Relay>)>>,
 }
 
 impl CodexAgent {
@@ -67,25 +69,34 @@ impl CodexAgent {
     pub fn from_spec(spec: Option<SpawnSpec>) -> Self {
         Self {
             spec,
+            provider_home: None,
             missing_binary_message: "Codex executable not found",
             app: AsyncMutex::new(None),
         }
     }
 
+    pub fn with_reader_provider(mut self, home: Option<PathBuf>) -> Self {
+        self.provider_home = home;
+        self
+    }
+
     async fn app(&self) -> Result<Arc<App>> {
         let mut slot = self.app.lock().await;
-        if let Some(app) = slot
-            .as_ref()
-            .filter(|app| !app.state.lock().unwrap().closed)
+        let relay = self.provider_home.as_deref().map(reader_provider::Relay::load).transpose()?.flatten();
+        if let Some((app, _)) = slot.as_ref()
+            .filter(|(app, previous)| *previous == relay && !app.state.lock().unwrap().closed)
         {
             return Ok(Arc::clone(app));
         }
-        let spec = self
+        let mut spec = self
             .spec
-            .as_ref()
+            .clone()
             .ok_or_else(|| unavailable(self.missing_binary_message))?;
-        let app = App::start(spec.clone()).await?;
-        *slot = Some(Arc::clone(&app));
+        if let Some(relay) = &relay {
+            relay.apply(&mut spec);
+        }
+        let app = App::start(spec).await?;
+        *slot = Some((Arc::clone(&app), relay));
         Ok(app)
     }
 }
@@ -406,7 +417,7 @@ impl Agent for CodexAgent {
 
     async fn shutdown(&self) {
         let mut slot = self.app.lock().await;
-        if let Some(app) = slot.take() {
+        if let Some((app, _)) = slot.take() {
             app.close(None);
             let _ = app.peer.stop().await;
         }

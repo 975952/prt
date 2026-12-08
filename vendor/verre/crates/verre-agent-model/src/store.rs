@@ -223,9 +223,6 @@ impl Store {
             own.mode = mode;
         }
         if let Some(agent) = text("agentId") {
-            if !matches!(agent.as_str(), "codex" | "claude" | "deepseek") {
-                return Err(bad("请选择受支持的本机智能体。"));
-            }
             own.agent_id = agent;
         }
         if own.mode == "agent" && own.agent_id.is_empty() {

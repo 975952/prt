@@ -45,7 +45,8 @@ function ReaderAiForm({ config }: { config: ReaderAiConfig }) {
   const [agentId, setAgentId] = useState(config.agentId);
   const [pending, setPending] = useState<"save" | "test" | "detect" | null>(null);
   const [result, setResult] = useState<{ error: boolean; text: string } | null>(null);
-  const agents = useStore((s) => s.agents).filter((agent) => agent.kind !== "model");
+  const agents = useStore((s) => s.agents).filter((agent) => agent.kind !== "model")
+    .sort((a, b) => Number(b.installed) - Number(a.installed) || a.name.localeCompare(b.name));
   const detecting = useStore((s) => s.agentsLoading);
   const currentAgent = useStore((s) => s.route.view === "thread" ? s.threads[s.route.threadId]?.agentId : undefined);
   const agent = agents.find((entry) => entry.id === agentId);
@@ -137,7 +138,7 @@ function ReaderAiForm({ config }: { config: ReaderAiConfig }) {
       )}
       {mode === "agent" && (
         <>
-          <div role="group" aria-label={t("reader.aiChooseAgent")} className="grid gap-1.5">
+          <div role="group" aria-label={t("reader.aiChooseAgent")} className="grid max-h-60 gap-1.5 overflow-y-auto p-0.5">
             {agents.map((entry) => (
               <button key={entry.id} type="button" aria-pressed={entry.id === agentId} disabled={!!pending}
                 className={cn("flex items-center justify-between gap-2 rounded-md border px-3 py-2 text-left text-sm hover:bg-accent",
@@ -146,7 +147,7 @@ function ReaderAiForm({ config }: { config: ReaderAiConfig }) {
                 <span>{entry.name}</span>
                 <span className="text-xs text-muted-foreground">
                   {!entry.installed ? t("reader.aiNotInstalled") : entry.error ? t("reader.aiAgentError")
-                    : entry.auth.state === "required" ? t("composer.needsSignIn") : entry.auth.account}
+                    : entry.auth.state === "required" ? t("composer.needsSignIn") : entry.auth.account || entry.auth.endpoint}
                 </span>
               </button>
             ))}

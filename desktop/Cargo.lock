@@ -3603,6 +3603,7 @@ dependencies = [
  "getrandom 0.3.4",
  "serde_json",
  "tokio",
+ "toml_edit 0.20.2",
  "verre-agent-api",
  "verre-proto",
  "windows-sys 0.61.2",

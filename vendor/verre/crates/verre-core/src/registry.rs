@@ -84,7 +84,7 @@ impl Registry {
 
     pub fn from_settings(settings: &Settings) -> Result<Self> {
         #[allow(unused_mut)]
-        let mut registry = Self::new(built_ins(settings))?;
+        let mut registry = Self::new(built_ins(settings, None)?)?;
         #[cfg(feature = "claude")]
         registry
             .history_paths
@@ -337,70 +337,9 @@ impl Registry {
 #[cfg(feature = "reader")]
 impl ReaderRegistry {
     fn build(&self, settings: &Settings) -> Result<Registry> {
-        use verre_agent_api::process::SpawnSpec;
-
-        let mut isolated = Settings::default();
-        for (id, variable) in [
-            ("codex", "CODEX_HOME"),
-            ("claude", "CLAUDE_CONFIG_DIR"),
-            ("deepseek", "DSH_HOME"),
-        ] {
-            let dir = self.home.join(id);
-            std::fs::create_dir_all(&dir).map_err(crate::internal)?;
-            if std::fs::canonicalize(&dir).map_err(crate::internal)?
-                != std::fs::canonicalize(&self.home).map_err(crate::internal)?.join(id)
-            {
-                return Err(crate::internal("Agent storage redirects outside PRT"));
-            }
-            let mut config = verre_proto::rpc::AgentSettings {
-                binary_path: settings.agents.get(id).and_then(|entry| entry.binary_path.clone()),
-                ..Default::default()
-            };
-            for (key, path) in [
-                (variable, dir.clone()),
-                ("HOME", self.home.clone()),
-                ("USERPROFILE", self.home.clone()),
-                ("APPDATA", dir.join("appdata")),
-                ("LOCALAPPDATA", dir.join("localappdata")),
-                ("XDG_DATA_HOME", dir.join("share")),
-                ("XDG_CONFIG_HOME", dir.join("config")),
-                ("XDG_STATE_HOME", dir.join("state")),
-                ("XDG_CACHE_HOME", dir.join("cache")),
-            ] {
-                config.env.insert(key.into(), path.to_string_lossy().into_owned());
-            }
-            isolated.agents.insert(id.into(), config);
-        }
-
-        let claude = &isolated.agents["claude"];
-        let claude_binary = binary_override(Some(claude)).map(resolve_binary).or_else(detection::claude);
-        let codex = &isolated.agents["codex"];
-        let deepseek = &isolated.agents["deepseek"];
-        let mut dsh = launch_spec(
-            binary_override(Some(deepseek)).map(resolve_binary)
-                .or_else(|| detection::acp("dsh")).unwrap_or_else(|| PathBuf::from("dsh")),
-            Some(deepseek),
-        );
-        dsh.cwd = Some(self.home.clone());
-        acp_defaults(find_builtin("deepseek"), &mut dsh);
-        let mut registry = Registry::new([
-            Arc::new(verre_agent_model::ModelAgent::new(self.model.clone())) as Arc<dyn Agent>,
-            Arc::new(verre_agent_claude::ClaudeAgent::from_spec(
-                claude_binary.map(|path| {
-                    let mut spec = launch_spec(path, Some(claude));
-                    spec.cwd = Some(self.home.clone());
-                    spec
-                }),
-                self.home.join("claude/projects"),
-            ).with_reader_login()),
-            Arc::new(verre_agent_codex::CodexAgent::from_config(binary_override(Some(codex)), |path| {
-                let mut spec: SpawnSpec = launch_spec(path, Some(codex));
-                spec.cwd = Some(self.home.clone());
-                spec.args.extend(["-c".into(), "cli_auth_credentials_store=\"file\"".into()]);
-                spec
-            })),
-            Arc::new(verre_agent_acp::AcpAgent::new("deepseek", "DeepSeek", dsh)),
-        ])?;
+        let mut agents = built_ins(settings, Some(&self.home))?;
+        agents.push(Arc::new(verre_agent_model::ModelAgent::new(self.model.clone())));
+        let mut registry = Registry::new(agents)?;
         registry.reader = Some(self.clone());
         // Native reads may recover a PRT-owned session. The reader never inventories these paths.
         registry.history_paths.insert("codex".into(), vec![self.home.join("codex")]);
@@ -408,6 +347,55 @@ impl ReaderRegistry {
         Ok(registry)
     }
 }
+
+#[cfg(any(feature = "claude", feature = "codex", feature = "acp"))]
+fn private_agent_home(root: Option<&Path>, id: &str) -> Result<Option<PathBuf>> {
+    let Some(root) = root else { return Ok(None) };
+    if id.is_empty() || !id.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_')) {
+        return Err(crate::bad_request("Invalid local agent id"));
+    }
+    let dir = root.join(id);
+    std::fs::create_dir_all(&dir).map_err(crate::internal)?;
+    if std::fs::canonicalize(&dir).map_err(crate::internal)?
+        != std::fs::canonicalize(root).map_err(crate::internal)?.join(id)
+    {
+        return Err(crate::internal("Agent storage redirects outside PRT"));
+    }
+    Ok(Some(dir))
+}
+
+#[cfg(any(feature = "claude", feature = "codex", feature = "acp"))]
+fn isolate_spec(mut spec: verre_agent_api::process::SpawnSpec, home: Option<&Path>, id: &str) -> verre_agent_api::process::SpawnSpec {
+    let Some(home) = home else { return spec };
+    spec.cwd = Some(home.to_owned());
+    for (name, path) in [
+        ("HOME", home.to_owned()),
+        ("USERPROFILE", home.to_owned()),
+        ("APPDATA", home.join("appdata")),
+        ("LOCALAPPDATA", home.join("localappdata")),
+        ("XDG_DATA_HOME", home.join("share")),
+        ("XDG_CONFIG_HOME", home.join("config")),
+        ("XDG_STATE_HOME", home.join("state")),
+        ("XDG_CACHE_HOME", home.join("cache")),
+        ("CODEX_HOME", if id == "codex" { home.to_owned() } else { home.join(".codex") }),
+        ("CLAUDE_CONFIG_DIR", if id == "claude" { home.to_owned() } else { home.join(".claude") }),
+        ("DSH_HOME", if id == "deepseek" { home.to_owned() } else { home.join(".dsh") }),
+        ("GEMINI_CLI_HOME", home.to_owned()),
+        ("COPILOT_HOME", home.join(".copilot")),
+        ("KIMI_CLI_HOME", home.join(".kimi")),
+        ("PI_CODING_AGENT_DIR", home.join(".pi/agent")),
+        ("OPENCODE_CONFIG_DIR", home.join("config/opencode")),
+    ] {
+        spec.env.insert(name.into(), path.into_os_string());
+    }
+    if id == "codex" {
+        spec.args.extend(["-c".into(), "cli_auth_credentials_store=\"file\"".into()]);
+    }
+    spec
+}
+
+#[cfg(any(feature = "claude", feature = "codex", feature = "acp"))]
+use std::path::Path;
 
 impl Entry {
     async fn release(&self) {
@@ -601,7 +589,7 @@ pub(crate) const ACP_BUILTINS: &[AcpBuiltin] = &[
     },
 ];
 
-fn built_ins(_settings: &Settings) -> Vec<Arc<dyn Agent>> {
+fn built_ins(_settings: &Settings, _reader_home: Option<&std::path::Path>) -> Result<Vec<Arc<dyn Agent>>> {
     #[allow(unused_mut)]
     let mut agents: Vec<Arc<dyn Agent>> = Vec::new();
     #[cfg(feature = "claude")]
@@ -615,19 +603,29 @@ fn built_ins(_settings: &Settings) -> Vec<Arc<dyn Agent>> {
             Some(path) => Some(path.to_owned()),
             None => detection::claude(),
         };
-        let projects = claude_projects(_settings);
-        agents.push(Arc::new(verre_agent_claude::ClaudeAgent::from_spec(
-            binary.map(|path| launch_spec(path, config)),
+        let private = private_agent_home(_reader_home, "claude")?;
+        let projects = private.as_ref().map(|home| home.join("projects")).unwrap_or_else(|| claude_projects(_settings));
+        let mut agent = verre_agent_claude::ClaudeAgent::from_spec(
+            binary.map(|path| isolate_spec(launch_spec(path, config), private.as_deref(), "claude")),
             projects,
-        )));
+        );
+        if private.is_some() {
+            agent = agent.with_reader_provider(agent_path(_settings, "claude", "CLAUDE_CONFIG_DIR", ".claude"));
+        }
+        agents.push(Arc::new(agent));
     }
     #[cfg(feature = "codex")]
     {
         let config = _settings.agents.get("codex");
-        agents.push(Arc::new(verre_agent_codex::CodexAgent::from_config(
+        let private = private_agent_home(_reader_home, "codex")?;
+        let mut agent = verre_agent_codex::CodexAgent::from_config(
             binary_override(config),
-            |path| launch_spec(path, config),
-        )));
+            |path| isolate_spec(launch_spec(path, config), private.as_deref(), "codex"),
+        );
+        if private.is_some() {
+            agent = agent.with_reader_provider(agent_path(_settings, "codex", "CODEX_HOME", ".codex"));
+        }
+        agents.push(Arc::new(agent));
     }
     #[cfg(feature = "acp")]
     {
@@ -659,12 +657,19 @@ fn built_ins(_settings: &Settings) -> Vec<Arc<dyn Agent>> {
                 acp_defaults(builtin, &mut builtin_spec);
                 builtin_spec
             };
+            let private = private_agent_home(_reader_home, builtin.id)?;
+            let spec = isolate_spec(spec, private.as_deref(), builtin.id);
             let mut agent = AcpAgent::new(builtin.id, builtin.name, spec);
+            if private.is_some() && builtin.id == "gemini" {
+                let home = agent_path(_settings, "gemini", "GEMINI_CLI_HOME", "")
+                    .map(|home| home.join(".gemini"));
+                agent = agent.with_reader_gemini_provider(home);
+            }
             if let Some(command) = builtin.quota {
                 agent = agent.with_quota(command);
             }
             #[cfg(feature = "antigravity-store")]
-            if builtin.id == "antigravity" {
+            if private.is_none() && builtin.id == "antigravity" {
                 if let Some(home) = std::env::home_dir() {
                     agents.push(Arc::new(antigravity::Antigravity::new(agent, home)));
                     continue;
@@ -693,10 +698,12 @@ fn built_ins(_settings: &Settings) -> Vec<Arc<dyn Agent>> {
                     .map(|(key, value)| (key.into(), value.into())),
             );
             apply_config(&mut spec, config);
+            let private = private_agent_home(_reader_home, &custom.id)?;
+            let spec = isolate_spec(spec, private.as_deref(), &custom.id);
             agents.push(Arc::new(AcpAgent::new(&custom.id, &custom.name, spec)));
         }
     }
-    agents
+    Ok(agents)
 }
 
 #[cfg(feature = "acp")]
@@ -758,7 +765,7 @@ fn acp_defaults(builtin: &AcpBuiltin, spec: &mut verre_agent_api::process::Spawn
     }
 }
 
-#[cfg(any(feature = "reader", all(test, feature = "acp")))]
+#[cfg(all(test, feature = "acp"))]
 fn find_builtin(id: &str) -> &'static AcpBuiltin {
     ACP_BUILTINS.iter().find(|entry| entry.id == id).unwrap()
 }

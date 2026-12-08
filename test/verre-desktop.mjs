@@ -4,6 +4,7 @@
  */
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import net from 'node:net';
 import http from 'node:http';
@@ -84,7 +85,9 @@ async function start() {
     PRT_DATA_DIR: data, PRT_PAPERS_DIR: papers, PRT_INTEGRATION_SETTINGS_DIR: path.join(staged.dir, 'integration'),
     PRT_API_TOKEN: token, PRT_REQUIRE_TOKEN: '1', PRT_ALLOW_MULTI_INSTANCE: '1', PRT_DIAGNOSTICS: '1',
     ...(useEdge ? { USERPROFILE: profile, HOME: profile } : {}),
-    CODEX_HOME: path.join(profile, '.codex'), CLAUDE_CONFIG_DIR: path.join(profile, '.claude'), DSH_HOME: external,
+    CODEX_HOME: live === 'Codex' ? process.env.CODEX_HOME || path.join(os.homedir(), '.codex') : path.join(profile, '.codex'),
+    CLAUDE_CONFIG_DIR: live === 'Claude Code' ? process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude') : path.join(profile, '.claude'),
+    GEMINI_CLI_HOME: profile, DSH_HOME: external,
     WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: '--remote-debugging-port=0 --disable-background-timer-throttling --disable-renderer-backgrounding',
   };
   app = nodeHost ? spawn(process.execPath, [path.join(import.meta.dirname, '../server.js')], {
@@ -293,6 +296,10 @@ try {
     assert.equal((await aiRpc(child, 'reader.settings')).result.mode, 'api');
     await useAgent(child, '^DeepSeek');
     assert.equal((await aiRpc(child, 'reader.settings')).result.mode, 'agent');
+    const { result: { agents } } = await aiRpc(child, 'agents.list');
+    for (const id of ['codex', 'claude', 'gemini', 'opencode', 'copilot', 'kimi', 'deepseek']) {
+      assert(agents.some(agent => agent.id === id), id + ' must remain in the AI settings');
+    }
     assert.deepEqual((await aiRpc(child, 'projects.list')).result.projects, []);
     assert.equal((await aiRpc(child, 'threads.open', { threadId: 'deepseek:' + externalId })).error.code, 'not_found');
     assert(!await child.evaluate(name => document.body.innerText.includes(name), externalName));

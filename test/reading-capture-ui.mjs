@@ -38,6 +38,8 @@ try {
   await new Promise(resolve => probe.close(resolve));
   const base = `http://127.0.0.1:${port}`;
   const env = { PORT: String(port), PRT_DATA_DIR: data, PRT_PAPERS_DIR: papers,
+    CODEX_HOME: path.join(scratch, 'codex'), CLAUDE_CONFIG_DIR: path.join(scratch, 'claude'),
+    GEMINI_CLI_HOME: scratch,
     PRT_REQUIRE_TOKEN: '0', PRT_DIAGNOSTICS: '1', NO_OPEN: '1' };
   reader = desktop ? spawnReader(stageExe('reading-capture').exe, { args: ['--port', String(port)], env })
     : spawn(process.execPath, [path.join(ROOT, 'server.js')], { env: { ...process.env, ...env }, windowsHide: true, stdio: 'ignore' });
