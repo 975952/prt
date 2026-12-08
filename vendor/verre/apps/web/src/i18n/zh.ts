@@ -1,6 +1,8 @@
 import type { MessageKey } from "./en";
 
 export const zh: Record<MessageKey, string> = {
+  "reader.capture": "框选截图",
+  "reader.capture.cancel": "取消截图",
   "reader.aiSaveNew": "保存并新建对话",
   "reader.aiTitle": "AI 对话",
   "reader.aiSettings": "对话设置",

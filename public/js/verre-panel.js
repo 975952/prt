@@ -36,15 +36,24 @@ export function captureVerreSource(doc, selection) {
 }
 
 export function createVerrePanel({ doc = document, host = window, request = integrationRequest,
-  getSelection, getContext, follow, capture, showDock }) {
+  getSelection, getContext, getTheme, getCaptureAvailable = () => true, follow, capture, cancelCapture, showDock }) {
   const byId = id => doc.getElementById(id);
   const panel = byId('verrePanel'), side = byId('rightSide'), frames = byId('verreFrameHost');
   const openButton = byId('verreOpen'), back = byId('verreBack'), retry = byId('verreReconnect');
   const insert = byId('verreInsertSelection'), status = byId('verreStatus');
   const queue = [], jobs = new Map(), covered = [];
   let full = false, docked = false, frame, origin, connecting, loaded = false, ready = false;
-  let activeItem, offered, citation = 0, loadTimer, receiptTimer, pendingCommand;
+  let activeItem, offered, citation = 0, loadTimer, receiptTimer, pendingCommand, themeFrame = 0;
+  let captureActive = false, captureAvailable = false;
   const post = data => frame?.contentWindow.postMessage(data, origin);
+  const syncTheme = () => {
+    themeFrame = 0;
+    if (loaded) post({ type: 'prt/theme', theme: getTheme?.() });
+  };
+  const scheduleThemeSync = () => {
+    if (!themeFrame) themeFrame = host.requestAnimationFrame
+      ? host.requestAnimationFrame(syncTheme) : host.setTimeout(syncTheme, 0);
+  };
   function notice(message = '', recover = false) {
     status.textContent = message;
     retry.hidden = !recover;
@@ -58,8 +67,8 @@ export function createVerrePanel({ doc = document, host = window, request = inte
     panel.dataset.view = full ? 'full' : 'docked';
     back.hidden = !full;
     byId('verreExpand').hidden = full;
-    byId('verreCapture').hidden = full || !reading;
     openButton.setAttribute('aria-expanded', String(full));
+    syncCaptureState();
     if (!panel.hidden && !frame && !connecting && retry.hidden) void connect();
   }
   function open(selection = null) {
@@ -124,8 +133,9 @@ export function createVerrePanel({ doc = document, host = window, request = inte
       const context = await item.context;
       if (context?.error) { notice(context.error); queue.shift(); activeItem = null; void pump(); return; }
       if (!ready) { activeItem = null; void pump(); return; }
+      const passage = item.passage || (item.source && { text: item.source.text, label: item.source.label });
       post({ type: 'prt/input', id: item.id, text: item.text, image: item.image, imageLabel: item.imageLabel,
-        passage: item.source ? { text: item.source.text, label: item.source.label, id: item.anchor } : item.passage,
+        passage: passage && { ...passage, id: item.anchor },
         context, send: item.send, language: locale });
       receiptTimer = host.setTimeout(() => {
         // A lost receipt must never repeat an already submitted model turn.
@@ -173,15 +183,27 @@ export function createVerrePanel({ doc = document, host = window, request = inte
     if (msg?.type === 'verre/prt-loaded') {
       host.clearTimeout(loadTimer); loaded = true; notice();
       if (pendingCommand) { post({ type: 'prt/navigate', view: pendingCommand }); pendingCommand = null; }
+      scheduleThemeSync();
+      syncCaptureState(true);
       for (const job of jobs.values()) job.start();
       void pump();
     } else if (msg?.type === 'verre/prt-draft-ready') {
       ready = msg.ready === true;
       if (ready) void pump();
+    } else if (msg?.type === 'verre/prt-capture' && captureAvailable && sourceId.test(msg.id)) {
+      const target = frame, destination = origin, id = msg.id;
+      capture?.(attachment => {
+        if (target === frame && !panel.hidden) {
+          target.contentWindow.postMessage({ type: 'prt/capture-result', id, ...attachment }, destination);
+        }
+      });
+    } else if (msg?.type === 'verre/prt-capture-cancel' && captureAvailable && captureActive) {
+      cancelCapture?.();
+      post({ type: 'prt/capture-cancelled' });
     } else if (msg?.type === 'verre/prt-receipt' && activeItem && activeItem.id === msg.id) {
-      const { source, passage, image } = activeItem;
+      const { source, passage } = activeItem;
       host.clearTimeout(receiptTimer); queue.shift(); activeItem = null;
-      notice(msg.error || (msg.drafted ? (source || passage ? tr('已添加引用') : image ? tr('已添加截图') : '') : ''));
+      notice(msg.error || (msg.drafted && (source || passage) ? tr('已添加引用') : ''));
       void pump();
     } else if (msg?.type === 'verre/prt-context' && sourceId.test(msg.id)) {
       const target = frame, destination = origin;
@@ -211,15 +233,29 @@ export function createVerrePanel({ doc = document, host = window, request = inte
   back.addEventListener('click', () => close(true));
   byId('verreExpand').addEventListener('click', () => open());
   byId('verreAiConfig')?.addEventListener('click', () => navigate('settings', false));
-  byId('verreCapture').addEventListener('click', capture);
   retry.addEventListener('click', () => { if (loaded && ready && queue.length) void pump(); else void connect(); });
   const observer = new MutationObserver(sync);
   observer.observe(doc.body, { attributes: true, attributeFilter: ['class'] });
   observer.observe(side, { attributes: true, attributeFilter: ['data-active-panel'] });
+  const themeObserver = new MutationObserver(scheduleThemeSync);
+  themeObserver.observe(doc.documentElement, { attributes: true, attributeFilter: ['data-theme', 'style'] });
   sync();
   function navigate(view, expand = view === 'settings') {
     if (expand || (!full && !doc.body.classList.contains('reading'))) open(); else if (!full) showDock();
     if (loaded) post({ type: 'prt/navigate', view }); else pendingCommand = view;
   }
-  return { open, close, deliver, complete, navigate, get active() { return full; } };
+  function syncCaptureState(force = false) {
+    const available = !panel.hidden && doc.body.classList.contains('reading') && getCaptureAvailable();
+    if (loaded && (force || available !== captureAvailable)) {
+      post({ type: 'prt/capture-state', available, active: captureActive });
+    }
+    captureAvailable = available;
+  }
+  function captureState(active) {
+    if (captureActive === active) return;
+    captureActive = active;
+    syncCaptureState(true);
+  }
+  return { open, close, deliver, complete, navigate, captureState,
+    refreshCaptureAvailability: () => syncCaptureState(), get active() { return full; } };
 }

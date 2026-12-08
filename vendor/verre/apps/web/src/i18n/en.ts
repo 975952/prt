@@ -1,4 +1,6 @@
 export const en = {
+  "reader.capture": "Capture a paper selection",
+  "reader.capture.cancel": "Cancel screenshot capture",
   "reader.aiSaveNew": "Save and start a new chat",
   "reader.aiTitle": "AI Chat",
   "reader.aiSettings": "AI settings",

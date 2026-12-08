@@ -8,6 +8,7 @@ import { ROOT, SANDBOX } from './_env.mjs';
 
 fs.mkdirSync(SANDBOX, { recursive: true });
 const scratch = fs.mkdtempSync(path.join(SANDBOX, 'translation-card-'));
+const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
 const sourceHtml = fs.readFileSync(path.join(ROOT, 'public/index.html'), 'utf8');
 const start = sourceHtml.indexOf('<div class="translation-card hidden"');
 const end = sourceHtml.indexOf('<!-- 参考文献 -->', start);
@@ -23,7 +24,7 @@ const initial = [
 ];
 let records = JSON.parse(localStorage.getItem('fixture.records') || 'null') || initial;
 const card = document.getElementById('translationCard'), content = document.getElementById('translationCardText');
-let streamVersion = 0, copied = '', saved = [], stopped = [], targetLanguage = '中文', captureCount = 0;
+let streamVersion = 0, copied = '', saved = [], stopped = [], targetLanguage = '中文', captureCount = 0, renderCount = 0;
 let documentKey = 'fixture', inputSequence = 0, launchError = false;
 const inputJobs = [];
 const save = () => localStorage.setItem('fixture.records', JSON.stringify(records));
@@ -34,6 +35,7 @@ const ui = createTranslationCard({ getRecords:()=>records.filter(row=>row.docId=
  onStop:record=>{record.status='stopped'; stopped.push(record.id); save();},
  onRetry:record=>{record.status='pending'; record.text=''; save();}, onLocate:()=>{},
  getTargetLanguage:()=>targetLanguage, onTargetLanguageChange:next=>{targetLanguage=next;},
+ render:text=>{renderCount++;return String(text||'');},
  onCapture:()=>{captureCount++;},
  onTranslate:async({text,targetLang,images,passages=[]})=>{
    await Promise.resolve();
@@ -44,10 +46,9 @@ const ui = createTranslationCard({ getRecords:()=>records.filter(row=>row.docId=
  }
 });
 document.getElementById('translationCardClose').onclick=()=>card.classList.add('hidden');
-window.fixture={ui, start(){ const version=++streamVersion; card.dataset.entryId='live';
- document.getElementById('translationCardQuote').textContent='Current streaming passage';
- card.classList.remove('hidden'); ui.resetView(); return version; },
- push(version,text){ if(version===streamVersion) content.textContent=text; },
+window.fixture={ui, start(){ const row=records.find(row=>row.id==='live'); row.text=''; row.status='pending'; save();
+ ui.select(row); return streamVersion; },
+ push(version,text){ if(version===streamVersion){const row=records.find(row=>row.id==='live');row.text=text;save();ui.scheduleStreamRefresh(row.id);} },
  complete(text){const row=records.find(row=>row.id==='live');row.text=text;row.status='complete';save();ui.refresh();},
  switchDocument(key){documentKey=key;ui.open();}, failLaunch(){launchError=true;},
  finishInput(status='complete',recovery={}){
@@ -55,7 +56,7 @@ window.fixture={ui, start(){ const version=++streamVersion; card.dataset.entryId
    job.record.status=status;job.record.text=status==='complete'?'Translated: '+job.text:'';save();ui.refresh();
    job.resolve({status,...recovery});job.resolve=null;
  },
- state:()=>({copied,saved,stopped,ids:records.map(row=>row.id),version:streamVersion,targetLanguage,captureCount,
+ state:()=>({copied,saved,stopped,ids:records.map(row=>row.id),version:streamVersion,targetLanguage,captureCount,renderCount,
    jobs:inputJobs.map(({text,targetLang,images,record})=>({text,targetLang,images,id:record.id,status:record.status})),
    passageJobs:inputJobs.map(({passages})=>passages)}), save };
 ui.openHistory();
@@ -85,7 +86,13 @@ try {
   assert.ok(await page.$eval('#translationCard',node=>!node.classList.contains('hidden')), 'capture delegates visibility to the capture lifecycle');
   await page.evaluate(()=>window.fixture.ui.openHistory());
   const version=await page.evaluate(()=>window.fixture.start());
-  await page.evaluate(version=>window.fixture.push(version,'Streaming partial'),version);
+  const rendersBeforeBurst=await page.evaluate(()=>window.fixture.state().renderCount);
+  await page.evaluate(version=>{for(let i=0;i<240;i++)window.fixture.push(version,`Streaming partial ${i}`);},version);
+  await pause(160);
+  const streamBurst=await page.evaluate(()=>({text:document.getElementById('translationCardText').textContent,
+    renderCount:window.fixture.state().renderCount}));
+  assert.ok(streamBurst.renderCount-rendersBeforeBurst<=1,`streamed card renders are coalesced: ${streamBurst.renderCount-rendersBeforeBurst}`);
+  assert.equal(streamBurst.text,'Streaming partial 239','coalescing keeps the latest streamed text');
   await page.waitForFunction(()=>!document.getElementById('translationCardStop').hidden);
   await page.click('#translationCardHistory');
   await page.$$eval('.reading-card-history-row', nodes=>nodes[1].click());

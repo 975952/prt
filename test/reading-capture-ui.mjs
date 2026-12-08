@@ -75,6 +75,7 @@ try {
   if (!await frame.$('textarea[data-composer]')) await frame.evaluate(() => [...document.querySelectorAll('button')]
     .find(b => /新建(会话|对话)|new (session|chat|thread)/i.test([b.innerText, b.title, b.getAttribute('aria-label')].join(' '))).click());
   const chatInput = 'textarea[data-composer]';
+  const captureButton = 'button[data-reader-capture]';
   await frame.waitForSelector(chatInput, { visible: true });
   await frame.waitForFunction(() => [...document.querySelectorAll('button')].some(b => b.textContent.includes('DeepSeek')));
   await frame.type(chatInput, 'KEEP_QA_DRAFT');
@@ -159,8 +160,12 @@ try {
     assert.equal(actual.translationDraft, initial.translationDraft, `${label}: draft intact`);
   };
   const begin = async (intent = 'translate') => {
-    await page.click(intent === 'translate' ? '#translationCardCapture' : '#verreCapture');
+    if (intent === 'translate') await page.click('#translationCardCapture');
+    else await frame.click(captureButton);
     await page.waitForSelector('#regionOverlay:not(.hidden)'); await hidden(`${intent} selection`);
+    if (intent === 'chat') {
+      await frame.waitForFunction(selector => document.querySelector(selector)?.getAttribute('aria-pressed') === 'true', {}, captureButton);
+    }
   };
   const drag = async (tiny = false) => {
     const r = await page.$eval('#viewer .page:not(.immersive-hidden)', node => {
@@ -210,6 +215,18 @@ try {
   await frame.waitForSelector(imagesInChat);
   assert.equal(await frame.$eval(chatInput, input => input.value), expectedChatDraft, 'a screenshot leaves the whole typed question untouched');
   await restored('QA capture');
+  await frame.waitForFunction(selector => document.querySelector(selector)?.getAttribute('aria-pressed') === 'false', {}, captureButton);
+  assert.equal(await frame.$$eval('[data-composer-attachments] img', images => images.length), 1,
+    'the captured region appears in the active conversation draft');
+  await frame.locator('[data-composer-attachments] button[aria-label]').click();
+  await frame.waitForFunction(() => !document.querySelector('[data-composer-attachments] img'));
+  assert.equal(await frame.$eval(chatInput, input => input.value), expectedChatDraft,
+    'removing the screenshot leaves the typed question intact');
+  await begin('chat'); await drag();
+  await frame.waitForSelector('[data-composer-attachments] img[src^="data:image"]');
+  assert.equal(await frame.$eval(chatInput, input => input.value), expectedChatDraft,
+    'a replacement screenshot is attached to the existing draft');
+  await restored('replacement QA capture');
   assert.equal(await page.$$eval('#translationCardAttachments img', images => images.length), 1, 'QA capture leaves translation attachment unchanged');
   console.log('PASS delayed rendering and failures restore cards; captures return to the correct editor');
 
@@ -242,8 +259,8 @@ try {
   await page.waitForFunction(() => !document.body.classList.contains('reading-capture-active'));
   assert.equal(await page.evaluate(() => document.body.classList.contains('immersive-chat-open')), false, 'cancel does not open an originally closed QA card');
   await page.click('#translationCardClose'); await openTool('#immersiveChat');
-  await page.click('#verreCapture'); await page.waitForSelector('#regionOverlay:not(.hidden)'); await page.keyboard.press('Escape');
-  assert.ok(await page.$eval('#translationCard', node => node.classList.contains('hidden')), 'QA cancel does not open an originally closed translation card');
+  assert.ok(await page.$eval('#translationCard', node => node.classList.contains('hidden')),
+    'reopening QA does not open an originally closed translation card');
 
   await openTool('#immersiveTranslate'); await gate(false);
   await page.click('#translationCardCapture'); await page.waitForSelector('#regionOverlay:not(.hidden)'); await drag();

@@ -1,7 +1,7 @@
-import { AlertTriangleIcon, FileIcon, ImagePlusIcon, PaperclipIcon, PlusIcon, SlashIcon, SlidersHorizontalIcon, SparklesIcon, XIcon } from "lucide-react";
-import { appendContext, attachReaderComposer, readerImage, readerOrigin, withReaderContext } from "~/reader";
+import { AlertTriangleIcon, FileIcon, ImagePlusIcon, PaperclipIcon, PlusIcon, ScanIcon, SlashIcon, SlidersHorizontalIcon, SparklesIcon, XIcon } from "lucide-react";
+import { appendContext, attachReaderComposer, cancelReaderCapture, getReaderCaptureState, readerImage, readerOrigin, requestReaderCapture, subscribeReaderCaptureState, withReaderContext } from "~/reader";
 import { loadReaderAi } from "~/state/reader-ai";
-import { Fragment, type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { Fragment, type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { client } from "~/api/client";
 import type { AgentInfo, ConfigOption, ContentBlock, MentionKind, MentionTarget, QueuedMessage, SlashCommand, ThreadUsage } from "~/api/types";
 import { useT } from "~/i18n";
@@ -168,6 +168,7 @@ export function Composer(props: ComposerProps) {
   const [targets, setTargets] = useState<{ key: string; list: MentionTarget[] }>({ key: "", list: [] });
   const [sending, setSending] = useState(false);
   const [dragging, setDragging] = useState(false);
+  const { available: captureAvailable, active: captureActive } = useSyncExternalStore(subscribeReaderCaptureState, getReaderCaptureState);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const voiceCaretRef = useRef<{ draftKey: string; start: number; end: number } | null>(null);
@@ -842,6 +843,26 @@ export function Composer(props: ComposerProps) {
             }}
           />
           <div className="flex shrink-0 items-center gap-1.5">
+            {captureAvailable && props.imageInput && !props.readOnly ? (
+              <Tip label={captureActive ? t("reader.capture.cancel") : t("reader.capture")}>
+                <button
+                  type="button"
+                  data-reader-capture
+                  aria-label={captureActive ? t("reader.capture.cancel") : t("reader.capture")}
+                  aria-pressed={captureActive}
+                  onClick={() => captureActive ? cancelReaderCapture() : requestReaderCapture(({ image, imageLabel }) => {
+                    if (!readerProps.current.imageInput || readerProps.current.readOnly) return;
+                    const attachment = readerImage(image);
+                    if (!attachment) return;
+                    appendAttachments([{ ...attachment, label: imageLabel }]);
+                    textareaRef.current?.focus();
+                  })}
+                  className={cn(composerControlClass, "px-1.5", captureActive && "bg-accent text-accent-foreground")}
+                >
+                  <ScanIcon />
+                </button>
+              </Tip>
+            ) : null}
             {!props.readOnly && window.isSecureContext ? <VoiceButton disabled={sending} onTranscript={insertTranscript} /> : null}
             {showStop ? (
               <Tip label={t("composer.stop")}>

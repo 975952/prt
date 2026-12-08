@@ -186,8 +186,8 @@ try {
   await select(9, 11, 'explain');
   await page.waitForFunction(() => document.querySelector('#rightSide')?.dataset.activePanel === 'chat'
     && document.querySelector('#rightCols').getBoundingClientRect().width > 200
-    && [...document.querySelectorAll('#aiArea .msg .text')].some((el) => el.textContent.includes('测试译文')));
-  console.log('PASS direct explanation: right sidebar opens in chat mode');
+    && document.querySelector('#verreFrameHost iframe'));
+  console.log('PASS direct explanation: unified chat workspace opens in the right sidebar');
 
   const horizontal = await page.evaluate(() => {
     const viewer = document.querySelector('#viewer');

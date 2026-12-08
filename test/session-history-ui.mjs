@@ -24,6 +24,10 @@ body { display:block; padding:24px; overflow:auto; }
 <div id="sessQuickPop" class="hidden"></div><div id="sessHistory" class="sess-history hidden"></div><div id="aiArea" class="ai"></div></aside>
 <script type="module">
 localStorage.setItem('reader.locale','en');
+window.__idleQueue = [];
+window.requestIdleCallback = callback => { const entry={id:window.__idleQueue.length+1,callback}; window.__idleQueue.push(entry); return entry.id; };
+window.cancelIdleCallback = id => { window.__idleQueue = window.__idleQueue.filter(entry=>entry.id!==id); };
+window.flushHistoryIdle = () => { const entry=window.__idleQueue.shift(); entry?.callback({didTimeout:true,timeRemaining:()=>50}); return !!entry; };
 const api = await import('/js/sessions.js');
 const stamp = Date.now();
 const papers = [{docId:'paper-alpha',name:'Alpha paper',folder:'vision',path:'vision/alpha.pdf'},
@@ -70,6 +74,14 @@ const ctx = {
 api.initSessions(ctx);
 window.setScope = async next => { mode = next; empty = false; await api.sessionsOpenWorkspace({choose:false}); api.sessionsShortcutHistory(); };
 window.setEmpty = async () => {empty=true; await api.sessionsOnSessionChanged({refresh:true});};
+window.loadSyntheticHistory = async count => {
+  for(let index=0;index<count;index++) {
+    const id=String(index).padStart(4,'0');
+    rows.push({sid:'synthetic-'+id,fileKey:'default',title:'Synthetic conversation TARGET_'+id,
+      preview:'Synthetic preview '+id,count:2,updatedAt:stamp-index,docIds:['paper-alpha','paper-beta'],docTitles:['Alpha paper','Beta paper']});
+  }
+  await window.setScope('global');
+};
 window.setHistoryMode = value => api.sessionsSetHistoryMode(value);
 window.closeOverlays = () => api.sessionsCloseOverlays();
 await window.setScope('global');
@@ -212,6 +224,29 @@ try {
   await page.waitForFunction(()=>document.querySelector('.sess-empty')?.textContent==='No conversations yet');
   assert.equal(await page.$('.sess-filegroup'),null);
   pass('empty global history has no PDF instruction or artificial paper group');
+
+  await page.evaluate(()=>window.loadSyntheticHistory(520));
+  await page.waitForFunction(()=>document.querySelectorAll('.sess-hrow').length>0);
+  const initialRows=await page.$$eval('.sess-hrow',nodes=>nodes.length);
+  assert.ok(initialRows>0&&initialRows<=40,`large history starts with one bounded batch (${initialRows})`);
+  assert.ok(await page.evaluate(()=>window.__idleQueue.length>0),'remaining rows wait for idle time');
+  await page.evaluate(()=>{
+    window.__historyMutations=0;
+    new MutationObserver(records=>{if(records.some(record=>record.addedNodes.length||record.removedNodes.length))window.__historyMutations++;})
+      .observe(document.querySelector('#sessHistList'),{childList:true,subtree:true});
+    const input=document.querySelector('.sess-hist-search');
+    for(const value of ['TARGET_0','TARGET_05','TARGET_0519']) { input.value=value; input.dispatchEvent(new Event('input',{bubbles:true})); }
+  });
+  await new Promise(resolve=>setTimeout(resolve,50));
+  assert.equal(await page.evaluate(()=>window.__historyMutations),0,'search edits are coalesced before rendering');
+  await page.waitForFunction(()=>document.querySelectorAll('.sess-hrow').length===1
+    &&document.querySelector('.sess-hrow')?.dataset.sid==='synthetic-0519',{timeout:5000});
+  assert.equal(await page.evaluate(()=>window.__historyMutations),1,'the final debounced query paints once');
+  await page.evaluate(()=>{while(window.flushHistoryIdle()){};});
+  assert.equal(await page.$$eval('.sess-hrow',nodes=>nodes.length),1,'cancelled batches cannot append stale results');
+  assert.equal(await page.$eval('.sess-hrow .sess-hmore',node=>node.getAttribute('aria-label')),'More actions');
+  pass('500+ synthetic history rows paint in idle batches and rapid searches cancel stale work');
+
   assert.deepEqual(errors,[]); assert.deepEqual(failed,[]);
   pass('no browser errors or failed requests');
   console.log(`PASS ${checks.length}/${checks.length}; screenshots: ${scratch}`);

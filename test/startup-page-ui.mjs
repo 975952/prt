@@ -12,7 +12,9 @@ fs.mkdirSync(SANDBOX, { recursive: true });
 const scratch = fs.mkdtempSync(path.join(SANDBOX, 'startup-page-'));
 const data = assertIsolatedDataDir(path.join(scratch, 'data')), papers = path.join(scratch, 'papers');
 fs.mkdirSync(data); fs.mkdirSync(papers);
-fs.copyFileSync(path.join(ROOT, 'test/fixtures/multipage-sample.pdf'), path.join(papers, 'Reading.pdf'));
+const samplePdf = path.join(ROOT, 'test/fixtures/multipage-sample.pdf');
+fs.copyFileSync(samplePdf, path.join(papers, 'Reading.pdf'));
+for (let i = 1; i < 80; i++) fs.copyFileSync(samplePdf, path.join(papers, `Reading-${String(i).padStart(3, '0')}.pdf`));
 const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
 let reader, browser;
 try {
@@ -32,25 +34,43 @@ try {
     headless: true, pipe: true, args: ['--no-sandbox', '--disable-gpu'], defaultViewport: { width: 1600, height: 1000 } });
   const page = await browser.newPage(), errors = [];
   page.on('pageerror', error => errors.push(String(error)));
-  let failModule = false, failBootstrap = false;
+  let failModule = false, failBootstrap = false, holdIntegrationStatus = true, releaseIntegrationStatus = null;
   await page.setRequestInterception(true);
   page.on('request', async request => {
     const url = new URL(request.url());
     if (failModule && url.pathname === '/js/app.js' || failBootstrap && url.pathname === '/js/startup.js') { await request.abort(); return; }
     // Make the default home and intermediate reader layout last long enough
     // that an ungated launch would visibly expose them on ordinary hardware.
+    if (holdIntegrationStatus && url.pathname === '/api/integration/call' && request.method() === 'POST'
+      && JSON.parse(request.postData() || '{}').method === 'status') {
+      await new Promise(resolve => { releaseIntegrationStatus = resolve; });
+    }
     if (url.pathname === '/api/config' || url.pathname === '/api/session') await pause(350);
     await request.continue().catch(() => {});
   });
   await page.evaluateOnNewDocument(() => {
     localStorage.setItem('reader.locale', 'zh-CN');
+    window.__startupIdleQueue = [];
+    if (localStorage.getItem('reader.startup.idle-test-done') !== '1') {
+      const nativeIdle = window.requestIdleCallback?.bind(window);
+      window.requestIdleCallback = callback => { window.__startupIdleQueue.push(callback); return window.__startupIdleQueue.length; };
+      window.__flushStartupIdle = () => {
+        let runs = 0;
+        while (window.__startupIdleQueue.length && runs++ < 100) {
+          window.__startupIdleQueue.shift()({ didTimeout: true, timeRemaining: () => 50 });
+        }
+        if (nativeIdle) window.requestIdleCallback = nativeIdle;
+        else delete window.requestIdleCallback;
+      };
+    }
     if (!localStorage.getItem('reader.ui')) localStorage.setItem('reader.ui', JSON.stringify({ style: { theme: 'dark', appearanceVersion: 4, glassBrightness: 0 } }));
     const snapshot = () => {
       const viewer = window.__viewer;
-      const reading = document.body?.classList.contains('reading') && !document.body?.classList.contains('agent-full');
+      const agent = document.body?.classList.contains('agent-full') || document.body?.classList.contains('verre-full');
+      const reading = document.body?.classList.contains('reading') && !agent;
       const range = viewer?.pdf ? viewer._visibleRange() : [];
       return {
-        view: document.body?.classList.contains('agent-full') ? 'agent' : reading ? 'reading' : 'library',
+        view: agent ? 'agent' : reading ? 'reading' : 'library',
         theme: document.documentElement.dataset.theme,
         page: viewer?.current || 0,
         width: viewer?.container.clientWidth || 0,
@@ -88,6 +108,21 @@ try {
   await page.goto(base + '/?topbar=static', { waitUntil: 'domcontentloaded' });
   await assertGated();
   await waitForReady('library');
+  const paperCount = (await fetch(base + '/api/papers').then(response => response.json())).papers.length;
+  assert.equal(paperCount, 80);
+  assert.equal(await page.$$eval('#homeList .home-item', items => items.length), 72,
+    'large libraries render the first card batch before idle work continues');
+  await page.evaluate(() => {
+    localStorage.setItem('reader.startup.idle-test-done', '1');
+    window.__flushStartupIdle();
+  });
+  await page.waitForFunction(count => document.querySelectorAll('#homeList .home-item').length === count, {}, paperCount);
+  console.log('PASS large Library renders in an initial batch and completes the remaining cards during idle time');
+  assert.equal(typeof releaseIntegrationStatus, 'function', 'the library is revealed while integration initialization is pending');
+  assert.equal(await page.evaluate(() => !!window.__ctx?.integration), false);
+  holdIntegrationStatus = false;
+  releaseIntegrationStatus();
+  if (!desktop) await page.waitForFunction(() => !!window.__ctx?.integration, { timeout: 20000 });
   const paper = (await fetch(base + '/api/papers').then(r => r.json())).papers[0];
   const reload = async (view = 'library', expectedPage) => {
     await page.reload({ waitUntil: 'domcontentloaded' });

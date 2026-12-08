@@ -23,7 +23,7 @@ export function setTranslationOriginalOpen(open) {
  */
 export function createTranslationCard({ getRecords = () => [], beforeSelect,
   render = text => escapeHtml(String(text || '')), onCopy, onSave, onDelete, onRetry, onStop, onLocate,
-  getTargetLanguage = () => '中文', onTargetLanguageChange, onCapture, onTranslate,
+  getTargetLanguage = () => '中文', onTargetLanguageChange, onCapture, onTranslate, onAsk,
   getDocumentKey = () => '' } = {}) {
   const card = document.getElementById('translationCard');
   if (!card) return null;
@@ -34,7 +34,7 @@ export function createTranslationCard({ getRecords = () => [], beforeSelect,
   const close = document.getElementById('translationCardClose');
   card.classList.add('reading-tool-card');
   card.dataset.cardView = 'translation';
-  let disposed = false, frame = 0, busy = false, historySignature = '', actionError = '';
+  let disposed = false, frame = 0, streamTimer = 0, busy = false, captureActive = false, historySignature = '', actionError = '';
   let historySelectionId = '', historySelectionText = '', submitting = false, composing = false;
   const drafts = new Map();
   let draftKey = String(getDocumentKey() || '');
@@ -82,7 +82,9 @@ export function createTranslationCard({ getRecords = () => [], beforeSelect,
     await perform(onDelete, record);
     if (!records().some(row => row.id === record.id)) openHistory();
   });
-  tools.append(originalToggle, locate, copy, save, retry, stop, remove);
+  const ask = button('translationCardAsk', tr('继续问答'), 'chat', () => perform(onAsk, current()));
+  ask.hidden = !onAsk;
+  tools.append(originalToggle, locate, copy, save, retry, stop, remove, ask);
   const pager = el('div', { class: 'reading-card-pager' });
   const previous = button('translationCardPrevious', tr('上一条'), 'chevron-left', () => step(-1));
   const count = el('span', { class: 'reading-card-count' });
@@ -233,6 +235,11 @@ export function createTranslationCard({ getRecords = () => [], beforeSelect,
   }
   function current() { return records().find(row => row.id === card.dataset.entryId) || null; }
   function setText(node, value) { if (node.textContent !== value) node.textContent = value; }
+  function scheduleStreamRefresh(recordId) {
+    if (disposed || streamTimer || card.classList.contains('hidden') || card.dataset.cardView === 'history'
+        || card.dataset.entryId !== recordId) return;
+    streamTimer = setTimeout(() => { streamTimer = 0; refresh(); }, 120);
+  }
   async function perform(action, value) {
     if (typeof action !== 'function' || busy) return;
     busy = true; actionError = ''; refresh();
@@ -309,7 +316,8 @@ export function createTranslationCard({ getRecords = () => [], beforeSelect,
     const list = records(), record = current();
     const targetLanguage = getTargetLanguage();
     language.value = translationTarget(targetLanguage, '中文');
-    language.disabled = busy; capture.disabled = busy;
+    language.disabled = busy; capture.disabled = busy || captureActive;
+    capture.setAttribute('aria-pressed', String(captureActive));
     if (record?.id === historySelectionId && String(record.text || '') !== historySelectionText) {
       historySelectionText = String(record.text || '');
       content.innerHTML = render(historySelectionText);
@@ -321,6 +329,7 @@ export function createTranslationCard({ getRecords = () => [], beforeSelect,
     save.disabled = busy || !hasText || pending || !onSave;
     retry.disabled = busy || submitting || !record?.retry || pending || !onRetry;
     remove.disabled = busy || !record || !onDelete;
+    ask.disabled = busy || !record?.text?.trim() || record?.status === 'pending';
     stop.hidden = !pending || !onStop; stop.disabled = busy;
     retry.hidden = pending;
     previous.disabled = index <= 0; next.disabled = index < 0 || index >= list.length - 1;
@@ -353,12 +362,16 @@ export function createTranslationCard({ getRecords = () => [], beforeSelect,
     originalOpen = !!event.detail;
     refresh();
   };
+  function captureState(active) {
+    captureActive = active === true;
+    scheduleRefresh();
+  }
   window.addEventListener(TRANSLATION_ORIGINAL_OPEN_EVENT, syncOriginalPreference);
   const observer = new MutationObserver(scheduleRefresh);
   observer.observe(card, { attributes: true, attributeFilter: ['class', 'data-entry-id'], childList: false });
   observer.observe(content, { childList: true, characterData: true, subtree: true });
   observer.observe(quote, { childList: true, characterData: true, subtree: true });
   refresh();
-  return { open, openHistory, select, refresh, resetView, addCapture, addPassages,
-    dispose() { disposed = true; observer.disconnect(); window.removeEventListener(TRANSLATION_ORIGINAL_OPEN_EVENT, syncOriginalPreference); if (frame) cancelAnimationFrame(frame); } };
+  return { open, openHistory, select, refresh, resetView, addCapture, addPassages, captureState, scheduleStreamRefresh,
+    dispose() { disposed = true; observer.disconnect(); window.removeEventListener(TRANSLATION_ORIGINAL_OPEN_EVENT, syncOriginalPreference); if (frame) cancelAnimationFrame(frame); if (streamTimer) clearTimeout(streamTimer); } };
 }

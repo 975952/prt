@@ -391,14 +391,43 @@ try {
     await selectFirstLine('explain');
     await until('direct explanation turn', () => turns().length >= 2);
     assert(turns().at(-1).text.includes('Fixture.pdf'));
-    await page.click('#verreCapture');
-    const rect = await page.$eval('#viewer', v => { const r = v.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + 55 }; });
-    await page.mouse.move(rect.x, rect.y); await page.mouse.down();
-    await page.mouse.move(rect.x + 95, rect.y + 55, { steps: 6 }); await page.mouse.up();
-    await child.waitForSelector('[data-composer-attachments] img[src^="data:image"]');
-    assert.equal(await child.$eval('textarea[data-composer]', e => e.value), '', 'the screenshot caption is metadata');
+    const captureButton = 'button[data-reader-capture]';
+    const chatDraft = child.locator('textarea[data-composer]');
+    await chatDraft.fill('Explain this screenshot');
+    const captureRegion = async () => {
+      await child.waitForSelector(captureButton, { visible: true });
+      await child.click(captureButton);
+      await page.waitForSelector('#regionOverlay:not(.hidden)');
+      await child.waitForFunction(selector => document.querySelector(selector)?.getAttribute('aria-pressed') === 'true', {}, captureButton);
+      const rect = await page.$eval('#viewer', v => {
+        const r = v.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + 55 };
+      });
+      await page.mouse.move(rect.x, rect.y); await page.mouse.down();
+      await page.mouse.move(rect.x + 95, rect.y + 55, { steps: 6 }); await page.mouse.up();
+      await child.waitForSelector('[data-composer-attachments] img[src^="data:image"]');
+      await child.waitForFunction(selector => document.querySelector(selector)?.getAttribute('aria-pressed') === 'false', {}, captureButton);
+      assert.equal(await child.$eval('textarea[data-composer]', input => input.value), 'Explain this screenshot',
+        'attaching a screenshot preserves the current question');
+    };
+    await child.waitForSelector(captureButton, { visible: true });
+    await child.click(captureButton);
+    await page.waitForSelector('#regionOverlay:not(.hidden)');
+    await child.waitForFunction(selector => document.querySelector(selector)?.getAttribute('aria-pressed') === 'true', {}, captureButton);
+    await page.click('#regionCancelCapture');
+    await child.waitForFunction(selector => document.querySelector(selector)?.getAttribute('aria-pressed') === 'false', {}, captureButton);
+    assert.equal(await child.$eval('textarea[data-composer]', input => input.value), 'Explain this screenshot',
+      'cancelling capture preserves the question and clears the active state');
+    assert.equal(await child.$('[data-composer-attachments] img[src^="data:image"]'), null,
+      'cancelling capture does not attach an image');
+    await captureRegion();
+    await child.locator('[data-composer-attachments] button[aria-label]').click();
+    await child.waitForFunction(() => !document.querySelector('[data-composer-attachments] img'));
+    await captureRegion();
     await child.locator('button[aria-label="Send"],button[aria-label="发送"]').click();
     await until('screenshot received by agent', () => turns().some(turn => turn.image));
+    assert.ok(turns().find(turn => turn.image).text.startsWith('Explain this screenshot'),
+      'the question is submitted alongside the screenshot context');
+    await child.waitForFunction(() => !document.querySelector('[data-composer-attachments] img'));
     assert.match(turns().find(turn => turn.image).text, /Fixture\.pdf · (?:Screenshot|截图) p\.1/);
     const expectedImage = await page.evaluate(async () => {
       const { paperAccess } = await import('/js/pdfview.js');

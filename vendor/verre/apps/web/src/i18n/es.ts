@@ -1,6 +1,8 @@
 import type { MessageKey } from "./en";
 
 export const es: Record<MessageKey, string> = {
+  "reader.capture": "Capturar una zona de la página",
+  "reader.capture.cancel": "Cancelar captura de pantalla",
   "reader.aiSaveNew": "Guardar e iniciar un chat",
   "reader.aiTitle": "Chat con IA",
   "reader.aiSettings": "Configuración de IA",

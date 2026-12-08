@@ -1,6 +1,8 @@
 import type { MessageKey } from "./en";
 
 export const ko: Record<MessageKey, string> = {
+  "reader.capture": "페이지 영역 캡처",
+  "reader.capture.cancel": "스크린샷 캡처 취소",
   "reader.aiSaveNew": "저장하고 새 대화 시작",
   "reader.aiTitle": "AI 대화",
   "reader.aiSettings": "AI 설정",

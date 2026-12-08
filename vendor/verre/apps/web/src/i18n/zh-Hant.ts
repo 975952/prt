@@ -1,6 +1,8 @@
 import type { MessageKey } from "./en";
 
 export const zhHant: Record<MessageKey, string> = {
+  "reader.capture": "框選截圖",
+  "reader.capture.cancel": "取消截圖",
   "reader.aiSaveNew": "儲存並開啟新對話",
   "reader.aiTitle": "AI 對話",
   "reader.aiSettings": "對話設定",

@@ -7,13 +7,16 @@ import { spawn } from 'node:child_process';
 import puppeteer from 'puppeteer-core';
 import { ROOT, SANDBOX, assertIsolatedDataDir } from './_env.mjs';
 import { stageExe, spawnReader, stopChild } from './_exe.mjs';
+import { installFixtureAgent } from './_verre.mjs';
 import { writeTitlePdf } from './fixtures/make-title-pdf.mjs';
 
 const desktop = process.argv.includes('--desktop');
 fs.mkdirSync(SANDBOX, { recursive: true });
 const scratch = fs.mkdtempSync(path.join(SANDBOX, `home-workspace-${desktop ? 'desktop' : 'node'}-`));
 const data = assertIsolatedDataDir(path.join(scratch, 'data')), papersDir = path.join(scratch, 'papers');
-fs.mkdirSync(data); fs.mkdirSync(papersDir);
+const settingsDir = path.join(scratch, 'settings');
+fs.mkdirSync(data); fs.mkdirSync(papersDir); fs.mkdirSync(settingsDir);
+if (desktop) installFixtureAgent(data, path.join(scratch, 'fixture-turns.jsonl'));
 const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
 let reader, browser, page;
 const errors = [];
@@ -23,7 +26,7 @@ try {
   const probe = http.createServer(); await new Promise(resolve => probe.listen(0, '127.0.0.1', resolve));
   const port = probe.address().port; await new Promise(resolve => probe.close(resolve));
   const base = `http://127.0.0.1:${port}`;
-  const env = { PORT: String(port), PRT_DATA_DIR: data, PRT_PAPERS_DIR: papersDir, PRT_REQUIRE_TOKEN: '0', PRT_DIAGNOSTICS: '1', NO_OPEN: '1' };
+  const env = { PORT: String(port), PRT_DATA_DIR: data, PRT_PAPERS_DIR: papersDir, PRT_INTEGRATION_SETTINGS_DIR: settingsDir, PRT_REQUIRE_TOKEN: '0', PRT_DIAGNOSTICS: '1', NO_OPEN: '1' };
   reader = desktop ? spawnReader(stageExe('home-workspace').exe, { args: ['--port', String(port)], env })
     : spawn(process.execPath, [path.join(ROOT, 'server.js')], { windowsHide: true, stdio: 'ignore', env: { ...process.env, ...env } });
   let ready = false;
@@ -31,7 +34,8 @@ try {
   check('isolated service starts', ready);
   for (const file of ['index.html', 'style.css', 'reader-library.css', 'js/app.js', 'js/windows.js', 'js/locales/en.js']) {
     let served = await fetch(`${base}/${file}`).then(r => r.text());
-    if (file === 'index.html') served = served.replace(/\n<!-- prt-auth:[\s\S]*?<\/script>\n/, '').replace(/\n<script>window\.__PRT_PREFS__=[\s\S]*?<\/script>/, '');
+    if (file === 'index.html') served = served.replace(/\n<!-- prt-auth:[\s\S]*?<\/script>\n/, '')
+      .replace(/\n<script>window\.__PRT_PREFS__=[\s\S]*?<\/script>/, '');
     check(`current asset: ${file}`, served === fs.readFileSync(path.join(ROOT, 'public', file), 'utf8'));
   }
   browser = await puppeteer.launch({ executablePath: process.env.CHROME || 'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe', headless: true, args: ['--no-sandbox'], defaultViewport: { width: 1440, height: 960 } });
@@ -86,7 +90,8 @@ try {
     lastDoc: last.docId, lastName: last.name, lastUrl: last.url,
   }) });
   await page.reload({ waitUntil: 'domcontentloaded' }); await page.waitForFunction(() => window.__ctx && !document.documentElement.hasAttribute('data-startup'), { timeout: 30000 });
-  check('all papers and folders appear', await count() === papers.length && await page.$$eval('#homeFolders [data-home-folder]', n => n.length) === 5);
+  check('all papers and visible root folders appear while nested folders stay collapsed', await count() === papers.length
+    && await page.$$eval('#homeFolders [data-home-folder]', n => n.length) === 4);
   const readCount = papers.filter(p => [last.docId, older.docId].includes(p.docId)).length;
   check('sidebar counts match visible entries, including same-name copies', await page.$eval('#homeReadCount', n => n.textContent) === String(readCount) && await page.$eval('#homeUnreadCount', n => n.textContent) === String(papers.length - readCount));
   check('paper cards replace repeated headings and text rows', await page.evaluate(() =>
@@ -149,6 +154,13 @@ try {
   check('a collapsed section stays collapsed after relaunch', await count() === 2 && await page.$(`${subfolder}.is-collapsed`) !== null);
   await page.click(`${subfolder} .home-section-head`);
   check('expanding the section brings its cards back', await count() === 3 && await page.$(`${subfolder} .home-item`) !== null);
+  await page.click('[data-home-folder="Transformer"]');
+  const rootCaret = '[data-folder-path="计算机视觉"] .home-folder-caret';
+  if (!await page.$('[data-home-folder="计算机视觉/子目录"]')) await page.click(rootCaret);
+  await page.click(rootCaret);
+  await page.waitForFunction(() => !document.querySelector('[data-home-folder="计算机视觉/子目录"]'));
+  await page.click(rootCaret);
+  await page.waitForSelector('[data-home-folder="计算机视觉/子目录"]');
   await page.click('[data-home-folder="计算机视觉/子目录"]');
   assert.deepEqual(await ids(), [duplicate.docId]); checks++; console.log('PASS nested folder isolates same-name paper');
   check('folder button keeps keyboard focus', await page.evaluate(() => document.activeElement.dataset.homeFolder === '计算机视觉/子目录'));
@@ -181,7 +193,7 @@ try {
   check('Ctrl+minus reduces home zoom', await page.evaluate(() => JSON.parse(localStorage.getItem('reader.ui')).style.homeZoom) === Math.min(160, initialZoom + 20) - 10);
   for (let i = 0; i < 10; i++) await zoomKey('+');
   check('home zoom has an upper bound', await page.evaluate(() => JSON.parse(localStorage.getItem('reader.ui')).style.homeZoom) === 160);
-  for (const [density, width] of [[2, 1440], [4, 1432]]) {
+  for (const [density, width] of [[2, 1439], [4, 1432]]) {
     await page.setViewport({ width, height: 960, deviceScaleFactor: density });
     const cover = await page.waitForFunction(density => {
       const shelf = document.querySelector('.home-content').getBoundingClientRect();

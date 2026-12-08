@@ -55,7 +55,8 @@ globalThis.MutationObserver = class { observe() {} };
 const elements = new Map(), frames = [], outbound = [], follows = [];
 const byId = key => { if (!elements.has(key)) elements.set(key, element(key)); return elements.get(key); };
 byId('mainRow').children = [byId('viewer'), byId('rightCols')];
-const host = { ...element(), location: { origin }, setTimeout: (...args) => setTimeout(...args).unref(), clearTimeout };
+const host = { ...element(), location: { origin }, setTimeout: (...args) => setTimeout(...args).unref(), clearTimeout,
+  requestAnimationFrame: callback => setTimeout(callback, 0) };
 const doc = { body: element('body'), getElementById: byId, createElement() {
   const frame = { ...element(), contentWindow: { postMessage: (...args) => outbound.push(args) } };
   frames.push(frame); return frame;
@@ -63,7 +64,10 @@ const doc = { body: element('body'), getElementById: byId, createElement() {
 const tick = () => new Promise(resolve => setImmediate(resolve));
 const notify = (type, extra = {}, from = childOrigin) =>
   host.fire('message', { origin: from, source: frames[0].contentWindow, data: { type, ...extra } });
+let receivedCapture, cancelledCaptures = 0;
 const panel = createVerrePanel({ doc, host, getSelection: () => source, getContext: async () => 'page one',
+  capture: done => { receivedCapture = done; },
+  cancelCapture: () => { cancelledCaptures++; },
   showDock: () => { doc.body.classList.add('reading'); byId('rightSide').dataset.activePanel = 'chat'; },
   follow: id => follows.push(id), request: async (route, body) => {
     if (route === 'verre-panel') return { url };
@@ -76,11 +80,35 @@ assert.equal(outbound.length, 0);
 panel.close();
 panel.deliver({ source, text: 'Explain', send: true });
 await notify('verre/prt-loaded'); await notify('verre/prt-draft-ready', { ready: true }, origin);
+const availability = outbound.find(([msg]) => msg.type === 'prt/capture-state');
+assert.deepEqual(availability[0], { type: 'prt/capture-state', available: true, active: false },
+  'the composer receives capture availability only while the PDF panel is open');
+await notify('verre/prt-capture', { id }, origin);
+assert.equal(receivedCapture, undefined, 'a request from an unrelated origin is ignored');
+await notify('verre/prt-capture', { id });
+assert.equal(typeof receivedCapture, 'function', 'the visible composer capture request starts a region selection');
+receivedCapture({ image: 'data:image/png;base64,YQ==', imageLabel: 'Example.pdf · Screenshot p.1' });
+assert.deepEqual(outbound.at(-1)[0], { type: 'prt/capture-result', id,
+  image: 'data:image/png;base64,YQ==', imageLabel: 'Example.pdf · Screenshot p.1' });
+panel.captureState(true);
+assert.deepEqual(outbound.at(-1)[0], { type: 'prt/capture-state', available: true, active: true });
+await notify('verre/prt-capture-cancel');
+assert.equal(cancelledCaptures, 1, 'the trusted composer can cancel an active region capture');
+assert.deepEqual(outbound.at(-1)[0], { type: 'prt/capture-cancelled' });
+panel.captureState(false);
+assert.deepEqual(outbound.at(-1)[0], { type: 'prt/capture-state', available: true, active: false });
 assert(!outbound.some(([msg]) => msg.type === 'prt/input'));
 await notify('verre/prt-draft-ready', { ready: true }); await tick();
 const input = outbound.find(([msg]) => msg.type === 'prt/input');
 assert.equal(input[0].passage.text, source.text); assert.equal(input[0].context, 'page one'); assert.equal(input[1], childOrigin);
 await notify('verre/prt-receipt', { id: input[0].id });
+panel.deliver({ text: '', passage: { text: 'Original\nThe passage\n\nTranslation\nLa traducción', label: 'Translation comparison' } });
+await tick();
+const comparison = outbound.findLast(([msg]) => msg.type === 'prt/input');
+assert.equal(comparison[0].text, '', 'translation context never becomes typed composer text');
+assert.deepEqual(comparison[0].passage, { text: 'Original\nThe passage\n\nTranslation\nLa traducción', label: 'Translation comparison', id: undefined },
+  'a translation comparison is attached as a removable passage');
+await notify('verre/prt-receipt', { id: comparison[0].id });
 await notify('verre/prt-citation', { id }); await notify('verre/prt-citation', { id: '../other' });
 assert.deepEqual(follows, [id]);
 panel.open(); panel.close(); assert.equal(frames.length, 1); assert.equal(byId('viewer').inert, false);

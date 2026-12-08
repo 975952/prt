@@ -1,12 +1,12 @@
 import { Dialog as DialogPrimitive } from "@base-ui/react/dialog";
 import { CircleAlertIcon, CircleCheckIcon, InfoIcon, PanelLeftIcon, PanelLeftOpenIcon, WifiOffIcon, XIcon } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent } from "react";
 import { useT } from "~/i18n";
 import { getDesktopChrome } from "~/lib/desktopChrome";
 import { samePath } from "~/lib/format";
 import { binding, type CommandId, formatShortcut, isBareShortcut, matchesShortcut, useBinding } from "~/lib/keyboard";
 import { cn, isMac, overlayOpen } from "~/lib/utils";
-import { clampSidebarWidth, SIDEBAR_DEFAULT, SIDEBAR_MIN, setSidebarCollapsed, setSidebarWidth, setUiZoom, usePrefs } from "~/state/prefs";
+import { clampSidebarWidth, SIDEBAR_DEFAULT, SIDEBAR_MAX, SIDEBAR_MIN, setSidebarCollapsed, setSidebarWidth, setUiZoom, usePrefs } from "~/state/prefs";
 import { actions, useStore } from "~/state/store";
 import { dismiss, toast, useToasts } from "~/state/toast";
 import { CommandPalette } from "./CommandPalette";
@@ -147,15 +147,40 @@ function Toasts() {
   );
 }
 
+type SidebarDrag = {
+  pointerId: number;
+  startX: number;
+  startWidth: number;
+  latestX: number;
+  frame: number;
+  grip: HTMLDivElement;
+  sidebar: HTMLElement;
+};
+
+const SIDEBAR_COLLAPSE_BELOW = SIDEBAR_MIN - 48;
+
+function sidebarDragWidth(drag: SidebarDrag) {
+  return drag.startWidth + drag.latestX - drag.startX;
+}
+
+function clearSidebarDrag(dragRef: { current: SidebarDrag | null }, shell: HTMLDivElement | null) {
+  const drag = dragRef.current;
+  if (!drag) return;
+  dragRef.current = null;
+  if (drag.frame) cancelAnimationFrame(drag.frame);
+  drag.sidebar.style.removeProperty("--sidebar-drag-width");
+  drag.sidebar.removeAttribute("data-preview-collapse");
+  shell?.classList.remove("sidebar-dragging");
+  if (drag.grip.hasPointerCapture(drag.pointerId)) drag.grip.releasePointerCapture(drag.pointerId);
+}
+
 export function Shell() {
   useEffect(() => { if (readerOrigin) readerConnected(); }, []);
   const t = useT();
   const route = useStore((s) => s.route);
   const collapsed = useSidebarCollapsed();
   const savedWidth = usePrefs((s) => s.sidebarWidth);
-  const [dragWidth, setDragWidth] = useState<number | null>(null);
-  const [previewCollapse, setPreviewCollapse] = useState(false);
-  const dragRef = useRef<{ x: number; width: number } | null>(null);
+  const dragRef = useRef<SidebarDrag | null>(null);
   const shellRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -261,77 +286,110 @@ export function Shell() {
     return () => window.removeEventListener("keydown", onKey);
   }, []);
 
-  const effectiveCollapsed = collapsed || previewCollapse;
-  const sidebarWidth = dragWidth ?? savedWidth;
-  const onSidebarPointerDown = (event: React.PointerEvent<HTMLDivElement>) => {
-    if (event.button !== 0 || collapsed) return;
+  const onSidebarPointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
+    if (event.button !== 0 || !event.isPrimary || collapsed || dragRef.current) return;
+    const sidebar = event.currentTarget.closest<HTMLElement>("[data-app-sidebar]");
+    if (!sidebar) return;
     event.preventDefault();
-    event.currentTarget.setPointerCapture(event.pointerId);
-    dragRef.current = { x: event.clientX, width: sidebarWidth };
-    setDragWidth(sidebarWidth);
-    setPreviewCollapse(false);
+    const grip = event.currentTarget;
+    grip.focus({ preventScroll: true });
+    const startWidth = sidebar.offsetWidth;
+    grip.setPointerCapture(event.pointerId);
+    dragRef.current = {
+      pointerId: event.pointerId,
+      startX: event.clientX,
+      startWidth,
+      latestX: event.clientX,
+      frame: 0,
+      grip,
+      sidebar,
+    };
+    sidebar.style.setProperty("--sidebar-drag-width", `${startWidth}px`);
+    shellRef.current?.classList.add("sidebar-dragging");
   };
-  const onSidebarPointerMove = (event: React.PointerEvent<HTMLDivElement>) => {
-    const start = dragRef.current;
-    if (!start) return;
-    const raw = start.width + (event.clientX - start.x);
-    if (raw < SIDEBAR_MIN - 48) {
-      setPreviewCollapse(true);
-    } else {
-      setPreviewCollapse(false);
-      setDragWidth(clampSidebarWidth(raw));
+  const onSidebarPointerMove = (event: ReactPointerEvent<HTMLDivElement>) => {
+    const drag = dragRef.current;
+    if (!drag || drag.pointerId !== event.pointerId) return;
+    drag.latestX = event.clientX;
+    if (drag.frame) return;
+    drag.frame = requestAnimationFrame(() => {
+      drag.frame = 0;
+      const width = sidebarDragWidth(drag);
+      drag.sidebar.style.setProperty("--sidebar-drag-width", `${clampSidebarWidth(width)}px`);
+      drag.sidebar.toggleAttribute("data-preview-collapse", width < SIDEBAR_COLLAPSE_BELOW);
+    });
+  };
+  const finishSidebarDrag = (event: ReactPointerEvent<HTMLDivElement>) => {
+    const drag = dragRef.current;
+    if (!drag || drag.pointerId !== event.pointerId) return;
+    if (event.type === "pointerup") {
+      drag.latestX = event.clientX;
+      const width = sidebarDragWidth(drag);
+      if (width < SIDEBAR_COLLAPSE_BELOW) setSidebarCollapsed(true);
+      else if (clampSidebarWidth(width) !== savedWidth) setSidebarWidth(width);
     }
+    clearSidebarDrag(dragRef, shellRef.current);
   };
-  const onSidebarPointerUp = (event: React.PointerEvent<HTMLDivElement>) => {
-    if (!dragRef.current) return;
-    dragRef.current = null;
-    event.currentTarget.releasePointerCapture(event.pointerId);
-    if (previewCollapse) {
-      setPreviewCollapse(false);
-      setDragWidth(null);
-      setSidebarCollapsed(true);
+  const onSidebarKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
+    if (event.key === "Escape" && dragRef.current) {
+      event.preventDefault();
+      clearSidebarDrag(dragRef, shellRef.current);
       return;
     }
-    if (dragWidth !== null) setSidebarWidth(dragWidth);
-    setDragWidth(null);
+    if (dragRef.current || !["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
+    event.preventDefault();
+    const step = event.shiftKey ? 30 : 10;
+    const width = event.key === "Home" ? SIDEBAR_MIN : event.key === "End" ? SIDEBAR_MAX
+      : savedWidth + (event.key === "ArrowRight" ? step : -step);
+    setSidebarWidth(width);
   };
+
+  useEffect(() => {
+    const shell = shellRef.current;
+    const cancel = () => clearSidebarDrag(dragRef, shell);
+    window.addEventListener("blur", cancel);
+    return () => {
+      window.removeEventListener("blur", cancel);
+      cancel();
+    };
+  }, [collapsed]);
 
   return (
     <div
       ref={shellRef}
-      className={cn(
-        "relative top-[var(--verre-viewport-top,0px)] flex h-[calc(var(--verre-viewport-height,100dvh)-env(safe-area-inset-top))] min-h-0 w-full",
-        dragWidth !== null && "select-none",
-      )}
+      className="relative top-[var(--verre-viewport-top,0px)] flex h-[calc(var(--verre-viewport-height,100dvh)-env(safe-area-inset-top))] min-h-0 w-full"
     >
       <aside
+        id="app-sidebar"
         data-app-sidebar
-        data-collapsed={effectiveCollapsed || undefined}
-        inert={effectiveCollapsed}
-        style={effectiveCollapsed ? undefined : { width: sidebarWidth }}
+        data-collapsed={collapsed || undefined}
+        inert={collapsed}
         className={cn(
-          "relative hidden h-full shrink-0 overflow-hidden border-sidebar-border bg-sidebar text-sidebar-foreground md:block",
-          dragWidth === null && "transition-[width,border-color] duration-200 ease-out",
-          effectiveCollapsed ? "w-0 border-r-0" : "border-r",
+          "relative hidden h-full shrink-0 overflow-hidden border-sidebar-border bg-sidebar text-sidebar-foreground transition-[width,border-color] duration-200 ease-out md:block",
+          collapsed ? "border-r-0" : "border-r",
         )}
       >
-        <div className="h-full" style={{ width: sidebarWidth }}>
+        <div className="app-sidebar-content h-full">
           {readerOrigin ? <ReaderHistory /> : <SidebarContent />}
         </div>
         {!collapsed ? (
           <div
             role="separator"
+            tabIndex={0}
             aria-orientation="vertical"
+            aria-controls="app-sidebar"
             aria-label={t("drawer.resize")}
+            aria-valuemin={SIDEBAR_MIN}
+            aria-valuemax={SIDEBAR_MAX}
+            aria-valuenow={savedWidth}
             onPointerDown={onSidebarPointerDown}
             onPointerMove={onSidebarPointerMove}
-            onPointerUp={onSidebarPointerUp}
-            onPointerCancel={onSidebarPointerUp}
+            onPointerUp={finishSidebarDrag}
+            onPointerCancel={finishSidebarDrag}
+            onLostPointerCapture={finishSidebarDrag}
+            onKeyDown={onSidebarKeyDown}
             onDoubleClick={() => setSidebarWidth(SIDEBAR_DEFAULT)}
-            className={cn(
-              "absolute inset-y-0 -right-0.5 z-20 hidden w-1.5 cursor-col-resize transition-colors hover:bg-ring/40 md:block",
-              dragWidth !== null && "bg-ring/50",
-            )}
+            className="app-sidebar-resize-handle absolute inset-y-0 -right-0.5 z-20 hidden w-1.5 cursor-col-resize touch-none transition-colors hover:bg-ring/40 focus-visible:bg-ring md:block"
           />
         ) : null}
       </aside>

@@ -14,7 +14,7 @@ import { windowStorage as localStorage } from './window-storage.js';
  * 会话列表的「当前 sid」始终以 app.js 的 activeSidFor 为准，本模块只镜像缓存。
  */
 
-import { $, el, toast } from './util.js';
+import { $, el, toast, debounce } from './util.js';
 import { createSessionMove } from './session-move.js';
 import { iconEl } from './icons.js';
 
@@ -23,6 +23,8 @@ const ACTIVE_SESSION_KEY = 'reader.activeSession'; // 与 app.js 的 SESSION_KEY
 const HIST_MODE_KEY = 'reader.session.historyMode'; // file（按文件整理，默认）/ time（按时间顺序）
 const LIST_LIMIT = 300;
 const ALL_LIST_LIMIT = 500;
+const HISTORY_RENDER_BATCH_SIZE = 40;
+const HISTORY_SEARCH_DEBOUNCE_MS = 120;
 const DAY = 24 * 60 * 60 * 1000;
 
 const ICONS = {
@@ -70,6 +72,37 @@ const st = {
   ui: null,
   moveUi: null,
 };
+
+let historyRenderRevision = 0;
+let cancelHistoryRenderTask = null;
+let pendingHistoryFocus = null;
+let historyRenderRowKeys = new Set();
+const scheduleHistorySearchRender = debounce(() => {
+  if (st.historyOpen) renderHistoryList();
+}, HISTORY_SEARCH_DEBOUNCE_MS);
+
+function cancelHistoryRender() {
+  historyRenderRevision++;
+  cancelHistoryRenderTask?.();
+  cancelHistoryRenderTask = null;
+}
+
+function scheduleHistoryRenderChunk(callback, revision) {
+  let cancel;
+  const run = () => {
+    if (cancelHistoryRenderTask === cancel) cancelHistoryRenderTask = null;
+    if (!st.historyOpen || revision !== historyRenderRevision) return;
+    callback();
+  };
+  if (typeof requestIdleCallback === 'function') {
+    const id = requestIdleCallback(run, { timeout: 120 });
+    cancel = () => globalThis.cancelIdleCallback?.(id);
+  } else {
+    const id = setTimeout(run, 16);
+    cancel = () => clearTimeout(id);
+  }
+  cancelHistoryRenderTask = cancel;
+}
 
 /* ───────────────────────────── 基础工具 ───────────────────────────── */
 
@@ -759,7 +792,12 @@ function buildHistory() {
     class: 'sess-hist-search',
     placeholder: tr("搜索会话标题、预览或论文名…"),
     'aria-label': tr("搜索会话"),
-    oninput: (e) => { st.histQuery = e.target.value; renderHistoryList(); },
+    oninput: (e) => {
+      st.histQuery = e.target.value;
+      pendingHistoryFocus = null;
+      cancelHistoryRender();
+      scheduleHistorySearchRender();
+    },
   });
   box.replaceChildren(
     el('div', { class: 'sess-hist-head' },
@@ -806,6 +844,9 @@ async function openHistory() {
 }
 
 function closeHistory() {
+  scheduleHistorySearchRender.cancel();
+  cancelHistoryRender();
+  pendingHistoryFocus = null;
   closeHistoryMenu();
   if (!st.historyOpen) return;
   st.historyOpen = false;
@@ -1019,8 +1060,12 @@ function groupHead(label, count, { button = false, onclick = null } = {}) {
 }
 
 function renderHistoryList() {
+  scheduleHistorySearchRender.cancel();
+  cancelHistoryRender();
+  const revision = historyRenderRevision;
   const box = st.ui?.history?.querySelector('.sess-hist-list');
   if (!box) return;
+  historyRenderRowKeys = new Set();
   closeHistoryMenu();
   const rows = rowsForGroups();
   const globalScope = scopeMode() === 'global';
@@ -1036,7 +1081,13 @@ function renderHistoryList() {
   }
   const active = rows.filter((r) => !r.archived);
   const archived = rows.filter((r) => r.archived);
-  const nodes = [];
+  const createNodes = [];
+  const queueNode = (create, parent = null, focusKey = '') => createNodes.push({ create, parent, focusKey });
+  const queueRow = (row, options, parent = null) => {
+    const focusKey = historyRowFocusKey(row);
+    historyRenderRowKeys.add(focusKey);
+    queueNode(() => historyRow(row, options), parent, focusKey);
+  };
   // 按文件模式下同一会话会出现在多个文件组：行内改名只在第一次出现的那行渲染输入框，
   // 「当前」徽标也只标第一次出现的那行
   const renameShown = new Set();
@@ -1046,21 +1097,25 @@ function renderHistoryList() {
     const groups = fileGroups(active);
     for (const g of groups) {
       const pathText = g.folder ? `papers / ${g.folder.replace(/\//g, ' / ')}` : 'papers/';
-      nodes.push(el('div', { class: 'sess-fileblock' },
-        el('div', { class: 'sess-filegroup' },
+      let rowsBox = null;
+      queueNode(() => {
+        const block = el('div', { class: 'sess-fileblock' },
+          el('div', { class: 'sess-filegroup' },
           el('span', { class: 'sess-filegroup-ic', html: ICONS.doc }),
           el('span', { class: 'sess-filegroup-name', text: g.name, title: g.name }),
           el('span', { class: 'sess-filegroup-count', text: String(g.rows.length) })),
-        el('div', { class: 'sess-filegroup-sub', text: pathText })));
-      const rowsBox = el('div', { class: 'sess-fileblock-rows' });
-      for (const r of g.rows) rowsBox.append(historyRow(r, { group: g, renameShown, currentShown }));
-      nodes.push(rowsBox);
+          el('div', { class: 'sess-filegroup-sub', text: pathText }));
+        rowsBox = el('div', { class: 'sess-fileblock-rows' });
+        block.append(rowsBox);
+        return block;
+      });
+      for (const r of g.rows) queueRow(r, { group: g, renameShown, currentShown }, () => rowsBox);
     }
   } else {
     const pinned = active.filter((r) => r.pinned).sort((a, b) => (b.pinnedAt || 0) - (a.pinnedAt || 0));
     if (pinned.length) {
-      nodes.push(groupHead(tr("置顶"), pinned.length));
-      nodes.push(...pinned.map((r) => historyRow(r, { renameShown, currentShown })));
+      queueNode(() => groupHead(tr("置顶"), pinned.length));
+      for (const r of pinned) queueRow(r, { renameShown, currentShown });
     }
     const rest = active.filter((r) => !r.pinned);
     const buckets = [[], [], [], []];
@@ -1068,28 +1123,43 @@ function renderHistoryList() {
     const labels = [tr("今天"), tr("昨天"), tr("最近 7 天"), tr("更早")];
     for (let i = 0; i < buckets.length; i++) {
       if (!buckets[i].length) continue;
-      nodes.push(groupHead(labels[i], buckets[i].length));
-      for (const r of buckets[i]) nodes.push(historyRow(r, { renameShown, currentShown }));
+      queueNode(() => groupHead(labels[i], buckets[i].length));
+      for (const r of buckets[i]) queueRow(r, { renameShown, currentShown });
     }
   }
   if (archived.length) {
-    nodes.push(groupHead(tr("{0} 已归档", st.showArchived ? '▾' : '▸'), archived.length, {
+    queueNode(() => groupHead(tr("{0} 已归档", st.showArchived ? '▾' : '▸'), archived.length, {
       button: true,
       onclick: () => { st.showArchived = !st.showArchived; renderHistoryList(); },
     }));
     if (st.showArchived) {
-      for (const r of archived) nodes.push(historyRow(r, { renameShown, currentShown }));
+      for (const r of archived) queueRow(r, { renameShown, currentShown });
     }
   }
-  if (!nodes.length) {
-    nodes.push(el('div', {
+  if (!createNodes.length) {
+    queueNode(() => el('div', {
       class: 'sess-empty',
       text: st.histQuery.trim()
         ? tr("没有匹配的会话")
         : tr("还没有会话"),
     }));
   }
-  box.replaceChildren(...nodes);
+  box.replaceChildren();
+  let cursor = 0;
+  const appendBatch = () => {
+    if (!st.historyOpen || revision !== historyRenderRevision || !box.isConnected) return;
+    const fragment = document.createDocumentFragment();
+    const end = Math.min(cursor + HISTORY_RENDER_BATCH_SIZE, createNodes.length);
+    while (cursor < end) {
+      const task = createNodes[cursor++];
+      (task.parent?.() || fragment).append(task.create());
+      if (task.focusKey) historyRenderRowKeys.delete(task.focusKey);
+    }
+    box.append(fragment);
+    restorePendingHistoryFocus(box);
+    if (cursor < createNodes.length) scheduleHistoryRenderChunk(appendBatch, revision);
+  };
+  appendBatch();
 }
 
 function closeHistoryMenu({ focus = false } = {}) {
@@ -1106,9 +1176,32 @@ function focusHistoryRow(row) {
   if (!st.historyOpen) return;
   const current = document.activeElement;
   if (current && current !== document.body && current.getClientRects().length) return;
-  const match = [...st.ui.history.querySelectorAll('.sess-hrow')]
-    .find(node => node.dataset.sid === row.sid && node.dataset.fileKey === row.fileKey);
-  (match?.querySelector('.sess-hmore') || st.ui.history.querySelector('.sess-hist-search'))?.focus({ preventScroll: true });
+  pendingHistoryFocus = { sid: row.sid, fileKey: row.fileKey || '' };
+  restorePendingHistoryFocus(st.ui.history?.querySelector('.sess-hist-list'));
+}
+
+function historyRowFocusKey(row) {
+  return JSON.stringify([row.sid, row.fileKey || '']);
+}
+
+function restorePendingHistoryFocus(box) {
+  if (!pendingHistoryFocus || !box) return;
+  const current = document.activeElement;
+  if (current && current !== document.body && current.getClientRects().length) {
+    pendingHistoryFocus = null;
+    return;
+  }
+  const { sid, fileKey } = pendingHistoryFocus;
+  const match = [...box.querySelectorAll('.sess-hrow')]
+    .find(node => node.dataset.sid === sid && node.dataset.fileKey === fileKey);
+  if (!match) {
+    if (historyRenderRowKeys.has(historyRowFocusKey({ sid, fileKey }))) return;
+    pendingHistoryFocus = null;
+    st.ui.history.querySelector('.sess-hist-search')?.focus({ preventScroll: true });
+    return;
+  }
+  pendingHistoryFocus = null;
+  (match.querySelector('.sess-hmore') || st.ui.history.querySelector('.sess-hist-search'))?.focus({ preventScroll: true });
 }
 
 function openHistoryMenu(row, trigger) {

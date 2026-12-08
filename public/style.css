@@ -1959,7 +1959,9 @@ body.text-edge-dragging { user-select: none; -webkit-user-select: none; }
 
 .region-overlay { position: fixed; inset: 0; z-index: 70; cursor: crosshair; background: rgba(63, 64, 56, .18); }
 .region-rect { position: absolute; border: 1.5px solid var(--accent); background: rgba(85,107,47,.16); box-shadow: 0 0 0 9999px rgba(63,64,56,.30); pointer-events: none; display: none; }
-.region-hint { position: fixed; top: 58px; left: 50%; transform: translateX(-50%); z-index: 71; background: rgba(52,50,42,.90); color: #FBFDF4; font-size: var(--ui-fs-md); padding: 6px 13px; border-radius: 20px; pointer-events: none; }
+.region-hint { position: fixed; top: 58px; left: 50%; transform: translateX(-50%); z-index: 71; display: flex; align-items: center; gap: 10px; background: rgba(52,50,42,.90); color: #FBFDF4; font-size: var(--ui-fs-md); padding: 6px 9px 6px 13px; border-radius: 20px; pointer-events: auto; }
+.region-cancel { display: inline-flex; align-items: center; gap: 4px; flex: 0 0 auto; padding: 3px 7px; border: 1px solid rgba(255,255,255,.24); border-radius: 14px; background: rgba(255,255,255,.12); color: inherit; font: inherit; cursor: pointer; }
+.region-cancel:hover { background: rgba(255,255,255,.22); }
 .region-hint kbd { background: rgba(255,255,255,.16); border-color: rgba(255,255,255,.28); color: #FBFDF4; }
 
 .toast-wrap { position: fixed; bottom: 30px; left: 50%; transform: translateX(-50%); z-index: 90; display: flex; flex-direction: column; gap: 8px; align-items: center; pointer-events: none; }
@@ -3074,6 +3076,14 @@ body:not(.reading) #topbar :is(#opsBtn, #searchBtn, .topbar-side-controls) { dis
   border: 0; padding: 1px 0 5px; background: transparent; cursor: pointer;
   color: var(--accent); font: inherit; font-size: var(--ui-fs-xs);
 }
+.translation-ask {
+  display: inline-flex !important; align-items: center; justify-content: center; gap: 5px;
+  min-height: 26px; padding: 3px 8px; border: 1px solid var(--border); border-radius: 6px;
+  color: var(--fg-dim); background: transparent; font: inherit; font-size: var(--ui-fs-xs); cursor: pointer;
+}
+.translation-ask:hover:not(:disabled) { color: var(--fg); border-color: var(--border-strong); background: var(--bg-sunken); }
+.translation-ask:disabled { opacity: .45; cursor: default; }
+.translation-ask:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .msg .text .stream-tail { display: contents; }
 .msg .text a { color: var(--accent); text-decoration: underline; text-underline-offset: .15em; overflow-wrap: anywhere; }
 .msg .text .md-table { width: max-content; min-width: 100%; max-width: none; }

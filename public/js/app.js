@@ -882,6 +882,7 @@ const entityNotes = createEntityNotes({ changed: doc => notifySessionSaved({ kin
 let integrationWindow = null;
 let codexSettings = null;
 let integrationStatus = null;
+let integrationReady = Promise.resolve();
 const conversationConnections = new Map();
 const conversationConnectionReads = new Set();
 /** Codex turns running in this window, by conversationId: relayed app tools publish
@@ -1264,6 +1265,7 @@ async function initIntegration() {
   integrationWindow.start();
   if (window.__ctx) window.__ctx.integration = { context: integrationWindow.context, notes: entityNotes, getConversation: currentCodexConversation,
     executeAppTool: appCall => appTools.execute(appCall) };
+  updateComposerHint();
   codexSettings = createCodexSettings({ root: $('#externalLibraryTools'), getPapers: () => state.papers,
     notes: entityNotes, libraryToolsOnly: true,
     onMigration: async () => {
@@ -1397,12 +1399,31 @@ const deletedSessionMemoryKeys = new Set();
     hideBubble();
     return source;
   }, follow: followVerreSource, getContext: verreReaderContext, showDock: () => revealPanel('chat'),
-    capture: () => state.startRegion?.('chat') });
+    getCaptureAvailable: () => !!viewer?.pdf && state.viewerDocId === state.doc?.docId,
+    capture: onCapture => state.startRegion?.('chat', { onCapture }),
+    cancelCapture: () => state.stopRegion?.(),
+    getTheme: () => {
+      const root = document.documentElement, style = getComputedStyle(root);
+      const read = name => style.getPropertyValue(name).trim();
+      return {
+        dark: root.dataset.theme === 'dark',
+        fontFamily: getComputedStyle(document.body).fontFamily,
+        colors: {
+          background: read('--workspace-content'), surface: read('--workspace-raised'),
+          chrome: read('--workspace-chrome'), foreground: read('--workspace-ink'),
+          muted: read('--workspace-muted'), primary: read('--workspace-accent'),
+          primaryForeground: read('--workspace-on-accent'), selected: read('--workspace-selected'),
+          border: read('--workspace-line'),
+        },
+      };
+    },
+  });
   $('#verreSettings').onclick = () => { closeSettings(); verrePanel.navigate('settings'); };
   initReadingTools();
 
-  await profileStore.load();
+  const profileLoad = profileStore.load();
   await loadServerState();
+  await profileLoad;
   state.folderOpen = loadFolderOpen();
   // 服务端记住的「上次打开哪篇」这时才拿到：如果刚才的 reader.ai 迁移还没能认出当前论文，
   // 这里补一次 byDoc 覆盖（只在「刚迁移过」时发生，之后用户怎么摆就怎么算）
@@ -1436,9 +1457,12 @@ const deletedSessionMemoryKeys = new Set();
     showSettingsPane('language');
   }
   await prepareStartupDisplay();
-  await initIntegration().catch(error => { console.warn('prt integration unavailable', error.code || error.message); });
   window.__prtStartup?.finish();
   finishWindowBoot();
+  integrationReady = new Promise(resolve => setTimeout(resolve, 0)).then(() => initIntegration()).catch(error => {
+    console.warn('prt integration unavailable', error.code || error.message);
+    return null;
+  });
   // Codex is the single conversation entry. Legacy persona setup stays optional
   // in settings and does not interrupt first launch or require another model.
 })().catch(error => window.__prtStartup?.fail(error));
@@ -3751,9 +3775,11 @@ function homeFolderDot(folder) {
 const shelfSectionCollapse = createSectionCollapse(localStorage);
 // 侧栏文件夹树：集合里记录的是「已展开」的文件夹，默认全部收起。
 const sidebarFolderOpen = createSectionCollapse(localStorage, 'reader.sidebarFolders.open.v1');
+let homeRenderGeneration = 0;
 
 /** 书架来自磁盘文件，阅读状态来自 serverState；所有入口共用 openDoc。 */
 function renderHome({ navigation = true } = {}) {
+  const renderGeneration = ++homeRenderGeneration;
   refreshReadingEntries();
   initLibrarySidebar($('#home'), { storage: localStorage, label: tr('调整 Library 侧栏宽度'), resetLabel: tr('拖动调整宽度，双击恢复默认；方向键微调') });
   const list = $('#homeList');
@@ -3765,10 +3791,25 @@ function renderHome({ navigation = true } = {}) {
   $('#home').classList.toggle('home-onboarding', !allPapers.length);
   const recent = $('#homeRecent');
   const folders = [...(state.folders || [])];
+  const folderPaths = new Set(folders.map(folder => folder.path));
   // 根目录与缺少文件夹条目的服务端结果也有明确的导航入口。
   if (allPapers.some(p => !p.folder)) folders.unshift({ path: '', name: tr("未分组") });
   for (const p of allPapers) {
-    if (p.folder && !folders.some(f => f.path === p.folder)) folders.push({ path: p.folder, name: p.folder.split('/').pop() });
+    if (p.folder && !folderPaths.has(p.folder)) {
+      folders.push({ path: p.folder, name: p.folder.split('/').pop() });
+      folderPaths.add(p.folder);
+    }
+  }
+  const folderCounts = new Map();
+  for (const paper of allPapers) {
+    let folder = paper.folder || '';
+    folderCounts.set(folder, (folderCounts.get(folder) || 0) + 1);
+    while (folder) {
+      const parent = folder.slice(0, folder.lastIndexOf('/'));
+      if (!parent) break;
+      folderCounts.set(parent, (folderCounts.get(parent) || 0) + 1);
+      folder = parent;
+    }
   }
   const inFolder = (p, folder) => (p.folder || '') === folder || (!!folder && (p.folder || '').startsWith(`${folder}/`));
   if (homeView.folder !== null && !folders.some(f => f.path === homeView.folder)) homeView.folder = null;
@@ -3798,7 +3839,7 @@ function renderHome({ navigation = true } = {}) {
     };
     for (const folder of folders) {
       if (folder.path && !shown(folder.path)) continue;
-      const count = allPapers.filter(p => inFolder(p, folder.path)).length;
+      const count = folderCounts.get(folder.path) || 0;
       const depth = folder.path ? Math.min(3, folder.path.split('/').length - 1) : 0;
       const folderButton = el('button', {
         type: 'button', class: 'home-nav-btn', dataset: { homeFolder: folder.path }, title: folder.path || folder.name,
@@ -3932,9 +3973,32 @@ function renderHome({ navigation = true } = {}) {
     : shelfSections(visible, scope, { folderOrder: folders.map(f => f.path),
       compareNames: sort === 'library' ? null : (a, b) => collator.compare(a, b) });
   if (!grouped.sections.length) {
-    list.replaceChildren(...grouped.direct.map(card));
+    const firstBatchSize = 72;
+    const initiallyVisible = grouped.direct.slice(0, firstBatchSize).map(card);
+    list.replaceChildren(...initiallyVisible);
     list.classList.remove('home-shelf-sections');
     list.classList.add('home-card-list');
+    if (grouped.direct.length > initiallyVisible.length) {
+      let offset = initiallyVisible.length;
+      const appendNextBatch = () => {
+        if (renderGeneration !== homeRenderGeneration || !list.isConnected || document.body.classList.contains('reading')) return;
+        const end = Math.min(offset + 48, grouped.direct.length);
+        const batch = document.createDocumentFragment();
+        for (; offset < end; offset++) {
+          const item = card(grouped.direct[offset]);
+          batch.append(item);
+          homeThumbnailObserver?.observe(item);
+          if (!homeThumbnailObserver) requestHomeThumbnail(item.querySelector('.hi-preview'));
+        }
+        list.append(batch);
+        if (offset < grouped.direct.length) {
+          if (typeof requestIdleCallback === 'function') requestIdleCallback(appendNextBatch, { timeout: 100 });
+          else setTimeout(appendNextBatch, 16);
+        }
+      };
+      if (typeof requestIdleCallback === 'function') requestIdleCallback(appendNextBatch, { timeout: 100 });
+      else setTimeout(appendNextBatch, 16);
+    }
   } else {
     const grid = papers => el('ul', { class: 'home-list home-card-list' }, papers.map(card));
     const blocks = grouped.direct.length ? [el('li', { class: 'home-section home-section-direct' }, grid(grouped.direct))] : [];
@@ -5955,6 +6019,7 @@ async function openDocColdSwitch({ name, url, docId, path }, { navigation = begi
   state.doc = { ...(state.papers.find(paper => paper.docId === docId && paper.path === (path || name)) || {}), name, url, docId, path: path || name };
   // 面板布局不再按论文分叉（阶段 2.2a）：换论文不重载 state.panels
   state.viewerDocId = null;
+  verrePanel?.refreshCaptureAvailability();
   refreshReturnButton();
   document.title = `${name} · prt`;
   $('#docName').textContent = name;
@@ -6197,6 +6262,7 @@ async function openDocColdSwitch({ name, url, docId, path }, { navigation = begi
     syncFootPage(viewer.current, viewer.numPages);
   }
   state.viewerDocId = docId;
+  verrePanel?.refreshCaptureAvailability();
   translationAlignment.refresh();
   // 底栏控件到这一刻才真的可用（`syncFootEnabled` 要求 viewerDocId === doc.docId）
   syncFootEnabled(true);
@@ -6951,6 +7017,28 @@ const translationAlignment = createTranslationAlignment({
 function translationRoot(record) {
   return [...(state.blockMeta.translate?.body?.children || [])].find(node => node.__sessionRecord?.id === record.id);
 }
+function askAboutTranslation(record, root = record && translationRoot(record)) {
+  if (!verrePanel || !record?.text?.trim() || record.status === 'pending') return;
+  const retry = record.retry;
+  const image = root?.querySelector('.shot-img')?.getAttribute('src') || '';
+  const hasImage = /^data:image\/(?:png|jpeg|webp);base64,/i.test(image);
+  const original = retry?.text || (!record.screenshot && retry?.kind !== 'translate-shot' ? record.quote : '');
+  const comparison = [original ? `${tr("原文")}\n${original}` : '',
+    `${tr("译文")}\n${record.text}`].filter(Boolean).join('\n\n');
+  const label = [record.docTitle, record.page ? tr("第{0}页", record.page) : ''].filter(Boolean).join(' · ');
+  const passage = { text: comparison, label: label ? `${tr("翻译对照")} · ${label}` : tr("翻译对照") };
+  const rectsByPage = {};
+  for (const part of retry?.segments || [retry]) {
+    for (const [page, rects] of Object.entries(translationGeometry(part).rectsByPage || {})) {
+      (rectsByPage[page] ??= []).push(...rects);
+    }
+  }
+  const anchor = record.page && captureVerreSource(state.doc, {
+    docId: record.docId, page: record.page, text: original || record.quote, rectsByPage,
+  });
+  verrePanel.deliver({ passage, source: anchor?.tooLong ? null : anchor || null,
+    image: hasImage ? image : '', imageLabel: hasImage ? label || tr("截图") : '' });
+}
 function initReadingTools() {
   let layoutBeforeBook = null;
   translationAlignment.bindSourceHover(viewer.container);
@@ -6969,6 +7057,10 @@ function initReadingTools() {
   translationCardUI = createTranslationCard({
     getRecords: () => state.sessionEntries.filter(row => row.block === 'translate' && (!row.docId || row.docId === state.doc?.docId)),
     beforeSelect: hideTranslationCard, render: renderMarkdown, onCopy: copyText,
+    onAsk: record => {
+      askAboutTranslation(record);
+      hideTranslationCard();
+    },
     getTargetLanguage: selectedTranslateTarget,
     getDocumentKey: () => state.doc?.docId || '',
     onTranslate: translateCardDraft,
@@ -8174,6 +8266,10 @@ function finishEntry(entry, fullText, { page, onAsk, onRetry, retryLabel = '', s
       class: 'act-icon', title: tr("复制这段回答"), 'aria-label': tr("复制这段回答"),
       onclick: () => copyText(fullText),
     }, iconEl('copy')),
+    bare && fullText?.trim() ? el('button', {
+      type: 'button', class: 'translation-ask', title: tr("将翻译对照加入 AI 对话草稿"),
+      onclick: () => askAboutTranslation(entry.root.__sessionRecord, entry.root),
+    }, iconEl('chat', { size: 13 }), tr("继续问答")) : null,
     // 回答存笔记：与复制、回原文并排的小图标；已保存态变对勾
     bare ? null : answerNoteButton(entry),
     !bare && entry.body.querySelector('.page-ref') ? el('button', { type: 'button', class: 'agent-answer-sources',
@@ -12797,7 +12893,7 @@ function streamTarget(node) {
       }
       if (entryEl?.__sessionRecord?.block === 'translate') {
         entryEl.__sessionRecord.text = hideStreamTail(pending).slice(0, 48000);
-        translationCardUI?.refresh();
+        translationCardUI?.scheduleStreamRefresh(entryEl.__sessionRecord.id);
       }
       if (raf || timer) return;
       raf = requestAnimationFrame(paint);
@@ -14694,6 +14790,10 @@ async function sendWithDraft(retryPending = null, retryDraft = null) {
   if (agentWorkspaceView !== 'closed') finishAgentNaming();
 
   if (!pending) {
+    if (!integrationStatus) {
+      await integrationReady;
+      if (!sessionOwnerCurrent(preparationOwner) || !draftUnchanged()) return;
+    }
     const activePaper = chatReadingPaper();
     const connection = integrationStatus ? await prepareConversationConnection(sessionScopeKey(), activeSidFor(state.doc?.docId),
       activePaper?.paperId, state.sessionEntries.some(row => row.block === 'chat' && row.text) && !state.sessionEntries.some(row => row.codex)) : null;
@@ -15447,29 +15547,38 @@ function initRegion() {
     hideSelection();
     capture = null;
     document.body.classList.remove('reading-capture-active');
+    verrePanel?.captureState(false);
+    translationCardUI?.captureState(false);
   };
   state.stopRegion = stop;
+  const cancelCaptureButton = el('button', { type: 'button', id: 'regionCancelCapture', class: 'region-cancel',
+    'aria-label': tr('取消'), onclick: stop }, iconEl('close', { size: 14 }), tr('取消'));
 
   /** 进入 / 退出截图模式。输入框边的 ✂ 默认加进问答；译文面板的「截图翻译」传 'translate' */
-  const startRegion = (intent, { inCard = false } = {}) => {
+  const startRegion = (intent, { inCard = false, onCapture } = {}) => {
     if (!overlay.classList.contains('hidden')) { stop(); return; }
     if (capture || regionCaptureCount) return;
     if (!viewer?.pdf) { toast(tr("先打开一篇 PDF"), 'err'); return; }
     regionIntent = intent === 'translate' ? 'translate' : 'chat';
     const docId = state.doc?.docId, openSeq = state.openSeq;
-    const session = { intent: regionIntent, inCard,
+    const session = { intent: regionIntent, inCard, onCapture,
       current: () => capture === session && docId === state.doc?.docId && openSeq === state.openSeq };
     capture = session;
+    verrePanel?.captureState(regionIntent === 'chat');
+    translationCardUI?.captureState(regionIntent === 'translate');
     // Keep the live DOM and page geometry intact throughout selection and rendering.
     document.body.classList.add('reading-capture-active');
     state.regionIntent = regionIntent;
     overlay.classList.remove('hidden');
+    overlay.tabIndex = -1;
+    overlay.focus({ preventScroll: true });
     hint.classList.remove('hidden');
     $('#regionBtn')?.classList.add('on');
     $('#clipBtn')?.classList.add('on');
     hint.innerHTML = regionIntent === 'translate'
       ? tr("拖动框住要翻译的区域 · 拖到上下边缘会自动滚动（长截图）· <kbd>Esc</kbd> 取消")
       : tr("拖动框住要加进对话的区域 · 拖到上下边缘会自动滚动（长截图）· <kbd>Esc</kbd> 取消");
+    hint.append(cancelCaptureButton);
   };
   state.startRegion = startRegion;
 
@@ -15680,13 +15789,18 @@ async function captureRegionShot(topDoc, bottomDoc, leftVp, rightVp) {
 }
 
 async function captureToChat(topDoc, bottomDoc, leftVp, rightVp, session) {
-  if (state.busy) return;
+  if (!verrePanel && state.busy) return;
   const owner = currentComposerOwner();
   // 注意：截图本身不需要 API Key（图只是先放进附件区），
   // 所以这里绝不能调 ensureReady()，否则没配密钥时截图会被静默拦掉
   const captured = await captureRegionShot(topDoc, bottomDoc, leftVp, rightVp);
   if (!captured || !session.current()) return;
-  if (verrePanel) return verrePanel.deliver({ imageLabel: [state.doc?.name, captured.label].filter(Boolean).join(' · '), image: captured.shot.dataUrl });
+  if (verrePanel) {
+    const attachment = { imageLabel: [state.doc?.name, captured.label].filter(Boolean).join(' · '), image: captured.shot.dataUrl };
+    if (session.onCapture) session.onCapture(attachment);
+    else verrePanel.deliver(attachment);
+    return;
+  }
   addImageToChat(captured.shot, captured.page, captured.label, { allowBusy: true, owner });
 }
 

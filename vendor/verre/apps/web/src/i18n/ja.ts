@@ -1,6 +1,8 @@
 import type { MessageKey } from "./en";
 
 export const ja: Record<MessageKey, string> = {
+  "reader.capture": "ページの範囲をキャプチャ",
+  "reader.capture.cancel": "スクリーンショットの撮影をキャンセル",
   "reader.aiSaveNew": "保存して新しいチャットを開始",
   "reader.aiTitle": "AI チャット",
   "reader.aiSettings": "AI 設定",

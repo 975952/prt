@@ -14,7 +14,12 @@ const requests = new Map<string, (context?: Context) => void>();
 const receipts = new Map<string, object>();
 const tasks = new Map<string, AbortController>();
 type Input = { text: string; image: string; imageLabel: string; passage?: ReaderPassage; send: boolean; context?: Context };
-let composer: ((input: Input) => Promise<boolean>) | null = null;
+type ReaderComposer = (input: Input) => Promise<boolean>;
+let composer: ReaderComposer | null = null;
+type Capture = { image: string; imageLabel: string };
+let captureState = { available: false, active: false };
+let captureRequest: { id: string; composer: ReaderComposer; attach: (capture: Capture) => void } | null = null;
+const captureListeners = new Set<() => void>();
 const imagePattern = /^data:(image\/(?:png|jpeg|webp));base64,/;
 export function readerImage(url: string) {
   const prefix = imagePattern.exec(url);
@@ -25,8 +30,29 @@ export function attachReaderComposer(callback: NonNullable<typeof composer>) {
   composer = callback;
   post({ type: "verre/prt-draft-ready", ready: true });
   return () => {
-    if (composer === callback) { composer = null; post({ type: "verre/prt-draft-ready", ready: false }); }
+    if (composer === callback) {
+      composer = null;
+      if (captureRequest?.composer === callback) captureRequest = null;
+      post({ type: "verre/prt-draft-ready", ready: false });
+    }
   };
+}
+
+export const getReaderCaptureState = () => captureState;
+export function subscribeReaderCaptureState(listener: () => void) {
+  captureListeners.add(listener);
+  return () => { captureListeners.delete(listener); };
+}
+export function requestReaderCapture(attach: (capture: Capture) => void) {
+  if (!readerOrigin || !composer || !captureState.available || captureState.active) return;
+  const id = crypto.randomUUID();
+  captureRequest = { id, composer, attach };
+  post({ type: "verre/prt-capture", id });
+}
+export function cancelReaderCapture() {
+  if (!readerOrigin || !captureState.available || !captureState.active) return;
+  captureRequest = null;
+  post({ type: "verre/prt-capture-cancel" });
 }
 
 export function appendContext(content: ContentBlock[], context: Context | undefined, imageInput: boolean, agentName: string,
@@ -122,12 +148,78 @@ if (readerOrigin) {
     }
   }, true);
   window.addEventListener("keydown", event => {
+    if (event.key === "Escape" && captureState.active) {
+      event.preventDefault();
+      cancelReaderCapture();
+      return;
+    }
     if (event.key === "Escape" && !event.defaultPrevented && !document.querySelector('[role="dialog"], [role="menu"]'))
       post({ type: "verre/prt-back" });
   });
   window.addEventListener("message", async event => {
     if (event.origin !== readerOrigin || event.source !== parent) return;
     const msg = event.data;
+    if (msg?.type === "prt/theme") {
+      const theme = msg.theme;
+      const root = document.documentElement;
+      root.classList.toggle("dark", theme?.dark === true);
+      const colors = theme?.colors;
+      const colorVariables: Record<string, unknown> = {
+        "--background": colors?.background,
+        "--foreground": colors?.foreground,
+        "--card": colors?.surface,
+        "--card-foreground": colors?.foreground,
+        "--popover": colors?.surface,
+        "--popover-foreground": colors?.foreground,
+        "--primary": colors?.primary,
+        "--primary-foreground": colors?.primaryForeground,
+        "--secondary": colors?.chrome,
+        "--secondary-foreground": colors?.foreground,
+        "--muted": colors?.chrome,
+        "--muted-foreground": colors?.muted,
+        "--accent": colors?.selected,
+        "--accent-foreground": colors?.foreground,
+        "--border": colors?.border,
+        "--input": colors?.border,
+        "--ring": colors?.primary,
+        "--sidebar": colors?.chrome,
+        "--sidebar-foreground": colors?.foreground,
+        "--sidebar-border": colors?.border,
+        "--surface-raised": colors?.surface,
+        "--message-surface": colors?.selected,
+        "--message-foreground": colors?.foreground,
+        "--message-action": colors?.primary,
+        "--message-action-foreground": colors?.primaryForeground,
+        "--message-action-hover": colors?.selected,
+        "--font-sans": theme?.fontFamily,
+      };
+      for (const [name, value] of Object.entries(colorVariables)) {
+        if (typeof value === "string" && value.length > 0 && value.length <= 320) root.style.setProperty(name, value);
+      }
+      return;
+    }
+    if (msg?.type === "prt/capture-state") {
+      const available = msg.available === true, active = msg.active === true;
+      if (!available || !active) captureRequest = null;
+      if (available !== captureState.available || active !== captureState.active) {
+        captureState = { available, active };
+        for (const listener of captureListeners) listener();
+      }
+      return;
+    }
+    if (msg?.type === "prt/capture-result") {
+      if (!captureRequest || captureRequest.id !== msg.id) return;
+      const { composer: target, attach } = captureRequest;
+      captureRequest = null;
+      if (target === composer && typeof msg.image === "string" && typeof msg.imageLabel === "string") {
+        attach({ image: msg.image, imageLabel: msg.imageLabel });
+      }
+      return;
+    }
+    if (msg?.type === "prt/capture-cancelled") {
+      captureRequest = null;
+      return;
+    }
     if (msg?.type === "prt/navigate") {
       if (msg.view === "settings") actions.navigate({ view: "settings", section: "agents" });
       if (msg.view === "new") actions.navigate({ view: "new", projectPath: null, agentId: null });
